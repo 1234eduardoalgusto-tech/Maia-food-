@@ -5358,13 +5358,51 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
       </div>
       <div hidden={only != null && only !== "indicacoes"}>
         <h3 className="font-display text-xl font-black">Indique e ganhe</h3>
-        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
-          <p className="font-display text-base font-black">Ganhe {fmt(refs.data?.commissionCents ?? 2000)} por mês, para sempre, por cada loja que você indicar.</p>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-[var(--dim)]">
-            <li>Venda presencialmente ou pelo WhatsApp, em qualquer lugar do Brasil.</li>
-            <li>Cada negócio cadastrado pelo seu link individual fica vinculado a você, aqui nesta tela.</li>
-            <li>Você ganha <strong className="text-[var(--text)]">{fmt(refs.data?.commissionCents ?? 2000)}/mês vitalício</strong> por loja indicada, nos meses em que ela produzir a mensalidade de <strong className="text-[var(--text)]">{fmt(refs.data?.qualifyingFeeCents ?? 10000)}</strong> (vendas acima de R$ 5.000 no mês). Mês no Grátis ou na mensalidade de R$ 60 não gera comissão.</li>
-          </ul>
+        <div className="mt-3 space-y-3">
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <p className="flex items-center gap-2 font-display text-lg font-black"><Gift size={22} className="shrink-0 text-[var(--accent)]" /> Indique lojas e ganhe todo mês</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">Você indica outras lojas para o Maia Food e ganha comissão todo mês por cada loja indicada. É simples: você só manda o seu link, e a comissão cai no seu PIX.</p>
+          </div>
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <p className="font-display font-black">Como funciona, em 3 passos</p>
+            <ol className="mt-3 space-y-3 text-sm">
+              <li className="flex gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#e11d2e] font-display font-black text-white">1</span><p><strong>Copie o seu link individual</strong>, que está logo abaixo nesta tela. Esse link é só seu.</p></li>
+              <li className="flex gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#f59e0b] font-display font-black text-white">2</span><p><strong>Mande o link para uma loja que você conhece</strong> — pelo WhatsApp ou pessoalmente, em qualquer lugar do Brasil. Pode ser hamburgueria, pizzaria, açaí, adega, qualquer loja que vende por delivery.</p></li>
+              <li className="flex gap-3"><span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#1faa55] font-display font-black text-white">3</span><p><strong>Ela cria a loja pelo seu link e fica vinculada a você para sempre.</strong> Você não precisa fazer mais nada: a loja aparece aqui embaixo, na sua lista de indicados.</p></li>
+            </ol>
+          </div>
+          <div className="rounded-2xl border-2 border-emerald-300 bg-emerald-50 p-4">
+            <p className="flex items-center gap-2 font-display text-lg font-black text-emerald-900"><Wallet size={22} className="shrink-0" /> Quanto você ganha</p>
+            <p className="mt-1 text-sm text-emerald-900"><strong className="font-display text-xl">{fmt(refs.data?.commissionCents ?? 2000)} por mês, por loja indicada, vitalício</strong> — enquanto a loja indicada estiver no Maia Food, a comissão é sua, mês após mês.</p>
+          </div>
+          <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-sm">
+            <p className="font-display font-black text-amber-900">A única condição, sem letra miúda</p>
+            <p className="mt-1 text-amber-900">A comissão só vale nos meses em que a loja indicada produzir a mensalidade de <strong>{fmt(refs.data?.qualifyingFeeCents ?? 10000)}</strong>, ou seja, <strong>vender acima de R$ 5.000 no mês</strong> pelo Maia Food.</p>
+            <p className="mt-1 text-amber-900">Se num mês ela vender menos e ficar no plano grátis ou na mensalidade de R$ 60, a comissão daquele mês é <strong>R$ 0</strong>. Mas fique tranquilo: <strong>o vínculo continua seu</strong>, e quando ela voltar a produzir a mensalidade de {fmt(refs.data?.qualifyingFeeCents ?? 10000)}, a sua comissão de {fmt(refs.data?.commissionCents ?? 2000)} volta junto.</p>
+          </div>
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <p className="flex items-center gap-2 font-display font-black"><TrendingUp size={20} className="shrink-0 text-[var(--accent)]" /> Exemplo de quanto dá para ganhar</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">Contando só as lojas que produziram a mensalidade de {fmt(refs.data?.qualifyingFeeCents ?? 10000)} no mês:</p>
+            <div className="mt-3 grid grid-cols-2 gap-2 text-center">
+              {[5, 10, 50, 100].map((n) => (
+                <div key={n} className="rounded-2xl bg-[var(--surface-alt)] p-3">
+                  <p className="text-sm font-semibold text-[var(--dim)]">{n} lojas indicadas</p>
+                  <p className="font-display text-xl font-black">{fmt((refs.data?.commissionCents ?? 2000) * n)}<span className="text-sm font-bold text-[var(--dim)]">/mês</span></p>
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-sm text-[var(--dim)]">Todo mês, sem você precisar fazer nada depois de indicar. Quanto mais lojas você indicar, maior a sua renda mensal.</p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
+              <p className="flex items-center gap-2 font-display font-black"><Wallet size={19} className="shrink-0 text-[var(--accent)]" /> Como você recebe</p>
+              <p className="mt-1 text-[var(--dim)]">Cadastre o seu <strong className="text-[var(--text)]">PIX nos dados bancários</strong> logo abaixo. O total de comissões do mês aparece na lista dos seus indicados, e o pagamento é feito nesse PIX.</p>
+            </div>
+            <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
+              <p className="flex items-center gap-2 font-display font-black"><Users size={19} className="shrink-0 text-[var(--accent)]" /> Onde você acompanha</p>
+              <p className="mt-1 text-[var(--dim)]">Logo abaixo, na <strong className="text-[var(--text)]">lista dos seus indicados</strong>, você vê cada loja que entrou pelo seu link, o faturamento dela em faixa, se ela pagou a mensalidade e quanto de comissão você ganhou no mês.</p>
+            </div>
+          </div>
         </div>
         <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
           <p className="font-display font-black">Seu link individual</p>
