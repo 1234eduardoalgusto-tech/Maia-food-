@@ -141,6 +141,13 @@
       "when": 1797010000000,
       "tag": "0020_segmento_da_loja",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1797020000000,
+      "tag": "0021_indique_e_ganhe_automatico",
+      "breakpoints": true
     }
   ]
 }

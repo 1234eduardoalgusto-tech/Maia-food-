@@ -8,6 +8,11 @@ export const stores = sqliteTable("stores", {
   description: text("description").notNull().default(""),
   // Segmento/tipo de comida escolhido pelo dono da loja (lista fechada em actions.ts).
   segment: text("segment").notNull().default("Outro"),
+  // Indique e ganhe: código estável de indicação da loja (nasce igual ao
+  // slug inicial e não muda se o dono trocar o final do link depois) e
+  // vínculo com a loja que indicou esta (null = entrou sem indicação).
+  referralCode: text("referral_code").notNull().default(""),
+  referredByStoreId: integer("referred_by_store_id"),
   whatsapp: text("whatsapp").notNull().default(""),
   email: text("email").notNull().default(""),
   taxId: text("tax_id").notNull().default(""),

@@ -167,6 +167,36 @@ export function storeShareText(name: string, slug: string): string {
   return `Peça pelo cardápio da ${name} no MaiaFood! Toque no link ${storeFullLink(slug)} para abrir direto o cardápio e fazer o seu pedido.`;
 }
 
+/** Link individual de indicação (Indique e ganhe): maiafood.com.br/?r=<código>. */
+export function referralFullLink(code: string): string {
+  return `${STORE_DOMAIN}/?r=${code}`;
+}
+export function referralShareText(name: string, code: string): string {
+  return `Oi! Eu uso o MaiaFood na ${name} para vender delivery com cardápio online e link próprio. Cadastre sua loja pelo meu link, é grátis para começar: ${referralFullLink(code)}`;
+}
+const REFERRAL_CODE_KEY = "maia-food:referral-code";
+/**
+ * Código de quem indicou, vindo do link individual (/?r=<código> ou
+ * #/?r=<código>). Fica guardado no aparelho para o vínculo valer mesmo se a
+ * pessoa navegar antes de criar a loja; é apagado depois do cadastro.
+ */
+export function referralCodeFromAddress(): string {
+  try {
+    const fromSearch = new URLSearchParams(window.location.search).get("r") ?? "";
+    const hashQuery = window.location.hash.includes("?") ? window.location.hash.slice(window.location.hash.indexOf("?") + 1) : "";
+    const fromHash = new URLSearchParams(hashQuery).get("r") ?? "";
+    const code = (fromSearch || fromHash).trim().toLowerCase();
+    if (code) {
+      try { window.localStorage.setItem(REFERRAL_CODE_KEY, code); } catch { /* sem armazenamento: vale o endereço */ }
+      return code;
+    }
+    return (window.localStorage.getItem(REFERRAL_CODE_KEY) ?? "").trim().toLowerCase();
+  } catch { return ""; }
+}
+export function clearReferralCode() {
+  try { window.localStorage.removeItem(REFERRAL_CODE_KEY); } catch { /* nada a apagar */ }
+}
+
 /**
  * Número pronto para link do WhatsApp (wa.me): o WhatsApp EXIGE o formato
  * internacional completo (código do país + DDD + número). Era aqui que o envio
@@ -630,6 +660,13 @@ export function App() {
           return;
         }
       }
+      // Link individual de indicação (/?r=<código>): cai na página inicial,
+      // onde fica o cadastro da loja nova já com o vínculo de quem indicou —
+      // mesmo neste aparelho já tendo uma loja conectada.
+      if (referralCodeFromAddress()) {
+        if (!cancelled) { setRestored(true); setView({ kind: "home" }); }
+        return;
+      }
       // 1) Sessão amarrada à CONTA de quem está usando: o servidor identifica a
       //    pessoa pelo próprio Muse a cada abertura, sem depender de NADA
       //    guardado no aparelho. É ela que resolve o "fecha o app e cai no
@@ -894,9 +931,16 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
   const [error, setError] = useState("");
   const [duplicate, setDuplicate] = useState<{ id: number; name: string } | null>(null);
   const [checking, setChecking] = useState(false);
+  const referralCode = byOwner ? "" : referralCodeFromAddress();
+  const referrer = useQuery({
+    queryKey: ["referrer", referralCode],
+    queryFn: () => api.resolveReferralCode({ code: referralCode }),
+    enabled: Boolean(referralCode),
+  });
   const create = useMutation({
-    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), segment, password, createdByOwner: Boolean(byOwner) }),
+    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), segment, referralCode, password, createdByOwner: Boolean(byOwner) }),
     onSuccess: (result) => {
+      clearReferralCode();
       queryClient.invalidateQueries({ queryKey: ["stores"] });
       queryClient.invalidateQueries({ queryKey: ["owner-overview"] });
       onCreated(result.id);
@@ -936,6 +980,9 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
       }}
       className="grid gap-3"
     >
+      {referralCode && referrer.data?.found && (
+        <p role="status" className="rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">Você foi indicado por <strong>{referrer.data.name}</strong>. Ao criar sua loja, ela fica vinculada a quem te indicou no Indique e ganhe.</p>
+      )}
       <div>
         <label htmlFor="cs-name" className={labelCls}>Nome da loja *</label>
         <input id="cs-name" {...FIELDS.createStore.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pizzaria do Bairro" autoComplete="organization" />
@@ -5265,7 +5312,8 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
 function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only?: "suporte" | "parceiros" | "indicacoes" | "treinamento" | "sugestoes" }) {
   const platform = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
   const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners({}) });
-  const refs = useQuery({ queryKey: ["referrals", storeId], queryFn: () => api.listReferrals({ storeId }) });
+  const [refMonthSel, setRefMonthSel] = useState(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; });
+  const refs = useQuery({ queryKey: ["referrals", storeId, refMonthSel], queryFn: () => api.listReferrals({ storeId, month: refMonthSel }) });
   const qc = useQueryClient();
   const s = platform.data?.settings ?? {};
   const [pixKey, setPixKey] = useState(""); const [bankName, setBankName] = useState(""); const [holder, setHolder] = useState(""); const [bankLoaded, setBankLoaded] = useState(false);
@@ -5274,7 +5322,10 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
   if (refs.data && !bankLoaded) { setPixKey(refs.data.bank.pixKey); setBankName(refs.data.bank.bankName); setHolder(refs.data.bank.holderName); setBankLoaded(true); }
   const saveBank = useMutation({ mutationFn: async () => api.saveReferralBank({ storeId, pixKey: pixKey.trim(), bankName: bankName.trim(), holderName: holder.trim() }), onSuccess: () => qc.invalidateQueries({ queryKey: ["referrals", storeId] }) });
   const saveRef = useMutation({ mutationFn: async () => api.saveReferral({ storeId, referredName: refName.trim(), referredStore: refStore.trim(), month: refMonth.trim(), commissionCents: parseBRL(refComm) ?? 0, status: "pendente" }), onSuccess: () => { setRefName(""); setRefStore(""); qc.invalidateQueries({ queryKey: ["referrals", storeId] }); } });
-  const monthTotal = (refs.data?.referrals ?? []).filter((r) => !refMonth || r.month === refMonth).reduce((sum, r) => sum + r.commissionCents, 0);
+  const [copiedRefLink, setCopiedRefLink] = useState(false);
+  const refCode = refs.data?.referralCode || store.referralCode || store.slug;
+  const refLink = referralFullLink(refCode);
+  const refMonths = Array.from({ length: 12 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; const label = d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" }); return { key, label: label.charAt(0).toUpperCase() + label.slice(1) }; });
   const supportWa = (s.support_whatsapp ?? "").replace(/\D/g, "");
   const waBtn = (num: string, text: string, label: string) => num ? <a href={`https://wa.me/${waIntlPhone(num)}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer" className={btnPrimary}>{label}</a> : <p className="text-sm text-[var(--dim)]">{label}: contato ainda não configurado pelo dono do Maia Food.</p>;
   const roadmap = ["Upsell com sugestão de produtos no checkout", "Impressão customizada avançada por campo", "PIX automatizado com reconhecimento de pagamento", "Busca de motoboys na cidade", "Roteirização de pedidos para motoboys com login do entregador e melhor rota", "PDV lateral ao lado do WhatsApp/navegador", "Conexão real com iFood e 99Food (requer credenciais de parceiro)"];
@@ -5306,24 +5357,78 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
         </div>
       </div>
       <div hidden={only != null && only !== "indicacoes"}>
-        <h3 className="font-display text-xl font-black">Indique e ganhe / Revendedor</h3>
+        <h3 className="font-display text-xl font-black">Indique e ganhe</h3>
+        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
+          <p className="font-display text-base font-black">Ganhe {fmt(refs.data?.commissionCents ?? 2000)} por mês, para sempre, por cada loja que você indicar.</p>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-[var(--dim)]">
+            <li>Venda presencialmente ou pelo WhatsApp, em qualquer lugar do Brasil.</li>
+            <li>Cada negócio cadastrado pelo seu link individual fica vinculado a você, aqui nesta tela.</li>
+            <li>Você ganha <strong className="text-[var(--text)]">{fmt(refs.data?.commissionCents ?? 2000)}/mês vitalício</strong> por loja indicada, nos meses em que ela produzir a mensalidade de <strong className="text-[var(--text)]">{fmt(refs.data?.qualifyingFeeCents ?? 10000)}</strong> (vendas acima de R$ 5.000 no mês). Mês no Grátis ou na mensalidade de R$ 60 não gera comissão.</li>
+          </ul>
+        </div>
+        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <p className="font-display font-black">Seu link individual</p>
+          <p className="mt-1 break-all rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 font-display font-bold text-[var(--accent)]">{refLink}</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" onClick={() => { void copyTextToClipboard(refLink).then(setCopiedRefLink); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1a1a1a] px-4 py-3 font-display font-bold text-white"><Copy size={17} /> {copiedRefLink ? "Link copiado!" : "Copiar Link"}</button>
+            <a href={`https://wa.me/?text=${encodeURIComponent(referralShareText(store.name, refCode))}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-4 py-3 font-display font-bold text-white"><MessageCircle size={17} /> Compartilhar no WhatsApp</a>
+          </div>
+          <p className="mt-2 text-xs text-[var(--dim)]">Quem criar a loja por esse link já nasce vinculado a você. O pagamento da comissão é manual: o Maia Food paga no PIX que você cadastrar abaixo.</p>
+        </div>
         <form className="mt-3 grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); saveBank.mutate(); }}>
+          <p className="font-display font-black sm:col-span-3">Dados bancários para recebimento das comissões</p>
           <div><label htmlFor="rb-pix" className={labelCls}>Chave PIX para comissões</label><input id="rb-pix" {...FIELDS.saveReferralBank.pixKey} className={inputCls} value={pixKey} onChange={(e) => setPixKey(e.target.value)} /></div>
           <div><label htmlFor="rb-bank" className={labelCls}>Banco</label><input id="rb-bank" {...FIELDS.saveReferralBank.bankName} className={inputCls} value={bankName} onChange={(e) => setBankName(e.target.value)} /></div>
           <div><label htmlFor="rb-holder" className={labelCls}>Titular</label><input id="rb-holder" {...FIELDS.saveReferralBank.holderName} className={inputCls} value={holder} onChange={(e) => setHolder(e.target.value)} /></div>
           <button type="submit" disabled={saveBank.isPending} className={btnPrimary}>Salvar dados bancários</button>
           {saveBank.isSuccess && <p role="status" className="text-sm font-semibold text-emerald-600">Dados salvos.</p>}
         </form>
-        <form className="mt-3 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (!refName.trim()) { setRefErr("Digite o nome do indicado para registrar."); return; } setRefErr(""); saveRef.mutate(); }}>
-          <input aria-label="Nome do indicado" {...FIELDS.saveReferral.referredName} className={inputCls + " max-w-56"} value={refName} onChange={(e) => setRefName(e.target.value)} placeholder="Nome do indicado" />
-          <input aria-label="Loja do indicado" {...FIELDS.saveReferral.referredStore} className={inputCls + " max-w-56"} value={refStore} onChange={(e) => setRefStore(e.target.value)} placeholder="Loja do indicado" />
-          <input aria-label="Mês da comissão" {...FIELDS.saveReferral.month} className={inputCls + " max-w-36"} value={refMonth} onChange={(e) => setRefMonth(e.target.value)} placeholder="Mês (ex.: 2026-12)" />
-          <input aria-label="Comissão em reais" className={inputCls + " max-w-36"} value={refComm} onChange={(e) => setRefComm(e.target.value)} placeholder="Comissão R$" inputMode="decimal" />
-          <button type="submit" disabled={saveRef.isPending} className={btnPrimary}>Registrar indicado</button>
-          {refErr && <p role="alert" className="w-full text-sm font-semibold text-red-600">{refErr}</p>}
-        </form>
-        <p className="mt-3 font-display text-lg font-black">Total de comissões{refMonth ? ` em ${refMonth}` : ""}: {fmt(monthTotal)}</p>
-        <ul className="mt-2 space-y-1 text-sm">{(refs.data?.referrals ?? []).map((r) => (<li key={r.id} className="flex justify-between rounded-xl bg-[var(--surface)] px-3 py-2"><span>{r.referredName}{r.referredStore ? ` — ${r.referredStore}` : ""} · {r.month || "sem mês"} · {r.status}</span><strong>{fmt(r.commissionCents)}</strong></li>))}{(refs.data?.referrals ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhum indicado registrado ainda.</li>}</ul>
+        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <p className="font-display text-lg font-black">Lista dos seus indicados e comissões</p>
+          <p className="mt-1 text-sm">Total de comissões a serem pagas neste mês: <strong className="font-display text-lg">{fmt(refs.data?.totalCommissionCents ?? 0)}</strong></p>
+          <p className="text-xs text-[var(--dim)]">Automáticas do link: {fmt(refs.data?.automaticCommissionCents ?? 0)} · Registros manuais antigos: {fmt(refs.data?.manualCommissionCents ?? 0)}. O financeiro do Maia Food paga no seu PIX cadastrado acima.</p>
+          <div className="mt-3 max-w-56">
+            <label htmlFor="ref-month" className={labelCls}>Mês</label>
+            <select id="ref-month" className={inputCls} value={refMonthSel} onChange={(e) => setRefMonthSel(e.target.value)}>
+              {refMonths.map((m) => <option key={m.key} value={m.key}>{m.label}</option>)}
+            </select>
+          </div>
+          {refs.isLoading && <p className="mt-3 text-sm text-[var(--dim)]">Carregando indicados…</p>}
+          <ul className="mt-3 space-y-3">
+            {(refs.data?.indicated ?? []).map((ind) => (
+              <li key={ind.storeId} className="rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3 text-sm">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <p className="font-display font-black">{ind.name}</p>
+                  <span className={ind.qualifies ? "rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-black text-emerald-800" : "rounded-full bg-[var(--surface)] px-2.5 py-1 text-xs font-black text-[var(--dim)]"}>{ind.qualifies ? `Comissão ${fmt(ind.commissionCents)}` : "Sem comissão neste mês"}</span>
+                </div>
+                <dl className="mt-2 grid gap-1">
+                  <div className="flex justify-between gap-3 border-b border-[var(--border)] pb-1"><dt className="text-[var(--dim)]">E-mail do negócio</dt><dd className="break-all text-right font-semibold">{ind.email || "—"}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-[var(--border)] pb-1"><dt className="text-[var(--dim)]">Telefone do negócio</dt><dd className="font-semibold">{ind.whatsapp ? fmtPhoneBR(ind.whatsapp) : "—"}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-[var(--border)] pb-1"><dt className="text-[var(--dim)]">Data do cadastro</dt><dd className="font-semibold">{new Date(ind.createdAt).toLocaleDateString("pt-BR")}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-[var(--border)] pb-1"><dt className="text-[var(--dim)]">Faturamento no mês anterior</dt><dd className="text-right font-semibold">{ind.prevMonthSalesLabel}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-[var(--border)] pb-1"><dt className="text-[var(--dim)]">Pagou a mensalidade?</dt><dd className="text-right font-semibold">{ind.paidMonthlyFeeLabel}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-[var(--border)] pb-1"><dt className="text-[var(--dim)]">Faturamento no mês atual</dt><dd className="text-right font-semibold">{ind.monthSalesLabel}</dd></div>
+                  <div className="flex justify-between gap-3 border-b border-[var(--border)] pb-1"><dt className="text-[var(--dim)]">Mensalidade produzida</dt><dd className="font-semibold">{ind.monthlyFeeCents === null ? "Sob consulta (acima de R$ 100)" : fmt(ind.monthlyFeeCents)}</dd></div>
+                  <div className="flex justify-between gap-3"><dt className="text-[var(--dim)]">Comissão deste mês</dt><dd className="font-display font-black">{fmt(ind.commissionCents)}</dd></div>
+                </dl>
+              </li>
+            ))}
+            {!refs.isLoading && (refs.data?.indicated ?? []).length === 0 && <li className="text-sm text-[var(--dim)]">Nenhuma loja indicada pelo seu link ainda. Compartilhe seu link individual acima: quem criar a loja por ele aparece aqui embaixo de você.</li>}
+          </ul>
+        </div>
+        <details className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <summary className="cursor-pointer font-display font-black">Registros manuais antigos</summary>
+          <p className="mt-1 text-sm text-[var(--dim)]">Indicações registradas na mão antes do link automático continuam aqui e entram no total do mês escolhido.</p>
+          <form className="mt-3 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (!refName.trim()) { setRefErr("Digite o nome do indicado para registrar."); return; } setRefErr(""); saveRef.mutate(); }}>
+            <input aria-label="Nome do indicado" {...FIELDS.saveReferral.referredName} className={inputCls + " max-w-56"} value={refName} onChange={(e) => setRefName(e.target.value)} placeholder="Nome do indicado" />
+            <input aria-label="Loja do indicado" {...FIELDS.saveReferral.referredStore} className={inputCls + " max-w-56"} value={refStore} onChange={(e) => setRefStore(e.target.value)} placeholder="Loja do indicado" />
+            <input aria-label="Mês da comissão" {...FIELDS.saveReferral.month} className={inputCls + " max-w-36"} value={refMonth} onChange={(e) => setRefMonth(e.target.value)} placeholder="Mês (ex.: 2026-12)" />
+            <input aria-label="Comissão em reais" className={inputCls + " max-w-36"} value={refComm} onChange={(e) => setRefComm(e.target.value)} placeholder="Comissão R$" inputMode="decimal" />
+            <button type="submit" disabled={saveRef.isPending} className={btnPrimary}>Registrar indicado</button>
+            {refErr && <p role="alert" className="w-full text-sm font-semibold text-red-600">{refErr}</p>}
+          </form>
+          <ul className="mt-3 space-y-1 text-sm">{(refs.data?.referrals ?? []).map((r) => (<li key={r.id} className="flex justify-between rounded-xl bg-[var(--surface-alt)] px-3 py-2"><span>{r.referredName}{r.referredStore ? ` — ${r.referredStore}` : ""} · {r.month || "sem mês"} · {r.status}</span><strong>{fmt(r.commissionCents)}</strong></li>))}{(refs.data?.referrals ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhum registro manual.</li>}</ul>
+        </details>
       </div>
       <div hidden={only != null && only !== "treinamento"}>
         <h3 className="font-display text-xl font-black">Treinamento + Montagem de Cardápio</h3>

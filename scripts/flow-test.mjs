@@ -295,6 +295,87 @@ await check("link direto: trocar o final não colide ignorando hífen, e hífen 
   return `colisão recusada (${err.slice(0, 40)}); ${d.slug} -> ${changed.slug} e o link antigo continua achando`;
 });
 
+
+await check("indique e ganhe: link individual vincula a loja indicada a quem indicou", async () => {
+  const referrer = (await call("listStores", {})).stores.find((x) => x.id === storeId);
+  const resolved = await call("resolveReferralCode", { code: referrer.referralCode });
+  if (!resolved.found || resolved.storeId !== storeId) throw new Error(`código não resolveu: ${JSON.stringify(resolved)}`);
+  const d = await call("createStore", {
+    name: "Loja Indicada Teste",
+    email: `indicada-${stamp}@exemplo.com`,
+    taxId: "22233344455",
+    whatsapp: `43955${String(Date.now() % 1000000).padStart(6, "0")}`,
+    referralCode: referrer.referralCode,
+    createdByOwner: false,
+  });
+  if (d.referredByStoreId !== storeId) throw new Error(`vínculo não aplicado: ${JSON.stringify(d)}`);
+  globalThis.__indicatedId = d.id;
+  const refs = await call("listReferrals", { storeId });
+  if (refs.referralLinkPath !== `/?r=${referrer.referralCode}`) throw new Error(`link individual: ${refs.referralLinkPath}`);
+  const ind = refs.indicated.find((i) => i.storeId === d.id);
+  if (!ind) throw new Error("indicada não apareceu embaixo de quem indicou");
+  if (ind.commissionCents !== 0 || ind.qualifies) throw new Error(`sem vendas tinha que ser R$ 0: ${JSON.stringify(ind)}`);
+  // isolamento: a indicada não vê a si mesma nem os indicados do indicador
+  const own = await call("listReferrals", { storeId: d.id });
+  if (own.indicated.length !== 0) throw new Error("indicada viu indicados que não são dela");
+  return `indicada #${d.id} vinculada, comissão inicial R$ 0`;
+});
+
+await check("indique e ganhe: mensalidade de R$ 100 gera comissão de R$ 20; R$ 60 gera R$ 0", async () => {
+  const indicatedId = globalThis.__indicatedId;
+  const cat = await call("saveCategory", { storeId: indicatedId, name: "Teste Indicação" });
+  const item = await call("saveItem", { storeId: indicatedId, categoryId: cat.id, name: "Item Caro Teste", priceCents: 300000 });
+  // 2 x R$ 3.000 = R$ 6.000 de vendas no mês -> mensalidade R$ 100 -> comissão R$ 20
+  await call("placeOrder", { storeId: indicatedId, customerName: "Cliente Teste", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 2 }] });
+  let refs = await call("listReferrals", { storeId });
+  let ind = refs.indicated.find((i) => i.storeId === indicatedId);
+  if (!ind.qualifies || ind.monthlyFeeCents !== 10000 || ind.commissionCents !== 2000) throw new Error(`esperado fee 10000/comissão 2000: ${JSON.stringify(ind)}`);
+  if (refs.automaticCommissionCents !== 2000) throw new Error(`total automático ${refs.automaticCommissionCents}`);
+  // segunda indicada vendendo R$ 3.000 -> mensalidade R$ 60 -> comissão R$ 0
+  const referrer = (await call("listStores", {})).stores.find((x) => x.id === storeId);
+  const d2 = await call("createStore", {
+    name: "Loja Indicada Faixa Sessenta",
+    email: `indicada60-${stamp}@exemplo.com`,
+    taxId: "33344455566",
+    whatsapp: `43944${String(Date.now() % 1000000).padStart(6, "0")}`,
+    referralCode: referrer.referralCode,
+    createdByOwner: false,
+  });
+  const cat2 = await call("saveCategory", { storeId: d2.id, name: "Teste Indicação" });
+  const item2 = await call("saveItem", { storeId: d2.id, categoryId: cat2.id, name: "Item Teste", priceCents: 300000 });
+  await call("placeOrder", { storeId: d2.id, customerName: "Cliente Teste", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: item2.id, qty: 1 }] });
+  refs = await call("listReferrals", { storeId });
+  const ind2 = refs.indicated.find((i) => i.storeId === d2.id);
+  if (ind2.qualifies || ind2.monthlyFeeCents !== 6000 || ind2.commissionCents !== 0) throw new Error(`faixa R$ 60 tinha que dar comissão R$ 0: ${JSON.stringify(ind2)}`);
+  if (refs.totalCommissionCents !== 2000) throw new Error(`total do mês ${refs.totalCommissionCents}, esperado 2000`);
+  // mês passado (sem vendas): comissão volta a R$ 0 — vitalício, mas mês a mês
+  const past = new Date(); past.setDate(1); past.setMonth(past.getMonth() - 1);
+  const pastKey = `${past.getFullYear()}-${String(past.getMonth() + 1).padStart(2, "0")}`;
+  const refsPast = await call("listReferrals", { storeId, month: pastKey });
+  if (refsPast.automaticCommissionCents !== 0) throw new Error(`mês passado sem vendas: ${refsPast.automaticCommissionCents}`);
+  return "R$ 6.000 -> comissão R$ 20; R$ 3.000 -> R$ 0; mês sem vendas -> R$ 0";
+});
+
+await check("indique e ganhe: auto-indicação não vale e registro manual antigo continua", async () => {
+  const referrer = (await call("listStores", {})).stores.find((x) => x.id === storeId);
+  // mesmo e-mail de quem indicou usando o próprio link: recusado (loja já existe)
+  const err = await callExpectError("createStore", {
+    name: "Loja Auto Indicacao",
+    email: referrer.email,
+    taxId: "44455566677",
+    whatsapp: `43933${String(Date.now() % 1000000).padStart(6, "0")}`,
+    referralCode: referrer.referralCode,
+    createdByOwner: false,
+  });
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  await call("saveReferral", { storeId, referredName: "Indicado Manual Teste", referredStore: "Loja Manual", month: monthKey, commissionCents: 500, status: "pendente" });
+  const refs = await call("listReferrals", { storeId, month: monthKey });
+  if (refs.manualCommissionCents !== 500) throw new Error(`manual ${refs.manualCommissionCents}`);
+  if (refs.totalCommissionCents !== refs.automaticCommissionCents + 500) throw new Error(`total ${refs.totalCommissionCents}`);
+  return `auto-indicação recusada (${err.slice(0, 40)}); manual R$ 5 entra no total`;
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

@@ -28,6 +28,62 @@ export function planForSales(monthSalesCents: number): (typeof PLAN_TIERS)[numbe
   return PLAN_TIERS[3];
 }
 
+/**
+ * Indique e ganhe (regra do Eduardo, 2026-12-12): comissão de R$ 20,00 por
+ * mês, vitalícia, por loja indicada — mas só nos meses em que a loja
+ * indicada produzir a mensalidade de R$ 100,00 (faixa Profissional, vendas
+ * de R$ 5.000 a R$ 100.000/mês). Mês no Grátis ou nos R$ 60: comissão R$ 0.
+ * Acima de R$ 100 mil (Sob consulta, valor a combinar) também qualifica:
+ * quem vende mais de R$ 100 mil produz mensalidade de pelo menos R$ 100.
+ */
+export const REFERRAL_COMMISSION_CENTS = 2000;
+export const REFERRAL_QUALIFYING_FEE_CENTS = 10000;
+
+/** Mensalidade produzida pelas vendas do mês (mesma regra dos planos). */
+export function monthlyFeeForSales(monthSalesCents: number, configuredFeeCents = 0) {
+  const tier = planForSales(monthSalesCents);
+  const feeCents = tier.feeCents !== null ? tier.feeCents : configuredFeeCents > 0 ? configuredFeeCents : null;
+  const qualifiesForReferral = tier.key === "profissional" || tier.key === "sob_consulta";
+  return { tier, feeCents, qualifiesForReferral };
+}
+
+/** Comissão de indicação do mês a partir das vendas da loja indicada. */
+export function referralCommissionForSales(monthSalesCents: number, configuredFeeCents = 0): number {
+  return monthlyFeeForSales(monthSalesCents, configuredFeeCents).qualifiesForReferral ? REFERRAL_COMMISSION_CENTS : 0;
+}
+
+/**
+ * Faturamento em faixa, para a tela do indicador: ele precisa saber se a
+ * indicada qualificou, sem ver o faturamento exato da loja dos outros.
+ */
+export function salesRangeLabel(monthSalesCents: number): string {
+  if (monthSalesCents < 20000) return "Menor que R$ 200";
+  if (monthSalesCents <= 200000) return "Até R$ 2.000 (faixa Grátis)";
+  if (monthSalesCents <= 500000) return "Acima de R$ 2.000 até R$ 5.000 (mensalidade R$ 60)";
+  if (monthSalesCents <= 10000000) return "Acima de R$ 5.000 até R$ 100.000 (mensalidade R$ 100)";
+  return "Acima de R$ 100.000 (mensalidade sob consulta)";
+}
+
+/** "2026-12" a partir de uma data; e o inverso, com validação. */
+export function monthKeyOf(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+}
+export function parseMonthKey(raw: string): { year: number; month: number } | null {
+  const m = /^(\d{4})-(\d{2})$/.exec(raw.trim());
+  if (!m) return null;
+  const year = Number(m[1]); const month = Number(m[2]);
+  if (month < 1 || month > 12) return null;
+  return { year, month };
+}
+function shiftMonth(year: number, month: number, delta: number): { year: number; month: number } {
+  const d = new Date(year, month - 1 + delta, 1);
+  return { year: d.getFullYear(), month: d.getMonth() + 1 };
+}
+function monthLabelPt(year: number, month: number): string {
+  const label = new Date(year, month - 1, 1).toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 export function normalizePlan(raw: string): PlanTierKey {
   if (raw === "basico") return "gratis";
   if (raw === "completo") return "profissional";
@@ -60,6 +116,8 @@ const storeShape = z.object({
   slug: z.string(),
   description: z.string(),
   segment: segmentEnum,
+  referralCode: z.string(),
+  referredByStoreId: z.number().nullable(),
   whatsapp: z.string(),
   email: z.string(),
   taxId: z.string(),
@@ -242,6 +300,8 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     slug: row.slug,
     description: row.description,
     segment: normalizeSegment(row.segment),
+    referralCode: row.referralCode || row.slug,
+    referredByStoreId: row.referredByStoreId ?? null,
     whatsapp: row.whatsapp,
     email: row.email ?? "",
     taxId: row.taxId ?? "",
@@ -383,6 +443,26 @@ function findStoreByLinkSlug<T extends { id: number; slug: string }>(rows: T[], 
   if (exact) return exact;
   const key = slugKey(slug);
   return rows.filter((r) => slugKey(r.slug) === key).sort((a, b) => a.id - b.id)[0];
+}
+
+/** Código de indicação da loja: estável, nasce igual ao slug inicial. */
+function referralCodeOf(store: { slug: string; referralCode?: string | null }): string {
+  return (store.referralCode ?? "").trim() || store.slug;
+}
+
+/**
+ * Acha quem indicou pelo código do link (/?r=<código>): casa pelo código de
+ * indicação e, como reserva, pelo slug — ignorando hífens e maiúsculas.
+ */
+function findReferrerByCode<T extends { id: number; slug: string; referralCode?: string | null }>(rows: T[], rawCode: string): T | undefined {
+  const code = normalizeSlugInput(rawCode);
+  if (!code) return undefined;
+  const exact = rows.find((r) => referralCodeOf(r) === code);
+  if (exact) return exact;
+  const key = slugKey(code);
+  const byCode = rows.filter((r) => slugKey(referralCodeOf(r)) === key).sort((a, b) => a.id - b.id)[0];
+  if (byCode) return byCode;
+  return findStoreByLinkSlug(rows, code);
 }
 
 const RESERVED_SLUGS = new Set(["painel", "dono", "admin", "administrador", "social", "inicio", "home", "loja", "api", "maiafood", "suporte", "cardapio", "pedidos", "entrar", "cadastro"]);
@@ -1721,10 +1801,12 @@ export const Actions = {
       taxId: z.string().trim().min(11).max(20),
       whatsapp: z.string().trim().min(10).max(30),
       segment: segmentEnum.default("Outro"),
+      // Código de quem indicou, vindo do link individual (/?r=<código>).
+      referralCode: z.string().trim().max(60).default(""),
       password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72).default(""),
       createdByOwner: z.boolean().default(false),
     }),
-    response: z.object({ id: z.number(), slug: z.string() }),
+    response: z.object({ id: z.number(), slug: z.string(), referralCode: z.string(), referredByStoreId: z.number().nullable(), referredByName: z.string() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const taxDigits = args.taxId.replace(/\D/g, "");
@@ -1738,22 +1820,35 @@ export const Actions = {
       const dup = allStores.find((s) => (s.email ?? "").trim().toLowerCase() === emailNorm || (s.taxId ?? "").replace(/\D/g, "") === taxDigits || (s.whatsapp ?? "").replace(/\D/g, "") === waDigits);
       if (dup) throw new Error(`Esta loja já está cadastrada: ${dup.name}. Não crie de novo — use "Já tenho loja — entrar" com o e-mail, WhatsApp ou CPF/CNPJ cadastrado para voltar ao painel dela.`);
       let slug = slugify(args.name);
-      const existing = await db.select({ slug: schema.stores.slug }).from(schema.stores);
+      const existing = await db.select({ slug: schema.stores.slug, referralCode: schema.stores.referralCode }).from(schema.stores);
       // Colisão conta ignorando hífen: "brangus-burguer" não pode nascer se já
-      // existe "brangusburguer", senão o link direto ficaria ambíguo.
-      const taken = new Set(existing.map((s) => slugKey(s.slug)));
+      // existe "brangusburguer", senão o link direto ficaria ambíguo. O código
+      // de indicação nasce igual ao slug, então ele também entra na colisão.
+      const taken = new Set(existing.flatMap((s) => [slugKey(s.slug), slugKey(referralCodeOf(s))]));
       const reserved = new Set([...RESERVED_SLUGS].map(slugKey));
       if (taken.has(slugKey(slug)) || reserved.has(slugKey(slug))) {
         let n = 2;
         while (taken.has(slugKey(`${slug}-${n}`)) || reserved.has(slugKey(`${slug}-${n}`))) n += 1;
         slug = `${slug}-${n}`;
       }
+      // Indique e ganhe: vincula a loja nova a quem indicou. Auto-indicação
+      // não vale: se o código é de uma loja com o mesmo e-mail, CPF/CNPJ ou
+      // WhatsApp do cadastro, o vínculo é ignorado (a loja nasce sem indicador).
+      const referrer = args.referralCode ? findReferrerByCode(allStores, args.referralCode) : undefined;
+      const isSelfReferral = Boolean(referrer) && (
+        (referrer!.email ?? "").trim().toLowerCase() === emailNorm ||
+        (referrer!.taxId ?? "").replace(/\D/g, "") === taxDigits ||
+        (referrer!.whatsapp ?? "").replace(/\D/g, "") === waDigits
+      );
+      const referredBy = referrer && !isSelfReferral ? referrer : null;
       const [row] = await db
         .insert(schema.stores)
         .values({
           name: args.name,
           slug,
           segment: args.segment,
+          referralCode: slug,
+          referredByStoreId: referredBy?.id ?? null,
           email: args.email,
           taxId: taxDigits,
           whatsapp: waDigits,
@@ -1765,13 +1860,26 @@ export const Actions = {
         })
         .returning();
       if (!row) throw new Error("Não foi possível cadastrar a loja.");
-      await auditLog(db, args.createdByOwner ? "loja_criada_pelo_dono" : "loja_cadastrada", `${row.name} (#${row.id}) — aprovação: aprovada (automática)`);
+      await auditLog(db, args.createdByOwner ? "loja_criada_pelo_dono" : "loja_cadastrada", `${row.name} (#${row.id}) — aprovação: aprovada (automática)${referredBy ? ` — indicada por ${referredBy.name} (#${referredBy.id})` : ""}`);
       const starter = ["Lanches", "Bebidas"];
       for (let i = 0; i < starter.length; i += 1) {
         await db.insert(schema.categories).values({ storeId: row.id, name: starter[i]!, sortOrder: i });
       }
       ctx.invalidateQueries();
-      return { id: row.id, slug };
+      return { id: row.id, slug, referralCode: slug, referredByStoreId: referredBy?.id ?? null, referredByName: referredBy?.name ?? "" };
+    },
+  }),
+
+  resolveReferralCode: defineAction({
+    description: "Resolve o código do link individual de indicação (/?r=<código>) para a loja que indicou, para mostrar no cadastro quem indicou.",
+    request: z.object({ code: z.string().trim().min(1).max(60) }),
+    response: z.object({ found: z.boolean(), storeId: z.number().nullable(), name: z.string(), slug: z.string() }),
+    async handler(ctx, args): Promise<{ found: boolean; storeId: number | null; name: string; slug: string }> {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.stores);
+      const store = findReferrerByCode(rows, args.code);
+      if (!store) return { found: false, storeId: null, name: "", slug: "" };
+      return { found: true, storeId: store.id, name: store.name, slug: store.slug };
     },
   }),
 
@@ -2237,6 +2345,8 @@ export const Actions = {
       await db.delete(schema.broadcasts).where(eq(schema.broadcasts.storeId, args.storeId));
       await db.delete(schema.bills).where(eq(schema.bills.storeId, args.storeId));
       await db.delete(schema.referrals).where(eq(schema.referrals.storeId, args.storeId));
+      // Lojas indicadas por esta ficam sem indicador, sem apagar a loja delas.
+      await db.update(schema.stores).set({ referredByStoreId: null }).where(eq(schema.stores.referredByStoreId, args.storeId));
       await db.delete(schema.referralBank).where(eq(schema.referralBank.storeId, args.storeId));
       await db.delete(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
       await db.delete(schema.loyaltyHistory).where(eq(schema.loyaltyHistory.storeId, args.storeId));
@@ -2268,6 +2378,7 @@ export const Actions = {
         .values({
           name: "Loja Demonstração",
           slug: "loja-demonstracao",
+          referralCode: "loja-demonstracao",
           description: "Hamburgueria de exemplo do Maia Food — edite tudo no painel da loja.",
           segment: "Lanches",
           address: "Rua de Exemplo, 123 — Centro",
@@ -2845,8 +2956,8 @@ export const Actions = {
         const st = today.filter((o)=>o.storeId===s.id);
         const sm = month.filter((o)=>o.storeId===s.id);
         const monthCents = sm.reduce((a,o)=>a+o.totalCents,0);
-        const tier = planForSales(monthCents);
-        const fee = tier.feeCents !== null ? tier.feeCents : s.monthlyFeeCents;
+        const { tier, feeCents } = monthlyFeeForSales(monthCents, s.monthlyFeeCents);
+        const fee = feeCents ?? s.monthlyFeeCents;
         return { storeId: s.id, name: s.name, email: s.email ?? "", whatsapp: s.whatsapp ?? "", taxId: s.taxId ?? "", approvalStatus: (s.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa", approvalReason: s.approvalReason ?? "", dueDate, todayCents: st.reduce((a,o)=>a+o.totalCents,0), todayCount: st.length, totalCents: so.reduce((a,o)=>a+o.totalCents,0), totalCount: so.length, monthCents, monthCount: sm.length, tierKey: tier.key, tierLabel: tier.label, suggestedFeeCents: tier.feeCents, monthlyFeeCents: fee };
       });
       return {
@@ -3055,15 +3166,95 @@ export const Actions = {
   }),
 
   listReferrals: defineAction({
-    description: "Lista indicados e comissões de uma loja, com dados bancários/PIX salvos.",
-    request: z.object({ storeId: z.number().int().positive() }),
-    response: z.object({ referrals: z.array(z.object({ id: z.number(), referredName: z.string(), referredStore: z.string(), month: z.string(), commissionCents: z.number(), status: z.string() })), bank: z.object({ pixKey: z.string(), bankName: z.string(), holderName: z.string() }) }),
+    description: "Indique e ganhe de uma loja: código/link individual, indicados vinculados a ela com faturamento em faixa, mensalidade produzida, se pagou (pelas faturas registradas) e comissão do mês (R$ 20 vitalício, só no mês de mensalidade de R$ 100), total do mês, registros manuais antigos e dados bancários/PIX. A loja só vê os indicados dela.",
+    request: z.object({ storeId: z.number().int().positive(), month: z.string().trim().max(7).default("") }),
+    response: z.object({
+      referralCode: z.string(),
+      referralLinkPath: z.string(),
+      commissionCents: z.number(),
+      qualifyingFeeCents: z.number(),
+      month: z.string(),
+      monthLabel: z.string(),
+      totalCommissionCents: z.number(),
+      automaticCommissionCents: z.number(),
+      manualCommissionCents: z.number(),
+      indicated: z.array(z.object({
+        storeId: z.number(), name: z.string(), email: z.string(), whatsapp: z.string(), createdAt: z.string(),
+        approvalStatus: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]),
+        prevMonthSalesLabel: z.string(), monthSalesLabel: z.string(),
+        tierLabel: z.string(), monthlyFeeCents: z.number().nullable(),
+        paidMonthlyFee: z.enum(["sim", "nao", "sem_registro", "sem_mensalidade"]),
+        paidMonthlyFeeLabel: z.string(),
+        qualifies: z.boolean(), commissionCents: z.number(),
+      })),
+      referrals: z.array(z.object({ id: z.number(), referredName: z.string(), referredStore: z.string(), month: z.string(), commissionCents: z.number(), status: z.string() })),
+      bank: z.object({ pixKey: z.string(), bankName: z.string(), holderName: z.string() }),
+    }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
-      const rows = await db.select().from(schema.referrals).where(eq(schema.referrals.storeId, args.storeId)).orderBy(desc(schema.referrals.id));
+      const store = await requireStore(db, args.storeId);
+      const now = new Date();
+      const parsed = parseMonthKey(args.month) ?? { year: now.getFullYear(), month: now.getMonth() + 1 };
+      const month = `${parsed.year}-${String(parsed.month).padStart(2, "0")}`;
+      const prev = shiftMonth(parsed.year, parsed.month, -1);
+      const next = shiftMonth(parsed.year, parsed.month, 1);
+      const monthStart = new Date(parsed.year, parsed.month - 1, 1);
+      const monthEnd = new Date(next.year, next.month - 1, 1);
+      const prevStart = new Date(prev.year, prev.month - 1, 1);
+      // Só os indicados DESTA loja (isolamento entre lojistas).
+      const indicatedStores = (await db.select().from(schema.stores).where(eq(schema.stores.referredByStoreId, args.storeId)))
+        .sort((a, b) => a.id - b.id);
+      const indicated = [];
+      for (const ind of indicatedStores) {
+        const orders = (await db.select({ status: schema.orders.status, totalCents: schema.orders.totalCents, createdAt: schema.orders.createdAt })
+          .from(schema.orders).where(eq(schema.orders.storeId, ind.id)))
+          .filter((o) => o.status !== "cancelado");
+        const monthSalesCents = orders.filter((o) => o.createdAt >= monthStart && o.createdAt < monthEnd).reduce((sum, o) => sum + o.totalCents, 0);
+        const prevSalesCents = orders.filter((o) => o.createdAt >= prevStart && o.createdAt < monthStart).reduce((sum, o) => sum + o.totalCents, 0);
+        const { tier, feeCents, qualifiesForReferral } = monthlyFeeForSales(monthSalesCents, ind.monthlyFeeCents);
+        // "Pagou a mensalidade?" pelo que existe: a fatura (invoice) da
+        // mensalidade do mês vence dia 10 do mês seguinte. Sem fatura
+        // registrada, não fingimos pagamento confirmado.
+        const duePrefix = `${next.year}-${String(next.month).padStart(2, "0")}`;
+        const invoices = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, ind.id));
+        const invoice = invoices.filter((i) => i.dueDate.startsWith(duePrefix)).sort((a, b) => b.id - a.id)[0];
+        let paidMonthlyFee: "sim" | "nao" | "sem_registro" | "sem_mensalidade";
+        let paidMonthlyFeeLabel: string;
+        if (feeCents === 0) { paidMonthlyFee = "sem_mensalidade"; paidMonthlyFeeLabel = "Sem mensalidade neste mês (faixa Grátis)"; }
+        else if (invoice?.status === "pago") { paidMonthlyFee = "sim"; paidMonthlyFeeLabel = "Sim (fatura marcada como paga)"; }
+        else if (invoice) { paidMonthlyFee = "nao"; paidMonthlyFeeLabel = "Ainda não (fatura em aberto)"; }
+        else { paidMonthlyFee = "sem_registro"; paidMonthlyFeeLabel = "Sem registro de pagamento no sistema"; }
+        indicated.push({
+          storeId: ind.id, name: ind.name, email: ind.email ?? "", whatsapp: ind.whatsapp ?? "",
+          createdAt: ind.createdAt.toISOString(),
+          approvalStatus: (ind.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa",
+          prevMonthSalesLabel: salesRangeLabel(prevSalesCents),
+          monthSalesLabel: salesRangeLabel(monthSalesCents),
+          tierLabel: tier.label, monthlyFeeCents: feeCents,
+          paidMonthlyFee, paidMonthlyFeeLabel,
+          qualifies: qualifiesForReferral,
+          commissionCents: referralCommissionForSales(monthSalesCents, ind.monthlyFeeCents),
+        });
+      }
+      const manual = await db.select().from(schema.referrals).where(eq(schema.referrals.storeId, args.storeId)).orderBy(desc(schema.referrals.id));
       const [bank] = await db.select().from(schema.referralBank).where(eq(schema.referralBank.storeId, args.storeId));
-      return { referrals: rows.map((r) => ({ id: r.id, referredName: r.referredName, referredStore: r.referredStore, month: r.month, commissionCents: r.commissionCents, status: r.status })), bank: { pixKey: bank?.pixKey ?? "", bankName: bank?.bankName ?? "", holderName: bank?.holderName ?? "" } };
+      const automaticCommissionCents = indicated.reduce((sum, i) => sum + i.commissionCents, 0);
+      const manualCommissionCents = manual.filter((r) => r.month === month).reduce((sum, r) => sum + r.commissionCents, 0);
+      const code = referralCodeOf(store);
+      return {
+        referralCode: code,
+        referralLinkPath: `/?r=${code}`,
+        commissionCents: REFERRAL_COMMISSION_CENTS,
+        qualifyingFeeCents: REFERRAL_QUALIFYING_FEE_CENTS,
+        month,
+        monthLabel: monthLabelPt(parsed.year, parsed.month),
+        totalCommissionCents: automaticCommissionCents + manualCommissionCents,
+        automaticCommissionCents,
+        manualCommissionCents,
+        indicated,
+        referrals: manual.map((r) => ({ id: r.id, referredName: r.referredName, referredStore: r.referredStore, month: r.month, commissionCents: r.commissionCents, status: r.status })),
+        bank: { pixKey: bank?.pixKey ?? "", bankName: bank?.bankName ?? "", holderName: bank?.holderName ?? "" },
+      };
     },
   }),
 
