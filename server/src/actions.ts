@@ -350,13 +350,39 @@ async function syncStorePhotoLibrary(db: Db, storeId: number) {
 }
 
 function slugify(name: string): string {
-  // Final do link gerado do nome da loja, tudo junto: "Pizzaria do Bairro" -> "pizzariadobairro".
+  // Final do link gerado do nome da loja, com hífen entre as palavras:
+  // "Brangus Burguer" -> "brangus-burguer" (é o link que o lojista divulga).
+  // Lojas antigas, geradas sem hífen ("brangusburguer"), continuam abrindo:
+  // o casamento de slug ignora hífens (ver findStoreByLinkSlug).
   const base = name
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40)
+    .replace(/-+$/g, "");
   return base || "loja";
+}
+
+/** Chave de comparação do slug: sem hífen e em minúsculas ("brangus-burguer" == "brangusburguer"). */
+function slugKey(slug: string): string {
+  return slug.toLowerCase().replace(/-/g, "");
+}
+
+/**
+ * Acha a loja pelo final do link, ignorando hífens e maiúsculas dos dois
+ * lados: /brangus-burguer acha a loja de slug "brangusburguer" e vice-versa.
+ * Se houver colisão (duas lojas que só diferem pelo hífen), o casamento
+ * exato vence; sem exato, vence a loja mais antiga.
+ */
+function findStoreByLinkSlug<T extends { id: number; slug: string }>(rows: T[], rawSlug: string): T | undefined {
+  const slug = normalizeSlugInput(rawSlug);
+  if (!slug) return undefined;
+  const exact = rows.find((r) => r.slug === slug);
+  if (exact) return exact;
+  const key = slugKey(slug);
+  return rows.filter((r) => slugKey(r.slug) === key).sort((a, b) => a.id - b.id)[0];
 }
 
 const RESERVED_SLUGS = new Set(["painel", "dono", "admin", "administrador", "social", "inicio", "home", "loja", "api", "maiafood", "suporte", "cardapio", "pedidos", "entrar", "cadastro"]);
@@ -368,7 +394,7 @@ function normalizeSlugInput(raw: string): string {
     .replace(/[̀-ͯ]/g, "")
     .toLowerCase()
     .trim()
-    .replace(/\s+/g, "")
+    .replace(/\s+/g, "-")
     .replace(/[^a-z0-9-]+/g, "")
     .replace(/-{2,}/g, "-")
     .replace(/^-+|-+$/g, "");
@@ -1005,7 +1031,7 @@ export async function runStoreHealthChecks(db: Db, store: typeof schema.stores.$
   if (!store.whatsapp.trim()) {
     await add({ kind: "loja_sem_whatsapp", severity: "alerta", title: "A loja está sem WhatsApp cadastrado", detail: "Sem o WhatsApp da loja, o cliente não consegue confirmar o pedido com você depois de montar a sacola.", refType: "loja", refId: store.id, actionTaken: "Sugestão: cadastre o WhatsApp da loja em Configurações > Perfil.", status: "aberto" });
   }
-  if (store.slug.trim().length < 3 || RESERVED_SLUGS.has(store.slug.trim().toLowerCase())) {
+  if (slugKey(store.slug.trim()).length < 3 || [...RESERVED_SLUGS].some((r) => slugKey(r) === slugKey(store.slug))) {
     await add({ kind: "link_loja_problema", severity: "alerta", title: "O link da loja está com problema", detail: `O final do link atual (/${store.slug}) é curto demais ou é uma palavra reservada do sistema, e pode não abrir direito para o cliente.`, refType: "loja", refId: store.id, actionTaken: "Sugestão: troque o final do link na tela Meu Link.", status: "aberto" });
   }
 
@@ -1713,11 +1739,14 @@ export const Actions = {
       if (dup) throw new Error(`Esta loja já está cadastrada: ${dup.name}. Não crie de novo — use "Já tenho loja — entrar" com o e-mail, WhatsApp ou CPF/CNPJ cadastrado para voltar ao painel dela.`);
       let slug = slugify(args.name);
       const existing = await db.select({ slug: schema.stores.slug }).from(schema.stores);
-      const taken = new Set(existing.map((s) => s.slug));
-      if (taken.has(slug) || RESERVED_SLUGS.has(slug)) {
+      // Colisão conta ignorando hífen: "brangus-burguer" não pode nascer se já
+      // existe "brangusburguer", senão o link direto ficaria ambíguo.
+      const taken = new Set(existing.map((s) => slugKey(s.slug)));
+      const reserved = new Set([...RESERVED_SLUGS].map(slugKey));
+      if (taken.has(slugKey(slug)) || reserved.has(slugKey(slug))) {
         let n = 2;
-        while (taken.has(`${slug}${n}`) || RESERVED_SLUGS.has(`${slug}${n}`)) n += 1;
-        slug = `${slug}${n}`;
+        while (taken.has(slugKey(`${slug}-${n}`)) || reserved.has(slugKey(`${slug}-${n}`))) n += 1;
+        slug = `${slug}-${n}`;
       }
       const [row] = await db
         .insert(schema.stores)
@@ -1747,7 +1776,7 @@ export const Actions = {
   }),
 
   updateStoreSlug: defineAction({
-    description: "Troca o final do link próprio de uma loja (ex.: /pizzariadobairro). Rejeita final inválido, reservado ou já usado por outra loja.",
+    description: "Troca o final do link próprio de uma loja (ex.: /pizzaria-do-bairro). Rejeita final inválido, reservado ou já usado por outra loja.",
     request: z.object({
       storeId: z.number().int().positive(),
       slug: z.string().trim().min(1, "Digite o final do link.").max(60),
@@ -1757,13 +1786,14 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       const slug = normalizeSlugInput(args.slug);
-      if (slug.length < 3) throw new Error("O final do link precisa de pelo menos 3 letras ou números (ex.: pizzariadobairro).");
+      if (slug.length < 3) throw new Error("O final do link precisa de pelo menos 3 letras ou números (ex.: pizzaria-do-bairro).");
       if (slug.length > 40) throw new Error("O final do link pode ter no máximo 40 caracteres.");
       if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new Error("Use só letras minúsculas, números e hífen no final do link, sem começar ou terminar com hífen.");
-      if (RESERVED_SLUGS.has(slug)) throw new Error(`O final "/${slug}" é reservado pelo Maia Food. Escolha outro final para o seu link.`);
+      if ([...RESERVED_SLUGS].some((r) => slugKey(r) === slugKey(slug))) throw new Error(`O final "/${slug}" é reservado pelo Maia Food. Escolha outro final para o seu link.`);
       if (slug !== store.slug) {
         const others = await db.select({ id: schema.stores.id, name: schema.stores.name, slug: schema.stores.slug }).from(schema.stores);
-        const conflict = others.find((s) => s.id !== store.id && s.slug === slug);
+        // Conflito também ignorando hífen: /brangus-burguer e /brangusburguer são o mesmo link.
+        const conflict = others.find((s) => s.id !== store.id && slugKey(s.slug) === slugKey(slug));
         if (conflict) throw new Error(`O final "/${slug}" já está em uso pela loja ${conflict.name}. Escolha outro final para o seu link.`);
         await db.update(schema.stores).set({ slug }).where(eq(schema.stores.id, store.id));
         await auditLog(db, "link_da_loja_alterado", `${store.name} (#${store.id}): /${store.slug} -> /${slug}`);
@@ -1785,9 +1815,8 @@ export const Actions = {
     }),
     async handler(ctx, args): Promise<{ found: boolean; storeId: number | null; name: string; segment: StoreSegment; approvalStatus: "aguardando" | "aprovada" | "recusada" | "suspensa" }> {
       const db = ctx.db<typeof schema>();
-      const slug = normalizeSlugInput(args.slug);
       const rows = await db.select().from(schema.stores);
-      const store = rows.find((s) => s.slug === slug);
+      const store = findStoreByLinkSlug(rows, args.slug);
       if (!store) return { found: false, storeId: null, name: "", segment: "Outro", approvalStatus: "aguardando" };
       return { found: true, storeId: store.id, name: store.name, segment: normalizeSegment(store.segment), approvalStatus: (store.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa" };
     },

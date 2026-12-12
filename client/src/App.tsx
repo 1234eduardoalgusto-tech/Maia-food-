@@ -106,9 +106,52 @@ export function fmt(cents: number): string {
   return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
 }
 
-/** Caminho interno da loja dentro do MaiaFood: o final é o slug dela (ex.: /pizzariadobairro). Usado no endereço interno (#/slug). */
+/** Caminho interno da loja dentro do MaiaFood: o final é o slug dela (ex.: /pizzaria-do-bairro). Usado no endereço interno (#/slug). */
 export function storeLinkPath(slug: string): string {
   return `/${slug}`;
+}
+
+/** Chave de comparação do slug: sem hífen e em minúsculas ("brangus-burguer" == "brangusburguer"). */
+export function slugKey(slug: string): string {
+  return slug.toLowerCase().replace(/-/g, "");
+}
+
+/**
+ * Acha a loja pelo final do link, ignorando hífens e maiúsculas dos dois
+ * lados: maiafood.com.br/brangus-burguer acha a loja de slug "brangusburguer"
+ * (gerado antes de o slug nascer com hífen) e vice-versa. Se houver colisão
+ * (duas lojas que só diferem pelo hífen), o casamento exato vence; sem exato,
+ * vence a loja mais antiga.
+ */
+export function findStoreByLinkSlug<T extends { id: number; slug: string }>(stores: T[], rawSlug: string): T | undefined {
+  const slug = rawSlug.trim().toLowerCase();
+  if (!slug) return undefined;
+  const exact = stores.find((st) => st.slug === slug);
+  if (exact) return exact;
+  const key = slugKey(slug);
+  return stores.filter((st) => slugKey(st.slug) === key).sort((a, b) => a.id - b.id)[0];
+}
+
+/**
+ * Finais de link de loja presentes no endereço, do mais recente para o mais
+ * antigo: o hash interno (#/slug, gravado ao abrir uma loja) e o caminho
+ * divulgado (maiafood.com.br/brangus-burguer). Sem slug no endereço, lista
+ * vazia — aí vale a restauração normal de sessão/painel.
+ */
+export function linkSlugsFromAddress(): string[] {
+  const slugs: string[] = [];
+  try {
+    const hashSlug = window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0]?.trim().toLowerCase() ?? "";
+    if (hashSlug) slugs.push(decodeURIComponent(hashSlug));
+  } catch { /* endereço não legível neste ambiente */ }
+  try {
+    const segments = window.location.pathname.split("/").filter(Boolean);
+    if (segments.length === 1) {
+      const pathSlug = decodeURIComponent(segments[0]!).trim().toLowerCase();
+      if (pathSlug && !slugs.includes(pathSlug)) slugs.push(pathSlug);
+    }
+  } catch { /* endereço não legível neste ambiente */ }
+  return slugs;
 }
 
 /** Endereço do MaiaFood confirmado pelo Eduardo: é o endereço público das lojas. */
@@ -545,7 +588,15 @@ export function App() {
     window.scrollTo({ top: 0 });
   };
   const clearLinkHash = () => {
-    try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch { /* endereço não editável neste ambiente */ }
+    try {
+      // Sai do link da loja por completo: apaga o hash (#/slug) e, se o
+      // caminho é o link divulgado de uma loja (/brangus-burguer), volta para
+      // a raiz — senão, ao reabrir, o endereço puxaria de volta para o
+      // cardápio em vez de restaurar o painel da sessão.
+      const segments = window.location.pathname.split("/").filter(Boolean);
+      const onStoreLink = segments.length === 1 && Boolean(findStoreByLinkSlug(stores.data?.stores ?? [], decodeURIComponent(segments[0]!)));
+      window.history.replaceState(null, "", (onStoreLink ? "/" : window.location.pathname) + window.location.search);
+    } catch { /* endereço não editável neste ambiente */ }
   };
   const goPainel = (storeId: number) => {
     clearLinkHash();
@@ -562,8 +613,9 @@ export function App() {
     window.scrollTo({ top: 0 });
   };
 
-  // Ao reabrir o Maia Food: se o endereço traz o link de uma loja (#/slug), cai direto no
-  // cardápio dela; senão, volta direto para o painel da loja conectada neste aparelho —
+  // Ao reabrir o Maia Food: se o endereço traz o link de uma loja — o caminho
+  // divulgado (maiafood.com.br/brangus-burguer) ou o hash interno (#/slug) —
+  // cai direto no cardápio dela; senão, volta direto para o painel da loja conectada neste aparelho —
   // fechar o aplicativo NÃO desloga; a sessão só acaba no botão Sair.
   useEffect(() => {
     if (restored) return;
@@ -571,9 +623,8 @@ export function App() {
     const storeList = stores.data.stores;
     let cancelled = false;
     void (async () => {
-      const hashSlug = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase();
-      if (hashSlug) {
-        const linked = storeList.find((s) => s.slug === hashSlug);
+      for (const linkSlug of linkSlugsFromAddress()) {
+        const linked = findStoreByLinkSlug(storeList, linkSlug);
         if (linked) {
           if (!cancelled) { setRestored(true); setView({ kind: "loja", storeId: linked.id }); }
           return;
@@ -2025,8 +2076,8 @@ function MeuLinkTab({ store, stores, onLoja }: { store: Store; stores: Store[]; 
     return () => { alive = false; };
   }, [link]);
 
-  const normalized = draft.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim().replace(/\s+/g, "").replace(/[^a-z0-9-]+/g, "").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
-  const conflict = normalized && normalized !== store.slug ? stores.find((s) => s.id !== store.id && s.slug === normalized) : undefined;
+  const normalized = draft.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim().replace(/\s+/g, "-").replace(/[^a-z0-9-]+/g, "").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+  const conflict = normalized && normalized !== store.slug ? stores.find((s) => s.id !== store.id && slugKey(s.slug) === slugKey(normalized)) : undefined;
   const tooShort = normalized.length > 0 && normalized.length < 3;
   const tooLong = normalized.length > 40;
   const changed = normalized !== store.slug;
@@ -2106,11 +2157,11 @@ function MeuLinkTab({ store, stores, onLoja }: { store: Store; stores: Store[]; 
 
       <form className="rounded-2xl border border-[#e7e7e0] bg-white p-4" onSubmit={(e) => { e.preventDefault(); if (changed && !conflict && !tooShort && !tooLong) save.mutate(); }}>
         <h3 className="font-display text-lg font-black">Trocar o final do meu link</h3>
-        <p className="mt-1 text-sm text-[#5c6b62]">Use o nome da sua loja, tudo junto, sem espaços nem acentos — por exemplo: <strong>pizzariadobairro</strong>. Cada loja tem um final só seu: se outra loja já usar o final que você quer, aparece o aviso aqui.</p>
+        <p className="mt-1 text-sm text-[#5c6b62]">Use o nome da sua loja, sem espaços nem acentos, com hífen entre as palavras — por exemplo: <strong>pizzaria-do-bairro</strong>. Cada loja tem um final só seu: se outra loja já usar o final que você quer, aparece o aviso aqui.</p>
         <label htmlFor="meu-link-final" className="mt-3 block text-sm font-semibold">Final do link</label>
         <div className="mt-1 flex items-stretch overflow-hidden rounded-xl border border-[#d8d8d2] bg-white focus-within:border-[#d92323]">
           <span className="flex items-center bg-[#f6f6f3] px-3 font-display text-base font-black text-[#5c6b62]">maiafood.com.br/</span>
-          <input id="meu-link-final" {...FIELDS.updateStoreSlug.slug} className="min-w-0 flex-1 px-3 py-3 text-base text-[#14201b] outline-none" value={draft} onChange={(e) => { setDraft(e.target.value); setOk(""); }} placeholder="nomedasualoja" autoCapitalize="none" autoCorrect="off" />
+          <input id="meu-link-final" {...FIELDS.updateStoreSlug.slug} className="min-w-0 flex-1 px-3 py-3 text-base text-[#14201b] outline-none" value={draft} onChange={(e) => { setDraft(e.target.value); setOk(""); }} placeholder="nome-da-sua-loja" autoCapitalize="none" autoCorrect="off" />
         </div>
         {normalized && normalized !== draft.trim().toLowerCase() && <p className="mt-1 text-xs text-[#5c6b62]">Vai ficar assim: <strong>{storeFullLink(normalized)}</strong> (espaços e acentos são retirados automaticamente).</p>}
         {conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">Este final já está em uso pela loja {conflict.name}. Escolha outro final para o seu link.</p>}

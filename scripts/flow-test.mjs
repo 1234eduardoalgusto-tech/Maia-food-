@@ -79,6 +79,7 @@ await check("criar loja (teste)", async () => {
     createdByOwner: false, // lojista comum: tem que nascer aprovada automaticamente
   });
   storeId = d.id;
+  if (!/^loja-teste-deploy(-\d+)?$/.test(d.slug)) throw new Error(`slug sem hífen entre palavras: ${d.slug}`);
   return `id=${storeId} slug=${d.slug}`;
 });
 
@@ -257,6 +258,41 @@ await check("segmento: cadastro sem segmento nasce Outro e segmento inválido é
     createdByOwner: false,
   });
   return `padrão Outro; inválido recusado (${err.slice(0, 40)})`;
+});
+
+await check("link direto: slug casa ignorando hífen e maiúsculas", async () => {
+  const mine = (await call("listStores", {})).stores.find((s) => s.id === storeId);
+  // /brangus-burguer tem que achar a loja de slug "brangusburguer" e vice-versa
+  const semHifen = await call("getStoreBySlug", { slug: mine.slug.replace(/-/g, "") });
+  if (!semHifen.found || semHifen.storeId !== storeId) throw new Error(`sem hífen não achou: ${JSON.stringify(semHifen)}`);
+  const maiusculas = await call("getStoreBySlug", { slug: mine.slug.toUpperCase() });
+  if (!maiusculas.found || maiusculas.storeId !== storeId) throw new Error(`maiúsculas não achou: ${JSON.stringify(maiusculas)}`);
+  return `${mine.slug} == ${mine.slug.replace(/-/g, "")} == ${mine.slug.toUpperCase()}`;
+});
+
+await check("link direto: servidor entrega o app em /algum-slug (SPA fallback)", async () => {
+  for (const path of ["/brangus-burguer", "/brangusburguer"]) {
+    const r = await fetch(`${BASE}${path}`);
+    const html = await r.text();
+    if (!r.ok || !html.includes("Maia Food")) throw new Error(`${path}: HTTP ${r.status}`);
+  }
+  return "/brangus-burguer e /brangusburguer servem o app";
+});
+
+await check("link direto: trocar o final não colide ignorando hífen, e hífen próprio pode mudar", async () => {
+  const d = await call("createStore", {
+    name: "Loja Teste Link Direto",
+    email: `teste-link-direto-${stamp}@exemplo.com`,
+    taxId: "55566677788",
+    whatsapp: `43966${String(Date.now() % 1000000).padStart(6, "0")}`,
+    createdByOwner: false,
+  });
+  const mine = (await call("listStores", {})).stores.find((s) => s.id === storeId);
+  const err = await callExpectError("updateStoreSlug", { storeId: d.id, slug: mine.slug.replace(/-/g, "") });
+  const changed = await call("updateStoreSlug", { storeId: d.id, slug: d.slug.replace(/-/g, "") });
+  const back = await call("getStoreBySlug", { slug: d.slug });
+  if (!back.found || back.storeId !== d.id) throw new Error(`link com hífen parou de achar depois da troca: ${JSON.stringify(back)}`);
+  return `colisão recusada (${err.slice(0, 40)}); ${d.slug} -> ${changed.slug} e o link antigo continua achando`;
 });
 
 const failed = results.filter((r) => !r.ok);
