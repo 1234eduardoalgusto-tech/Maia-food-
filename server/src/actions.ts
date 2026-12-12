@@ -35,11 +35,31 @@ export function normalizePlan(raw: string): PlanTierKey {
   return "gratis";
 }
 
+export const STORE_SEGMENTS = [
+  "Lanches",
+  "Pizza",
+  "Açaí",
+  "Sushi / Comida Japonesa",
+  "Comida Árabe",
+  "Adega / Bebidas",
+  "Salgados",
+  "Marmita / Comida Caseira",
+  "Doces / Sobremesas",
+  "Outro",
+] as const;
+export type StoreSegment = (typeof STORE_SEGMENTS)[number];
+
+export function normalizeSegment(raw: string | null | undefined): StoreSegment {
+  return (STORE_SEGMENTS as readonly string[]).includes(raw ?? "") ? (raw as StoreSegment) : "Outro";
+}
+const segmentEnum = z.enum(STORE_SEGMENTS);
+
 const storeShape = z.object({
   id: z.number(),
   name: z.string(),
   slug: z.string(),
   description: z.string(),
+  segment: segmentEnum,
   whatsapp: z.string(),
   email: z.string(),
   taxId: z.string(),
@@ -221,6 +241,7 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     name: row.name,
     slug: row.slug,
     description: row.description,
+    segment: normalizeSegment(row.segment),
     whatsapp: row.whatsapp,
     email: row.email ?? "",
     taxId: row.taxId ?? "",
@@ -1624,6 +1645,7 @@ export const Actions = {
       storeId: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().max(300).default(""),
+      segment: segmentEnum.optional(),
       whatsapp: z.string().trim().max(30).default(""),
       address: z.string().trim().max(200).default(""),
       hours: z.string().trim().max(120).default(""),
@@ -1640,6 +1662,7 @@ export const Actions = {
         .set({
           name: args.name,
           description: args.description,
+          ...(args.segment ? { segment: args.segment } : {}),
           whatsapp: args.whatsapp.replace(/\D/g, ""),
           address: args.address,
           hours: args.hours,
@@ -1665,12 +1688,13 @@ export const Actions = {
   }),
 
   createStore: defineAction({
-    description: "Cadastra uma nova loja no Maia Food de forma simples: só nome da loja, e-mail, CPF ou CNPJ e WhatsApp/telefone da loja. A loja nasce aprovada automaticamente, pronta no plano Grátis, já podendo vender, e cai direto no painel dela.",
+    description: "Cadastra uma nova loja no Maia Food de forma simples: nome da loja, e-mail, CPF ou CNPJ, WhatsApp/telefone da loja e, opcionalmente, o segmento/tipo de comida escolhido pelo dono (padrão: Outro). A loja nasce aprovada automaticamente, pronta no plano Grátis, já podendo vender, e cai direto no painel dela.",
     request: z.object({
       name: z.string().trim().min(1).max(80),
       email: z.string().trim().email("Digite um e-mail válido.").max(120),
       taxId: z.string().trim().min(11).max(20),
       whatsapp: z.string().trim().min(10).max(30),
+      segment: segmentEnum.default("Outro"),
       password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72).default(""),
       createdByOwner: z.boolean().default(false),
     }),
@@ -1700,6 +1724,7 @@ export const Actions = {
         .values({
           name: args.name,
           slug,
+          segment: args.segment,
           email: args.email,
           taxId: taxDigits,
           whatsapp: waDigits,
@@ -1755,15 +1780,16 @@ export const Actions = {
       found: z.boolean(),
       storeId: z.number().nullable(),
       name: z.string(),
+      segment: segmentEnum,
       approvalStatus: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]),
     }),
-    async handler(ctx, args): Promise<{ found: boolean; storeId: number | null; name: string; approvalStatus: "aguardando" | "aprovada" | "recusada" | "suspensa" }> {
+    async handler(ctx, args): Promise<{ found: boolean; storeId: number | null; name: string; segment: StoreSegment; approvalStatus: "aguardando" | "aprovada" | "recusada" | "suspensa" }> {
       const db = ctx.db<typeof schema>();
       const slug = normalizeSlugInput(args.slug);
       const rows = await db.select().from(schema.stores);
       const store = rows.find((s) => s.slug === slug);
-      if (!store) return { found: false, storeId: null, name: "", approvalStatus: "aguardando" };
-      return { found: true, storeId: store.id, name: store.name, approvalStatus: (store.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa" };
+      if (!store) return { found: false, storeId: null, name: "", segment: "Outro", approvalStatus: "aguardando" };
+      return { found: true, storeId: store.id, name: store.name, segment: normalizeSegment(store.segment), approvalStatus: (store.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa" };
     },
   }),
 
@@ -2214,6 +2240,7 @@ export const Actions = {
           name: "Loja Demonstração",
           slug: "loja-demonstracao",
           description: "Hamburgueria de exemplo do Maia Food — edite tudo no painel da loja.",
+          segment: "Lanches",
           address: "Rua de Exemplo, 123 — Centro",
           hours: "Ter a Dom, das 18h às 23h",
           deliveryFeeCents: 500,
@@ -2372,6 +2399,7 @@ export const Actions = {
       storeId: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().max(300).default(""),
+      segment: segmentEnum.optional(),
       whatsapp: z.string().trim().max(30).default(""),
       email: z.string().trim().max(120).default(""),
       taxId: z.string().trim().max(20).default(""),
@@ -2398,7 +2426,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
       await db.update(schema.stores).set({
-        name: args.name, description: args.description, whatsapp: args.whatsapp.replace(/\D/g, ""), email: args.email, taxId: args.taxId.replace(/\D/g, ""), address: args.address, hours: args.hours,
+        name: args.name, description: args.description, ...(args.segment ? { segment: args.segment } : {}), whatsapp: args.whatsapp.replace(/\D/g, ""), email: args.email, taxId: args.taxId.replace(/\D/g, ""), address: args.address, hours: args.hours,
         deliveryFeeCents: args.deliveryFeeCents, minOrderCents: args.minOrderCents, isOpen: args.isOpen,
         pixKey: args.pixKey, paymentMethods: args.paymentMethods, prepTimeMin: args.prepTimeMin, deliveryTimeMin: args.deliveryTimeMin,
         deliveryRadiusKm: args.deliveryRadiusKm, neighborhoodFees: args.neighborhoodFees, autoPrint: args.autoPrint, printerName: args.printerName,

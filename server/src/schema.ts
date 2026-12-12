@@ -6,6 +6,8 @@ export const stores = sqliteTable("stores", {
   name: text("name").notNull(),
   slug: text("slug").notNull().unique(),
   description: text("description").notNull().default(""),
+  // Segmento/tipo de comida escolhido pelo dono da loja (lista fechada em actions.ts).
+  segment: text("segment").notNull().default("Outro"),
   whatsapp: text("whatsapp").notNull().default(""),
   email: text("email").notNull().default(""),
   taxId: text("tax_id").notNull().default(""),

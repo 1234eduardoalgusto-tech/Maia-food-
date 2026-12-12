@@ -75,6 +75,7 @@ await check("criar loja (teste)", async () => {
     taxId: "12345678901",
     whatsapp: `43999${String(Date.now() % 1000000).padStart(6, "0")}`,
     password: "teste1234",
+    segment: "Pizza", // segmento escolhido pelo dono no cadastro
     createdByOwner: false, // lojista comum: tem que nascer aprovada automaticamente
   });
   storeId = d.id;
@@ -189,6 +190,73 @@ await check("loja suspensa pelo admin continua bloqueada para pedidos", async ()
   });
   await call("setStoreApproval", { storeId, status: "aprovada" });
   return err.slice(0, 60);
+});
+
+
+await check("segmento: loja criada com o segmento do dono aparece em lista, slug e cardápio", async () => {
+  const stores = await call("listStores", {});
+  const mine = stores.stores.find((s) => s.id === storeId);
+  if (!mine || mine.segment !== "Pizza") throw new Error(`segment na lista=${mine?.segment}`);
+  const bySlug = await call("getStoreBySlug", { slug: mine.slug });
+  if (!bySlug.found || bySlug.segment !== "Pizza") throw new Error(`segment no slug=${bySlug.segment}`);
+  const menu = await call("getMenu", { storeId });
+  if (menu.store.segment !== "Pizza") throw new Error(`segment no cardápio=${menu.store.segment}`);
+  // filtro do marketplace (mesma regra do cliente): só lojas do segmento
+  const pizzas = stores.stores.filter((s) => s.approvalStatus === "aprovada" && s.segment === "Pizza");
+  if (!pizzas.some((s) => s.id === storeId)) throw new Error("loja não apareceu no filtro Pizza");
+  const lanches = stores.stores.filter((s) => s.segment === "Lanches");
+  if (lanches.some((s) => s.id === storeId)) throw new Error("loja Pizza vazou para o filtro Lanches");
+  return "Pizza em listStores/getStoreBySlug/getMenu + filtro";
+});
+
+await check("segmento: dono troca o segmento nas configurações", async () => {
+  const stores = await call("listStores", {});
+  const mine = stores.stores.find((s) => s.id === storeId);
+  await call("updateStoreSettingsFull", {
+    storeId, name: mine.name, description: mine.description, segment: "Lanches",
+    whatsapp: mine.whatsapp, email: mine.email, taxId: mine.taxId, address: mine.address, hours: mine.hours,
+    deliveryFeeCents: mine.deliveryFeeCents, minOrderCents: mine.minOrderCents, isOpen: mine.isOpen,
+    pixKey: mine.pixKey, paymentMethods: mine.paymentMethods, prepTimeMin: mine.prepTimeMin,
+    deliveryTimeMin: mine.deliveryTimeMin, deliveryRadiusKm: mine.deliveryRadiusKm,
+    neighborhoodFees: mine.neighborhoodFees, autoPrint: mine.autoPrint, printerName: mine.printerName,
+    openingHoursJson: mine.openingHoursJson, scheduledPause: mine.scheduledPause,
+    loyaltyEnabled: mine.loyaltyEnabled, cashbackPercent: mine.cashbackPercent,
+  });
+  const after = await call("listStores", {});
+  const changed = after.stores.find((s) => s.id === storeId);
+  if (!changed || changed.segment !== "Lanches") throw new Error(`segment depois da troca=${changed?.segment}`);
+  // salvar sem segment (telas antigas) não pode resetar o segmento
+  await call("updateStoreSettings", {
+    storeId, name: changed.name, description: changed.description, whatsapp: changed.whatsapp,
+    address: changed.address, hours: changed.hours, deliveryFeeCents: changed.deliveryFeeCents,
+    minOrderCents: changed.minOrderCents, isOpen: changed.isOpen,
+  });
+  const kept = (await call("listStores", {})).stores.find((s) => s.id === storeId);
+  if (!kept || kept.segment !== "Lanches") throw new Error(`segment resetou sem querer: ${kept?.segment}`);
+  return "Pizza -> Lanches, sem reset em salvamento antigo";
+});
+
+await check("segmento: cadastro sem segmento nasce Outro e segmento inválido é recusado", async () => {
+  const d = await call("createStore", {
+    name: "Loja Teste Sem Segmento",
+    email: `teste-sem-segmento-${stamp}@exemplo.com`,
+    taxId: "98765432100",
+    whatsapp: `43988${String(Date.now() % 1000000).padStart(6, "0")}`,
+    password: "teste1234",
+    createdByOwner: false,
+  });
+  const mine = (await call("listStores", {})).stores.find((s) => s.id === d.id);
+  if (!mine || mine.segment !== "Outro") throw new Error(`segment padrão=${mine?.segment}`);
+  const err = await callExpectError("createStore", {
+    name: "Loja Teste Segmento Invalido",
+    email: `teste-segmento-invalido-${stamp}@exemplo.com`,
+    taxId: "11122233344",
+    whatsapp: `43977${String(Date.now() % 1000000).padStart(6, "0")}`,
+    segment: "Comida Inventada",
+    password: "teste1234",
+    createdByOwner: false,
+  });
+  return `padrão Outro; inválido recusado (${err.slice(0, 40)})`;
 });
 
 const failed = results.filter((r) => !r.ok);

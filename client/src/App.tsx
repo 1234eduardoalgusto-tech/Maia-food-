@@ -349,6 +349,42 @@ const btnPrimary =
 const btnGhost =
   "inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 font-semibold text-[var(--text)] disabled:opacity-50";
 
+
+// Segmento/tipo de comida da loja: quem escolhe é o DONO da loja (no
+// cadastro ou depois em Configurações/Perfil), nunca o cliente dentro da
+// loja. O cliente só usa o segmento para filtrar lojas no marketplace.
+const STORE_SEGMENTS = [
+  "Lanches", "Pizza", "Açaí", "Sushi / Comida Japonesa", "Comida Árabe",
+  "Adega / Bebidas", "Salgados", "Marmita / Comida Caseira",
+  "Doces / Sobremesas", "Outro",
+] as const;
+type StoreSegment = Store["segment"];
+
+function SegmentPicker({ value, onChange, label }: { value: StoreSegment; onChange: (s: StoreSegment) => void; label: string }) {
+  return (
+    <div>
+      <span className={labelCls}>{label}</span>
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={label}>
+        {STORE_SEGMENTS.map((seg) => (
+          <button
+            key={seg}
+            type="button"
+            role="radio"
+            aria-checked={value === seg}
+            onClick={() => onChange(seg)}
+            className={value === seg
+              ? "rounded-full bg-[var(--accent)] px-3.5 py-2 text-sm font-black text-[var(--on-accent)]"
+              : "rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-semibold text-[var(--text)]"}
+          >
+            {seg}
+          </button>
+        ))}
+      </div>
+      <p className="mt-1 text-xs text-[var(--dim)]">Um toque só — dá para trocar depois em Configurações da loja.</p>
+    </div>
+  );
+}
+
 export const LS_STORE_KEY = "maia-food:current-store-id";
 export function readSavedStoreId(): number | null {
   try { const v = window.localStorage.getItem(LS_STORE_KEY); const n = v ? Number(v) : NaN; if (Number.isFinite(n) && n > 0) return n; } catch { /* tenta o cookie abaixo */ }
@@ -801,13 +837,14 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
   const [email, setEmail] = useState("");
   const [taxId, setTaxId] = useState("");
   const [whatsapp, setWhatsapp] = useState("");
+  const [segment, setSegment] = useState<StoreSegment>("Outro");
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
   const [error, setError] = useState("");
   const [duplicate, setDuplicate] = useState<{ id: number; name: string } | null>(null);
   const [checking, setChecking] = useState(false);
   const create = useMutation({
-    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), password, createdByOwner: Boolean(byOwner) }),
+    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), segment, password, createdByOwner: Boolean(byOwner) }),
     onSuccess: (result) => {
       queryClient.invalidateQueries({ queryKey: ["stores"] });
       queryClient.invalidateQueries({ queryKey: ["owner-overview"] });
@@ -877,6 +914,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
         </div>
       </div>
       {error && <p role="alert" className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+      <SegmentPicker value={segment} onChange={setSegment} label="O que a sua loja vende? (segmento)" />
       {duplicate && (
         <button type="button" onClick={() => onCreated(duplicate.id)} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3.5 font-display text-base font-black text-[var(--on-accent)]">
           Entrar na minha loja: {duplicate.name}
@@ -911,6 +949,7 @@ function HomeView({
 }) {
   const demo = stores.find((s) => s.approvalStatus === "aprovada") ?? stores[0];
   const [storeSearch, setStoreSearch] = useState("");
+  const [segmentFilter, setSegmentFilter] = useState<"Todos" | StoreSegment>("Todos");
   return (
     <div>
       {savedStore && (
@@ -1020,15 +1059,32 @@ function HomeView({
           <label htmlFor="market-search" className={labelCls}>Buscar restaurante ou tipo de comida</label>
           <input id="market-search" className={inputCls} value={storeSearch} onChange={(e) => setStoreSearch(e.target.value)} placeholder="Ex.: burger, pizza, nome da loja…" />
         </div>
+        <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Filtrar lojas por tipo de comida">
+          {(["Todos", ...STORE_SEGMENTS] as const).map((seg) => (
+            <button
+              key={seg}
+              type="button"
+              role="radio"
+              aria-checked={segmentFilter === seg}
+              onClick={() => setSegmentFilter(seg)}
+              className={segmentFilter === seg
+                ? "rounded-full bg-[var(--accent)] px-3.5 py-2 text-sm font-black text-[var(--on-accent)]"
+                : "rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-semibold text-[var(--text)]"}
+            >
+              {seg}
+            </button>
+          ))}
+        </div>
         {loading && <p className="mt-4 text-[var(--dim)]">Carregando lojas…</p>}
         {!loading && stores.filter((s) => s.approvalStatus === "aprovada").length === 0 && <p className="mt-4 text-[var(--dim)]">Nenhuma loja ainda. Crie a sua acima — ela já nasce aprovada e aparece aqui automaticamente.</p>}
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {stores.filter((s) => s.approvalStatus === "aprovada").filter((s) => { const q = storeSearch.trim().toLowerCase(); return !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q); }).map((store) => (
+          {stores.filter((s) => s.approvalStatus === "aprovada").filter((s) => segmentFilter === "Todos" || s.segment === segmentFilter).filter((s) => { const q = storeSearch.trim().toLowerCase(); return !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q) || s.segment.toLowerCase().includes(q); }).map((store) => (
             <article key={store.id} className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
               <div className="flex items-start justify-between gap-2">
                 <h3 className="font-display text-lg font-black">{store.name}</h3>
                 <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"}`}>{store.isOpen ? "Aberta" : "Fechada"}</span>
               </div>
+              <p className="mt-1"><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store.segment}</span></p>
               <p className="mt-1 line-clamp-2 flex-1 text-sm text-[var(--dim)]">{store.description || "Cardápio digital desta loja no MaiaFood."}</p>
               <p className="mt-2 text-sm text-[var(--dim)]">{store.itemCount} {store.itemCount === 1 ? "item" : "itens"} no cardápio · Entrega {store.deliveryFeeCents === 0 ? "grátis" : fmt(store.deliveryFeeCents)}</p>
               <div className="mt-4 grid grid-cols-2 gap-2">
@@ -1267,6 +1323,7 @@ function LojaView({ storeId, onPainel, onAtendimento }: { storeId: number; onPai
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl font-black">{store!.name}</h1>
+          <p className="mt-1"><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store!.segment}</span></p>
           {store!.description && <p className="mt-1 max-w-xl text-[var(--dim)]">{store!.description}</p>}
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--dim)]">
             {store!.address && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {store!.address}</span>}
@@ -4310,6 +4367,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
   const [sub, setSub] = useState<ConfigSub | null>(null);
   const [name, setName] = useState(store.name);
   const [description, setDescription] = useState(store.description);
+  const [segment, setSegment] = useState<StoreSegment>(store.segment);
   const [whatsapp, setWhatsapp] = useState(store.whatsapp);
   const [email, setEmail] = useState(store.email);
   const [taxId, setTaxId] = useState(store.taxId);
@@ -4340,7 +4398,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
       const feeCents = parseBRL(fee); const minCents = parseBRL(minOrder);
       if (feeCents === null || minCents === null) throw new Error("Confira os valores de taxa de entrega e pedido mínimo.");
       return api.updateStoreSettingsFull({
-        storeId: store.id, name: name.trim(), description: description.trim(), whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: hours.trim(),
+        storeId: store.id, name: name.trim(), description: description.trim(), segment, whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: hours.trim(),
         deliveryFeeCents: feeCents, minOrderCents: minCents, isOpen, pixKey: pixKey.trim(), paymentMethods: paymentMethods.trim(),
         prepTimeMin: Number(prepTime) || 0, deliveryTimeMin: Number(deliveryTime) || 0, deliveryRadiusKm: Number(radius) || 0,
         neighborhoodFees: neighborhoodFees.trim(), autoPrint, printerName: printerName.trim(), openingHoursJson: JSON.stringify(weekHours),
@@ -4405,6 +4463,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
           <div><label htmlFor="set-email" className={labelCls}>E-mail da loja</label><input id="set-email" {...FIELDS.updateStoreSettingsFull.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@sualoja.com.br" /><p className="mt-1 text-xs text-[var(--dim)]">É com este e-mail que você entra de novo no painel, sem recadastrar a loja.</p></div>
           <div><label htmlFor="set-tax" className={labelCls}>CPF ou CNPJ</label><input id="set-tax" {...FIELDS.updateStoreSettingsFull.taxId} className={inputCls} value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="Só números" inputMode="numeric" /></div>
           <div><label htmlFor="set-desc" className={labelCls}>Descrição</label><input id="set-desc" {...FIELDS.updateStoreSettingsFull.description} className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="O que sua loja vende" /></div>
+          <SegmentPicker value={segment} onChange={setSegment} label="Segmento da loja (tipo de comida)" />
           <div><label htmlFor="set-wa" className={labelCls}>WhatsApp da loja (com DDD)</label><input id="set-wa" {...FIELDS.updateStoreSettingsFull.whatsapp} className={inputCls} value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /><p className="mt-1 text-xs text-[var(--dim)]">É para este número que o cliente envia o pedido ao finalizar a sacola.</p></div>
           <div><label htmlFor="set-address" className={labelCls}>Endereço</label><input id="set-address" {...FIELDS.updateStoreSettingsFull.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
           <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={isOpen} onChange={(e) => setIsOpen(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Loja aberta para pedidos</span></label>
@@ -6189,12 +6248,13 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
   const [taxId, setTaxId] = useState(store.taxId);
   const [address, setAddress] = useState(store.address);
   const [description, setDescription] = useState(store.description);
+  const [segment, setSegment] = useState<StoreSegment>(store.segment);
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
   const [msg, setMsg] = useState("");
   const saveProfile = useMutation({
     mutationFn: async () => api.updateStoreSettingsFull({
-      storeId: store.id, name: name.trim(), description: description.trim(), whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: store.hours,
+      storeId: store.id, name: name.trim(), description: description.trim(), segment, whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: store.hours,
       deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
       prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
       autoPrint: store.autoPrint, printerName: store.printerName, openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
@@ -6231,6 +6291,7 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
           <div><label htmlFor="pf-addr" className={labelCls}>Endereço da loja</label><input id="pf-addr" {...FIELDS.updateStoreSettingsFull.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
         </div>
         <div><label htmlFor="pf-desc" className={labelCls}>Descrição da loja</label><input id="pf-desc" {...FIELDS.updateStoreSettingsFull.description} className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ex.: Lanches artesanais no bairro" /></div>
+        <SegmentPicker value={segment} onChange={setSegment} label="Segmento da loja (tipo de comida)" />
         <button type="submit" disabled={saveProfile.isPending} className={btnPrimary}>Salvar perfil</button>
       </form>
       <form className="grid gap-3 rounded-2xl border border-[var(--border)] bg-white p-4" onSubmit={(e) => { e.preventDefault(); savePassword.mutate(); }}>
