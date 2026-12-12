@@ -127,6 +127,13 @@
       "when": 1796997880251,
       "tag": "0018_biblioteca_de_fotos_da_loja",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1797001000000,
+      "tag": "0019_lojas_aprovadas_automaticamente",
+      "breakpoints": true
     }
   ]
 }

@@ -885,7 +885,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
       <button type="submit" disabled={create.isPending || checking} className={`${btnPrimary} w-full py-3.5 text-base`}>
         {create.isPending || checking ? "Criando sua loja…" : "Criar minha loja — é grátis"}
       </button>
-      <p className="text-center text-xs text-[var(--dim)]">Sem foto da loja, sem complicação. A loja nova entra em análise rápida do Maia Food (aprovação): você já monta o cardápio e ela aparece no marketplace e recebe pedidos depois de aprovada. O plano começa Grátis.</p>
+      <p className="text-center text-xs text-[var(--dim)]">Sem foto da loja, sem complicação. A loja nova já nasce aprovada automaticamente: você monta o cardápio e ela já aparece no marketplace e recebe pedidos, sem esperar aprovação. O plano começa Grátis.</p>
     </form>
   );
 }
@@ -1015,13 +1015,13 @@ function HomeView({
 
       <section className="mt-10">
         <h2 className="font-display text-2xl font-black">Marketplace — lojas no MaiaFood</h2>
-        <p className="mt-1 text-[var(--dim)]">Restaurantes aprovados e com loja própria no MaiaFood. Toque em uma loja para ver o cardápio e pedir. Loja nova só aparece aqui depois da aprovação do administrador.</p>
+        <p className="mt-1 text-[var(--dim)]">Restaurantes com loja própria no MaiaFood. Toque em uma loja para ver o cardápio e pedir. Loja nova já nasce aprovada e aparece aqui automaticamente.</p>
         <div className="mt-3 max-w-md">
           <label htmlFor="market-search" className={labelCls}>Buscar restaurante ou tipo de comida</label>
           <input id="market-search" className={inputCls} value={storeSearch} onChange={(e) => setStoreSearch(e.target.value)} placeholder="Ex.: burger, pizza, nome da loja…" />
         </div>
         {loading && <p className="mt-4 text-[var(--dim)]">Carregando lojas…</p>}
-        {!loading && stores.filter((s) => s.approvalStatus === "aprovada").length === 0 && <p className="mt-4 text-[var(--dim)]">Nenhuma loja aprovada ainda. Crie a sua acima — ela aparece aqui assim que for aprovada.</p>}
+        {!loading && stores.filter((s) => s.approvalStatus === "aprovada").length === 0 && <p className="mt-4 text-[var(--dim)]">Nenhuma loja ainda. Crie a sua acima — ela já nasce aprovada e aparece aqui automaticamente.</p>}
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {stores.filter((s) => s.approvalStatus === "aprovada").filter((s) => { const q = storeSearch.trim().toLowerCase(); return !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q); }).map((store) => (
             <article key={store.id} className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -1242,7 +1242,7 @@ function LojaView({ storeId, onPainel, onAtendimento }: { storeId: number; onPai
     event.preventDefault();
     setFormError("");
     if (store && store.approvalStatus !== "aprovada") {
-      setFormError("Esta loja ainda não está recebendo pedidos pelo Maia Food (aguardando aprovação, recusada ou suspensa).");
+      setFormError("Esta loja não está recebendo pedidos pelo Maia Food no momento (recusada ou suspensa).");
       return;
     }
     if (!customerName.trim()) {
@@ -6454,7 +6454,7 @@ export function AdminGeral({ stores }: { stores: Store[] }) {
         <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <h3 className="font-display font-black">Usuários e perfis</h3>
           <ul className="mt-2 space-y-1.5 text-sm">
-            <li><strong>Administrador geral (você):</strong> vê todas as lojas, aprova/recusa/suspende, acompanha faturamento, comissões e este registro de ações.</li>
+            <li><strong>Administrador geral (você):</strong> vê todas as lojas, suspende/recusa quando precisar (loja nova já nasce aprovada), acompanha faturamento, comissões e este registro de ações.</li>
             <li><strong>Dono da loja:</strong> acessa só a própria loja (cardápio, pedidos, caixa, relatórios e configurações dela).</li>
             <li><strong>Funcionário da loja:</strong> usa o painel da loja com o login dela — financeiro e mensalidade ficam nas telas do dono; libere só os módulos que a pessoa usa (Pedidos, PDV).</li>
             <li><strong>Motoboy:</strong> tem painel próprio, separado do painel da loja — entra pelo botão “Sou motoboy — entrar” na tela inicial, com o e-mail + senha dele que a loja cadastra em Configurações &gt; Motoboys, e só vê as entregas despachadas para ele — nunca o painel da loja nem entregas de outro motoboy ou de outra loja (conferido no servidor a cada chamada).</li>
@@ -6558,7 +6558,7 @@ function DonoView({
       {stores.some((s) => s.approvalStatus === "aguardando") && (
         <section className="mt-6 rounded-2xl border-2 border-amber-400 bg-amber-50 p-5 dark:bg-amber-950/40">
           <h2 className="font-display text-xl font-black">Lojas aguardando aprovação ({stores.filter((s) => s.approvalStatus === "aguardando").length})</h2>
-          <p className="mt-1 text-sm text-[var(--dim)]">Loja nova não aparece no marketplace nem recebe pedidos de clientes até você aprovar. Ela já pode montar o cardápio no painel dela.</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">Estas são lojas antigas que ficaram pendentes; loja nova já nasce aprovada automaticamente e já vende.</p>
           <ul className="mt-3 space-y-3">
             {stores.filter((s) => s.approvalStatus === "aguardando").map((s) => (
               <li key={s.id} className="rounded-xl bg-[var(--surface)] p-3">

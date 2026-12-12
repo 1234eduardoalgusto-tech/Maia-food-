@@ -75,10 +75,20 @@ await check("criar loja (teste)", async () => {
     taxId: "12345678901",
     whatsapp: `43999${String(Date.now() % 1000000).padStart(6, "0")}`,
     password: "teste1234",
-    createdByOwner: true,
+    createdByOwner: false, // lojista comum: tem que nascer aprovada automaticamente
   });
   storeId = d.id;
   return `id=${storeId} slug=${d.slug}`;
+});
+
+await check("loja nova nasce aprovada automaticamente (sem aprovação manual)", async () => {
+  const d = await call("getStoreBySlug", { slug: "loja-teste-deploy" });
+  // slug pode ganhar sufixo se já existir; nesse caso confere pela lista
+  if (d.found && d.storeId === storeId && d.approvalStatus !== "aprovada") throw new Error(`approvalStatus=${d.approvalStatus}`);
+  const stores = await call("listStores", {});
+  const mine = stores.stores.find((s) => s.id === storeId);
+  if (!mine || mine.approvalStatus !== "aprovada") throw new Error(`loja na lista com approvalStatus=${mine?.approvalStatus}`);
+  return "aprovada";
 });
 
 await check("login da loja", async () => {
@@ -168,6 +178,17 @@ await check("Gerar descrição sem LLM devolve erro honesto", async () => {
 await check("Saúde do Sistema roda", async () => {
   const d = await call("runHealthCheck", { storeId });
   return `achados=${d.foundNow} corrigidos=${d.fixedNow}`;
+});
+
+await check("loja suspensa pelo admin continua bloqueada para pedidos", async () => {
+  await call("setStoreApproval", { storeId, status: "suspensa", reason: "Teste de suspensão" });
+  const err = await callExpectError("placeOrder", {
+    storeId, customerName: "Cliente Teste", customerPhone: "43999999999",
+    address: "Rua Teste, 123", paymentMethod: "Pix",
+    lines: [{ itemId, qty: 1 }],
+  });
+  await call("setStoreApproval", { storeId, status: "aprovada" });
+  return err.slice(0, 60);
 });
 
 const failed = results.filter((r) => !r.ok);

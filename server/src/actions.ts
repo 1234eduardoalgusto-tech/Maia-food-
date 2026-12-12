@@ -1147,7 +1147,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
-      if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Esta loja ainda não está recebendo pedidos de clientes (aguardando aprovação do Maia Food).");
+      if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Esta loja não está recebendo pedidos de clientes no momento (suspensa ou recusada pelo Maia Food).");
       if (!store.isOpen) throw new Error("A loja está fechada no momento.");
       const result = await createOnlineOrder(db, store, args);
       ctx.invalidateQueries();
@@ -1665,7 +1665,7 @@ export const Actions = {
   }),
 
   createStore: defineAction({
-    description: "Cadastra uma nova loja no Maia Food de forma simples: só nome da loja, e-mail, CPF ou CNPJ e WhatsApp/telefone da loja. A loja nasce pronta no plano Grátis e cai direto no painel dela.",
+    description: "Cadastra uma nova loja no Maia Food de forma simples: só nome da loja, e-mail, CPF ou CNPJ e WhatsApp/telefone da loja. A loja nasce aprovada automaticamente, pronta no plano Grátis, já podendo vender, e cai direto no painel dela.",
     request: z.object({
       name: z.string().trim().min(1).max(80),
       email: z.string().trim().email("Digite um e-mail válido.").max(120),
@@ -1707,11 +1707,11 @@ export const Actions = {
           monthlyFeeCents: 0,
           subscriptionStatus: "ativa",
           passwordHash: args.password ? await hashPassword(args.password) : "",
-          approvalStatus: args.createdByOwner ? "aprovada" : "aguardando",
+          approvalStatus: "aprovada", // aprovação automática: loja nova já nasce podendo vender (admin ainda pode suspender)
         })
         .returning();
       if (!row) throw new Error("Não foi possível cadastrar a loja.");
-      await auditLog(db, args.createdByOwner ? "loja_criada_pelo_dono" : "loja_cadastrada", `${row.name} (#${row.id}) — aprovação: ${args.createdByOwner ? "aprovada" : "aguardando"}`);
+      await auditLog(db, args.createdByOwner ? "loja_criada_pelo_dono" : "loja_cadastrada", `${row.name} (#${row.id}) — aprovação: aprovada (automática)`);
       const starter = ["Lanches", "Bebidas"];
       for (let i = 0; i < starter.length; i += 1) {
         await db.insert(schema.categories).values({ storeId: row.id, name: starter[i]!, sortOrder: i });
@@ -1984,7 +1984,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
-      if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Só lojas aprovadas publicam na rede social do MaiaFood.");
+      if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Só lojas ativas publicam na rede social do MaiaFood.");
       if (args.itemId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId)); if (!it || it.storeId !== args.storeId) throw new Error("O item ligado à publicação precisa ser do cardápio desta loja."); }
       const [row] = await db.insert(schema.socialPosts).values({ storeId: args.storeId, kind: args.kind, text: args.text, imageKey: args.imageKey, videoUrl: args.videoUrl, itemId: args.itemId, couponCode: args.couponCode.toUpperCase() }).returning();
       if (!row) throw new Error("Não foi possível publicar.");
@@ -3595,7 +3595,7 @@ export const Actions = {
           await sayAsIa(`Antes de fechar o pedido, só falta confirmar: ${missing.join("; ")}. Pode me passar? Assim eu crio seu pedido certinho, sem erro.`);
         } else {
           try {
-            if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("a loja ainda não está recebendo pedidos de clientes.");
+            if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("a loja não está recebendo pedidos de clientes no momento (suspensa ou recusada).");
             if (!store.isOpen) throw new Error("a loja está fechada neste momento.");
             const result = await createOnlineOrder(db, store, {
               customerName: cleanDraft.customerName.trim() || chat.customerName || "Cliente",
