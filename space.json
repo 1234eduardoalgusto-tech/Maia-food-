@@ -1,0 +1,8 @@
+{
+  "description": "Maia Food, a multi-store delivery menu system Eduardo wants to offer and rent to other stores, with a customer menu, cart, orders, and store management panel.",
+  "entry": "client/dist/index.html",
+  "name": "Maia Food",
+  "platformVersion": 33,
+  "runtime": "typescript",
+  "slug": "maia-food"
+}

@@ -1,0 +1,132 @@
+{
+  "version": "7",
+  "dialect": "sqlite",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "6",
+      "when": 1796887118180,
+      "tag": "0001_initial",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "6",
+      "when": 1796887118180,
+      "tag": "0002_maia_food_core_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1796887790343,
+      "tag": "0003_lojista_gestao_completa",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1796888254050,
+      "tag": "0004_gestao_prints_completos",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1796888254050,
+      "tag": "0005_pedido_pago_e_motoboy",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1796888495941,
+      "tag": "0006_item_completo_e_comandas",
+      "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1796889103095,
+      "tag": "0007_planos_por_faturamento",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "6",
+      "when": 1796889873565,
+      "tag": "0008_loja_simples_email_cpf_cnpj_e_limpa_mensalidade_demo",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796909320564,
+      "tag": "0009_auth_aprovacao_fidelidade_pontos_social_admin",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796914640559,
+      "tag": "0010_motoboys_cadastro_despacho_e_tela_do_motoboy",
+      "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796915141245,
+      "tag": "0011_pedido_hora_que_ficou_pronto",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796916450194,
+      "tag": "0012_motoboy_email_e_senha_propria",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "6",
+      "when": 1796963375013,
+      "tag": "0013_sessoes_duraveis_do_aparelho",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "6",
+      "when": 1796963833419,
+      "tag": "0014_atendimento_ia_config_e_conversas",
+      "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "6",
+      "when": 1796963833419,
+      "tag": "0015_saude_do_sistema_eventos",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "6",
+      "when": 1796966513250,
+      "tag": "0016_sessoes_por_conta_do_aparelho",
+      "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "6",
+      "when": 1796973050163,
+      "tag": "0017_avaliacoes_do_pedido",
+      "breakpoints": true
+    },
+    {
+      "idx": 17,
+      "version": "6",
+      "when": 1796997880251,
+      "tag": "0018_biblioteca_de_fotos_da_loja",
+      "breakpoints": true
+    }
+  ]
+}

@@ -1,0 +1,445 @@
+// Drizzle schema for Maia Food — multi-store delivery menu system.
+import { integer, sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core";
+
+export const stores = sqliteTable("stores", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  slug: text("slug").notNull().unique(),
+  description: text("description").notNull().default(""),
+  whatsapp: text("whatsapp").notNull().default(""),
+  email: text("email").notNull().default(""),
+  taxId: text("tax_id").notNull().default(""),
+  address: text("address").notNull().default(""),
+  hours: text("hours").notNull().default(""),
+  deliveryFeeCents: integer("delivery_fee_cents").notNull().default(0),
+  minOrderCents: integer("min_order_cents").notNull().default(0),
+  isOpen: integer("is_open", { mode: "boolean" }).notNull().default(true),
+  plan: text("plan", { enum: ["gratis", "essencial", "profissional", "sob_consulta", "basico", "completo"] }).notNull().default("gratis"),
+  monthlyFeeCents: integer("monthly_fee_cents").notNull().default(0),
+  subscriptionStatus: text("subscription_status", { enum: ["ativa", "pendente", "suspensa"] }).notNull().default("ativa"),
+  pixKey: text("pix_key").notNull().default(""),
+  paymentMethods: text("payment_methods").notNull().default("Pix,Cartão,Dinheiro"),
+  prepTimeMin: integer("prep_time_min").notNull().default(30),
+  deliveryTimeMin: integer("delivery_time_min").notNull().default(45),
+  deliveryRadiusKm: integer("delivery_radius_km").notNull().default(5),
+  neighborhoodFees: text("neighborhood_fees").notNull().default(""),
+  autoPrint: integer("auto_print", { mode: "boolean" }).notNull().default(false),
+  printerName: text("printer_name").notNull().default(""),
+  openingHoursJson: text("opening_hours_json").notNull().default(""),
+  scheduledPause: text("scheduled_pause").notNull().default(""),
+  loyaltyEnabled: integer("loyalty_enabled", { mode: "boolean" }).notNull().default(false),
+  cashbackPercent: integer("cashback_percent").notNull().default(5),
+  ifoodMerchantId: text("ifood_merchant_id").notNull().default(""),
+  ifoodStatus: text("ifood_status", { enum: ["desconectado", "aguardando", "conectado"] }).notNull().default("desconectado"),
+  ifoodAutoAccept: integer("ifood_auto_accept", { mode: "boolean" }).notNull().default(false),
+  ifoodSyncMenu: integer("ifood_sync_menu", { mode: "boolean" }).notNull().default(false),
+  loyaltyMode: text("loyalty_mode", { enum: ["desativado", "fidelidade", "cashback"] }).notNull().default("desativado"),
+  couponsTextEnabled: integer("coupons_text_enabled", { mode: "boolean" }).notNull().default(true),
+  showInactiveCoupons: integer("show_inactive_coupons", { mode: "boolean" }).notNull().default(true),
+  deliveryOpen: integer("delivery_open", { mode: "boolean" }).notNull().default(true),
+  passwordHash: text("password_hash").notNull().default(""),
+  approvalStatus: text("approval_status", { enum: ["aguardando", "aprovada", "recusada", "suspensa"] }).notNull().default("aprovada"),
+  approvalReason: text("approval_reason").notNull().default(""),
+  showCourierName: integer("show_courier_name", { mode: "boolean" }).notNull().default(true),
+  aiSupportEnabled: integer("ai_support_enabled", { mode: "boolean" }).notNull().default(true),
+  aiWelcomeMessage: text("ai_welcome_message").notNull().default(""),
+  aiHandoffRules: text("ai_handoff_rules").notNull().default(""),
+  loyaltyPointsMode: text("loyalty_points_mode", { enum: ["por_real", "fixo"] }).notNull().default("por_real"),
+  loyaltyPointsValue: integer("loyalty_points_value").notNull().default(1),
+  loyaltyMinOrderCents: integer("loyalty_min_order_cents").notNull().default(0),
+  loyaltyExpiryDays: integer("loyalty_expiry_days").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const categories = sqliteTable("categories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  sortOrder: integer("sort_order").notNull().default(0),
+});
+
+export const items = sqliteTable("items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  categoryId: integer("category_id").notNull(),
+  name: text("name").notNull(),
+  description: text("description").notNull().default(""),
+  priceCents: integer("price_cents").notNull(),
+  imageKey: text("image_key"),
+  available: integer("available", { mode: "boolean" }).notNull().default(true),
+  sortOrder: integer("sort_order").notNull().default(0),
+  code: text("code").notNull().default(""),
+  tag: text("tag").notNull().default(""),
+  stock: integer("stock"),
+  isUpsell: integer("is_upsell", { mode: "boolean" }).notNull().default(false),
+  isHighlight: integer("is_highlight", { mode: "boolean" }).notNull().default(false),
+  complements: text("complements").notNull().default(""),
+  deleted: integer("deleted", { mode: "boolean" }).notNull().default(false),
+  stockControlled: integer("stock_controlled", { mode: "boolean" }).notNull().default(false),
+  priceFromCents: integer("price_from_cents"),
+  pdvId: text("pdv_id").notNull().default(""),
+  strikePriceCents: integer("strike_price_cents"),
+  costCents: integer("cost_cents"),
+  activeDays: text("active_days").notNull().default(""),
+  tagPromo: integer("tag_promo", { mode: "boolean" }).notNull().default(false),
+  tagBestSeller: integer("tag_best_seller", { mode: "boolean" }).notNull().default(false),
+  tagNew: integer("tag_new", { mode: "boolean" }).notNull().default(false),
+  showDelivery: integer("show_delivery", { mode: "boolean" }).notNull().default(true),
+  showTable: integer("show_table", { mode: "boolean" }).notNull().default(true),
+  noLoyalty: integer("no_loyalty", { mode: "boolean" }).notNull().default(false),
+  isAlcoholic: integer("is_alcoholic", { mode: "boolean" }).notNull().default(false),
+  priceByKg: integer("price_by_kg", { mode: "boolean" }).notNull().default(false),
+  freeShipping: integer("free_shipping", { mode: "boolean" }).notNull().default(false),
+  requiresSchedule: integer("requires_schedule", { mode: "boolean" }).notNull().default(false),
+  customTag1: text("custom_tag1").notNull().default(""),
+  customTag2: text("custom_tag2").notNull().default(""),
+  customTag3: text("custom_tag3").notNull().default(""),
+  noteLabel: text("note_label").notNull().default(""),
+  specificHours: integer("specific_hours", { mode: "boolean" }).notNull().default(false),
+  specificStart: text("specific_start").notNull().default(""),
+  specificEnd: text("specific_end").notNull().default(""),
+  imageKey2: text("image_key2"),
+  imageKey3: text("image_key3"),
+  imageKey4: text("image_key4"),
+  optionsJson: text("options_json").notNull().default(""),
+});
+
+// Biblioteca de Fotos da Loja: toda foto já usada num item ou enviada para a
+// loja fica registrada aqui (uma linha por loja + chave), para o lojista
+// escolher tocando na foto dentro do MaiaFood, sem depender da galeria do
+// celular abrir dentro do aplicativo.
+export const storePhotos = sqliteTable(
+  "store_photos",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    storeId: integer("store_id").notNull(),
+    imageKey: text("image_key").notNull(),
+    label: text("label").notNull().default(""),
+    source: text("source", { enum: ["item", "enviada"] }).notNull().default("enviada"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("store_photos_store_key_unique").on(t.storeId, t.imageKey)],
+);
+
+export const orders = sqliteTable("orders", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  customerName: text("customer_name").notNull(),
+  customerPhone: text("customer_phone").notNull().default(""),
+  address: text("address").notNull().default(""),
+  notes: text("notes").notNull().default(""),
+  paymentMethod: text("payment_method").notNull().default("Pix"),
+  changeForCents: integer("change_for_cents"),
+  subtotalCents: integer("subtotal_cents").notNull(),
+  deliveryFeeCents: integer("delivery_fee_cents").notNull().default(0),
+  totalCents: integer("total_cents").notNull(),
+  status: text("status", { enum: ["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"] }).notNull().default("novo"),
+  refusalReason: text("refusal_reason").notNull().default(""),
+  loyaltyPointsCredited: integer("loyalty_points_credited").notNull().default(0),
+  source: text("source", { enum: ["online", "balcao", "mesa", "telefone", "ifood"] }).notNull().default("online"),
+  tableId: integer("table_id"),
+  discountCents: integer("discount_cents").notNull().default(0),
+  couponCode: text("coupon_code").notNull().default(""),
+  orderType: text("order_type", { enum: ["delivery", "retirada", "express", "mesa"] }).notNull().default("delivery"),
+  scheduledAt: text("scheduled_at").notNull().default(""),
+  paid: integer("paid", { mode: "boolean" }).notNull().default(false),
+  courier: text("courier").notNull().default(""),
+  courierId: integer("courier_id"),
+  readyAt: integer("ready_at", { mode: "timestamp_ms" }),
+  dispatchedAt: integer("dispatched_at", { mode: "timestamp_ms" }),
+  deliveredAt: integer("delivered_at", { mode: "timestamp_ms" }),
+  deliveryProblem: text("delivery_problem").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const couriers = sqliteTable("couriers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  phone: text("phone").notNull().default(""),
+  email: text("email").notNull().default(""),
+  passwordHash: text("password_hash").notNull().default(""),
+  accessCodeHash: text("access_code_hash").notNull().default(""),
+  sessionTokenHash: text("session_token_hash").notNull().default(""),
+  feeCents: integer("fee_cents").notNull().default(0),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const orderItems = sqliteTable("order_items", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  orderId: integer("order_id").notNull(),
+  itemName: text("item_name").notNull(),
+  unitPriceCents: integer("unit_price_cents").notNull(),
+  qty: integer("qty").notNull(),
+  note: text("note").notNull().default(""),
+  optionsText: text("options_text").notNull().default(""),
+});
+
+export const tablesStore = sqliteTable("tables_store", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  seats: integer("seats").notNull().default(4),
+  status: text("status", { enum: ["livre", "ocupada", "atendimento"] }).notNull().default("livre"),
+  customerName: text("customer_name").notNull().default(""),
+  openedAt: integer("opened_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const cashSessions = sqliteTable("cash_sessions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  openedAt: integer("opened_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+  openingCents: integer("opening_cents").notNull().default(0),
+  closingCents: integer("closing_cents"),
+  notes: text("notes").notNull().default(""),
+});
+
+export const cashMovements = sqliteTable("cash_movements", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  sessionId: integer("session_id"),
+  type: text("type", { enum: ["entrada", "saida", "sangria", "suprimento"] }).notNull().default("entrada"),
+  amountCents: integer("amount_cents").notNull(),
+  description: text("description").notNull().default(""),
+  paymentMethod: text("payment_method").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const coupons = sqliteTable("coupons", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  code: text("code").notNull(),
+  discountType: text("discount_type", { enum: ["percent", "fixo", "entrega_gratis"] }).notNull().default("percent"),
+  discountValue: integer("discount_value").notNull().default(0),
+  minOrderCents: integer("min_order_cents").notNull().default(0),
+  expiresAt: text("expires_at").notNull().default(""),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  maxUses: integer("max_uses"),
+  usedCount: integer("used_count").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const customers = sqliteTable("customers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  phone: text("phone").notNull().default(""),
+  points: integer("points").notNull().default(0),
+  cashbackCents: integer("cashback_cents").notNull().default(0),
+  totalOrders: integer("total_orders").notNull().default(0),
+  totalSpentCents: integer("total_spent_cents").notNull().default(0),
+  email: text("email").notNull().default(""),
+  birthday: text("birthday").notNull().default(""),
+  neighborhood: text("neighborhood").notNull().default(""),
+  street: text("street").notNull().default(""),
+  number: text("number").notNull().default(""),
+  complement: text("complement").notNull().default(""),
+  isAmbassador: integer("is_ambassador", { mode: "boolean" }).notNull().default(false),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const broadcasts = sqliteTable("broadcasts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  title: text("title").notNull(),
+  message: text("message").notNull(),
+  audience: text("audience", { enum: ["todos", "clientes", "inativos", "fieis"] }).notNull().default("todos"),
+  status: text("status", { enum: ["rascunho", "pronto", "enviado"] }).notNull().default("rascunho"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const bills = sqliteTable("bills", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  kind: text("kind", { enum: ["pagar", "receber"] }).notNull().default("pagar"),
+  description: text("description").notNull(),
+  category: text("category").notNull().default(""),
+  supplier: text("supplier").notNull().default(""),
+  amountCents: integer("amount_cents").notNull(),
+  dueDate: text("due_date").notNull().default(""),
+  paid: integer("paid", { mode: "boolean" }).notNull().default(false),
+  deleted: integer("deleted", { mode: "boolean" }).notNull().default(false),
+  paymentMethod: text("payment_method").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const referrals = sqliteTable("referrals", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  referredName: text("referred_name").notNull(),
+  referredStore: text("referred_store").notNull().default(""),
+  month: text("month").notNull().default(""),
+  commissionCents: integer("commission_cents").notNull().default(0),
+  status: text("status").notNull().default("pendente"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const referralBank = sqliteTable("referral_bank", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull().unique(),
+  pixKey: text("pix_key").notNull().default(""),
+  bankName: text("bank_name").notNull().default(""),
+  holderName: text("holder_name").notNull().default(""),
+});
+
+export const partners = sqliteTable("partners", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull(),
+  category: text("category").notNull().default(""),
+  description: text("description").notNull().default(""),
+  siteUrl: text("site_url").notNull().default(""),
+  whatsapp: text("whatsapp").notNull().default(""),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const invoices = sqliteTable("invoices", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  dueDate: text("due_date").notNull().default(""),
+  amountCents: integer("amount_cents").notNull(),
+  status: text("status", { enum: ["aberto", "pago"] }).notNull().default("aberto"),
+  pixCode: text("pix_code").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const platformSettings = sqliteTable("platform_settings", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  key: text("key").notNull().unique(),
+  value: text("value").notNull().default(""),
+});
+
+export const loyaltyHistory = sqliteTable("loyalty_history", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  customerId: integer("customer_id"),
+  phone: text("phone").notNull().default(""),
+  pointsDelta: integer("points_delta").notNull(),
+  kind: text("kind", { enum: ["ganho", "troca", "expiracao", "ajuste", "estorno"] }).notNull().default("ganho"),
+  reason: text("reason").notNull().default(""),
+  orderId: integer("order_id"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const loyaltyRewards = sqliteTable("loyalty_rewards", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  kind: text("kind", { enum: ["desconto_reais", "desconto_percent", "produto", "cupom"] }).notNull().default("desconto_reais"),
+  valueCents: integer("value_cents").notNull().default(0),
+  percent: integer("percent").notNull().default(0),
+  itemId: integer("item_id"),
+  pointsCost: integer("points_cost").notNull().default(100),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  maxUses: integer("max_uses"),
+  usedCount: integer("used_count").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const socialPosts = sqliteTable("social_posts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  kind: text("kind", { enum: ["foto", "video", "promocao", "novidade"] }).notNull().default("novidade"),
+  text: text("text").notNull().default(""),
+  imageKey: text("image_key"),
+  videoUrl: text("video_url").notNull().default(""),
+  itemId: integer("item_id"),
+  couponCode: text("coupon_code").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const socialLikes = sqliteTable("social_likes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  postId: integer("post_id").notNull(),
+  deviceKey: text("device_key").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const socialComments = sqliteTable("social_comments", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  postId: integer("post_id").notNull(),
+  authorName: text("author_name").notNull().default("Cliente"),
+  text: text("text").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const socialFollows = sqliteTable("social_follows", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  deviceKey: text("device_key").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const aiChats = sqliteTable("ai_chats", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  deviceKey: text("device_key").notNull(),
+  customerName: text("customer_name").notNull().default(""),
+  customerPhone: text("customer_phone").notNull().default(""),
+  needsHuman: integer("needs_human", { mode: "boolean" }).notNull().default(false),
+  handoffReason: text("handoff_reason").notNull().default(""),
+  draftJson: text("draft_json").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const aiChatMessages = sqliteTable("ai_chat_messages", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  chatId: integer("chat_id").notNull(),
+  role: text("role", { enum: ["cliente", "ia"] }).notNull(),
+  text: text("text").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const healthEvents = sqliteTable("health_events", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id"),
+  kind: text("kind").notNull(),
+  severity: text("severity", { enum: ["info", "alerta", "critico"] }).notNull().default("alerta"),
+  title: text("title").notNull(),
+  detail: text("detail").notNull().default(""),
+  refType: text("ref_type").notNull().default(""),
+  refId: integer("ref_id"),
+  actionTaken: text("action_taken").notNull().default(""),
+  status: text("status", { enum: ["aberto", "corrigido", "resolvido"] }).notNull().default("aberto"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  resolvedAt: integer("resolved_at", { mode: "timestamp_ms" }),
+});
+
+export const viewerSessions = sqliteTable("viewer_sessions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  viewerKey: text("viewer_key").notNull().unique(),
+  storeId: integer("store_id"),
+  courierId: integer("courier_id"),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const deviceSessions = sqliteTable("device_sessions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  deviceKey: text("device_key").notNull().unique(),
+  storeId: integer("store_id"),
+  storeTokenHash: text("store_token_hash").notNull().default(""),
+  courierId: integer("courier_id"),
+  courierTokenHash: text("courier_token_hash").notNull().default(""),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const adminAudit = sqliteTable("admin_audit", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  action: text("action").notNull(),
+  detail: text("detail").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const orderReviews = sqliteTable("order_reviews", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  orderId: integer("order_id").notNull().unique(),
+  customerName: text("customer_name").notNull().default(""),
+  stars: integer("stars").notNull(),
+  comment: text("comment").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});

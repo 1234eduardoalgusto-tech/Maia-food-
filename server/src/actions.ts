@@ -1,0 +1,3764 @@
+// Actions for Maia Food — multi-store delivery menu system.
+//
+// Money is always integer cents (BRL). Menu item photos uploaded by a store
+// live in blob storage (`menu-images/...`); the seeded demo store uses
+// `demo:<key>` image keys that the client maps to bundled photos.
+
+import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { asc, desc, eq } from "drizzle-orm";
+import * as schema from "./schema";
+
+function getDb(ctx: Ctx) {
+  return ctx.db<typeof schema>();
+}
+type Db = ReturnType<typeof getDb>;
+
+export const PLAN_TIERS = [
+  { key: "gratis" as const, label: "Grátis", rangeLabel: "Até R$ 2.000/mês", minCents: 0, maxCents: 200000, feeCents: 0 },
+  { key: "essencial" as const, label: "Essencial", rangeLabel: "Acima de R$ 2.000 até R$ 5.000/mês", minCents: 200001, maxCents: 500000, feeCents: 6000 },
+  { key: "profissional" as const, label: "Profissional", rangeLabel: "Acima de R$ 5.000 até R$ 100.000/mês", minCents: 500001, maxCents: 10000000, feeCents: 10000 },
+  { key: "sob_consulta" as const, label: "Sob consulta", rangeLabel: "Acima de R$ 100.000/mês", minCents: 10000001, maxCents: null, feeCents: null },
+] as const;
+export type PlanTierKey = (typeof PLAN_TIERS)[number]["key"];
+
+export function planForSales(monthSalesCents: number): (typeof PLAN_TIERS)[number] {
+  if (monthSalesCents <= 200000) return PLAN_TIERS[0];
+  if (monthSalesCents <= 500000) return PLAN_TIERS[1];
+  if (monthSalesCents <= 10000000) return PLAN_TIERS[2];
+  return PLAN_TIERS[3];
+}
+
+export function normalizePlan(raw: string): PlanTierKey {
+  if (raw === "basico") return "gratis";
+  if (raw === "completo") return "profissional";
+  if (raw === "gratis" || raw === "essencial" || raw === "profissional" || raw === "sob_consulta") return raw;
+  return "gratis";
+}
+
+const storeShape = z.object({
+  id: z.number(),
+  name: z.string(),
+  slug: z.string(),
+  description: z.string(),
+  whatsapp: z.string(),
+  email: z.string(),
+  taxId: z.string(),
+  address: z.string(),
+  hours: z.string(),
+  deliveryFeeCents: z.number(),
+  minOrderCents: z.number(),
+  isOpen: z.boolean(),
+  plan: z.enum(["gratis", "essencial", "profissional", "sob_consulta", "basico", "completo"]),
+  monthlyFeeCents: z.number(),
+  subscriptionStatus: z.enum(["ativa", "pendente", "suspensa"]),
+  pixKey: z.string(),
+  paymentMethods: z.string(),
+  prepTimeMin: z.number(),
+  deliveryTimeMin: z.number(),
+  deliveryRadiusKm: z.number(),
+  neighborhoodFees: z.string(),
+  autoPrint: z.boolean(),
+  printerName: z.string(),
+  openingHoursJson: z.string(),
+  scheduledPause: z.string(),
+  loyaltyEnabled: z.boolean(),
+  cashbackPercent: z.number(),
+  ifoodMerchantId: z.string(),
+  ifoodStatus: z.enum(["desconectado", "aguardando", "conectado"]),
+  ifoodAutoAccept: z.boolean(),
+  ifoodSyncMenu: z.boolean(),
+  loyaltyMode: z.enum(["desativado", "fidelidade", "cashback"]),
+  couponsTextEnabled: z.boolean(),
+  showInactiveCoupons: z.boolean(),
+  deliveryOpen: z.boolean(),
+  hasPassword: z.boolean(),
+  approvalStatus: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]),
+  approvalReason: z.string(),
+  showCourierName: z.boolean(),
+  aiSupportEnabled: z.boolean(),
+  aiWelcomeMessage: z.string(),
+  aiHandoffRules: z.string(),
+  loyaltyPointsMode: z.enum(["por_real", "fixo"]),
+  loyaltyPointsValue: z.number(),
+  loyaltyMinOrderCents: z.number(),
+  loyaltyExpiryDays: z.number(),
+  itemCount: z.number(),
+  pendingOrders: z.number(),
+  ratingAvg: z.number().nullable(),
+  ratingCount: z.number(),
+  monthSalesCents: z.number(),
+  monthOrdersCount: z.number(),
+  todaySalesCents: z.number(),
+  todayOrdersCount: z.number(),
+  amountToNextTierCents: z.number().nullable(),
+  nextTierLabel: z.string().nullable(),
+  billingDueDate: z.string(),
+  billingMonthLabel: z.string(),
+  suggestedFeeCents: z.number().nullable(),
+  tierKey: z.enum(["gratis", "essencial", "profissional", "sob_consulta"]),
+  tierLabel: z.string(),
+  tierRangeLabel: z.string(),
+  createdAt: z.string(),
+});
+
+const itemShape = z.object({
+  id: z.number(),
+  categoryId: z.number(),
+  name: z.string(),
+  description: z.string(),
+  priceCents: z.number(),
+  imageKey: z.string().nullable(),
+  imageUrl: z.string().nullable(),
+  available: z.boolean(),
+  code: z.string(),
+  tag: z.string(),
+  stock: z.number().nullable(),
+  isUpsell: z.boolean(),
+  isHighlight: z.boolean(),
+  complements: z.string(),
+  deleted: z.boolean(),
+  stockControlled: z.boolean(),
+  priceFromCents: z.number().nullable(),
+  pdvId: z.string(),
+  strikePriceCents: z.number().nullable(),
+  costCents: z.number().nullable(),
+  activeDays: z.string(),
+  tagPromo: z.boolean(),
+  tagBestSeller: z.boolean(),
+  tagNew: z.boolean(),
+  showDelivery: z.boolean(),
+  showTable: z.boolean(),
+  noLoyalty: z.boolean(),
+  isAlcoholic: z.boolean(),
+  priceByKg: z.boolean(),
+  freeShipping: z.boolean(),
+  requiresSchedule: z.boolean(),
+  customTag1: z.string(),
+  customTag2: z.string(),
+  customTag3: z.string(),
+  noteLabel: z.string(),
+  specificHours: z.boolean(),
+  specificStart: z.string(),
+  specificEnd: z.string(),
+  imageKey2: z.string().nullable(),
+  imageUrl2: z.string().nullable(),
+  imageKey3: z.string().nullable(),
+  imageUrl3: z.string().nullable(),
+  imageKey4: z.string().nullable(),
+  imageUrl4: z.string().nullable(),
+  optionsJson: z.string(),
+  sortOrder: z.number(),
+});
+
+const orderShape = z.object({
+  id: z.number(),
+  customerName: z.string(),
+  customerPhone: z.string(),
+  address: z.string(),
+  notes: z.string(),
+  paymentMethod: z.string(),
+  changeForCents: z.number().nullable(),
+  subtotalCents: z.number(),
+  deliveryFeeCents: z.number(),
+  totalCents: z.number(),
+  status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]),
+  refusalReason: z.string(),
+  source: z.enum(["online", "balcao", "mesa", "telefone", "ifood"]),
+  tableId: z.number().nullable(),
+  discountCents: z.number(),
+  couponCode: z.string(),
+  orderType: z.enum(["delivery", "retirada", "express", "mesa"]),
+  scheduledAt: z.string(),
+  paid: z.boolean(),
+  courier: z.string(),
+  courierId: z.number().nullable(),
+  readyAt: z.string().nullable(),
+  dispatchedAt: z.string().nullable(),
+  deliveredAt: z.string().nullable(),
+  deliveryProblem: z.string(),
+  createdAt: z.string(),
+  lines: z.array(
+    z.object({
+      itemName: z.string(),
+      unitPriceCents: z.number(),
+      qty: z.number(),
+      note: z.string(),
+      optionsText: z.string(),
+    }),
+  ),
+});
+
+async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
+  const items = await db
+    .select({ id: schema.items.id })
+    .from(schema.items)
+    .where(eq(schema.items.storeId, row.id));
+  const allOrders = await db
+    .select({ id: schema.orders.id, status: schema.orders.status, totalCents: schema.orders.totalCents, createdAt: schema.orders.createdAt })
+    .from(schema.orders)
+    .where(eq(schema.orders.storeId, row.id));
+  const now = new Date();
+  const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+  const monthOrders = allOrders.filter((o) => o.status !== "cancelado" && o.createdAt >= monthStart);
+  const monthSalesCents = monthOrders.reduce((s, o) => s + o.totalCents, 0);
+  const tier = planForSales(monthSalesCents);
+  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const todayOrders = allOrders.filter((o) => o.status !== "cancelado" && o.createdAt >= todayStart);
+  const todaySalesCents = todayOrders.reduce((s, o) => s + o.totalCents, 0);
+  const tierIdx = PLAN_TIERS.findIndex((t) => t.key === tier.key);
+  const nextTier = tierIdx >= 0 && tierIdx < PLAN_TIERS.length - 1 ? PLAN_TIERS[tierIdx + 1]! : null;
+  const amountToNextTierCents = nextTier ? Math.max(0, nextTier.minCents - monthSalesCents) : null;
+  // Mensalidade do mês fecha no fim do mês e vence todo dia 10 do mês seguinte.
+  const due = new Date(now.getFullYear(), now.getMonth() + 1, 10);
+  const billingDueDate = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-10`;
+  const billingMonthLabel = now.toLocaleDateString("pt-BR", { month: "long", year: "numeric" });
+  const reviews = await db.select({ stars: schema.orderReviews.stars }).from(schema.orderReviews).where(eq(schema.orderReviews.storeId, row.id));
+  const ratingCount = reviews.length;
+  const ratingAvg = ratingCount > 0 ? Math.round((reviews.reduce((sum, r) => sum + r.stars, 0) / ratingCount) * 10) / 10 : null;
+  const normalizedPlan = normalizePlan(row.plan as string);
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug,
+    description: row.description,
+    whatsapp: row.whatsapp,
+    email: row.email ?? "",
+    taxId: row.taxId ?? "",
+    address: row.address,
+    hours: row.hours,
+    deliveryFeeCents: row.deliveryFeeCents,
+    minOrderCents: row.minOrderCents,
+    isOpen: row.isOpen,
+    plan: normalizedPlan as "gratis" | "essencial" | "profissional" | "sob_consulta",
+    monthlyFeeCents: row.monthlyFeeCents,
+    subscriptionStatus: row.subscriptionStatus,
+    pixKey: row.pixKey ?? "",
+    paymentMethods: row.paymentMethods ?? "Pix,Cartão,Dinheiro",
+    prepTimeMin: row.prepTimeMin ?? 30,
+    deliveryTimeMin: row.deliveryTimeMin ?? 45,
+    deliveryRadiusKm: row.deliveryRadiusKm ?? 5,
+    neighborhoodFees: row.neighborhoodFees ?? "",
+    autoPrint: row.autoPrint ?? false,
+    printerName: row.printerName ?? "",
+    openingHoursJson: row.openingHoursJson ?? "",
+    scheduledPause: row.scheduledPause ?? "",
+    loyaltyEnabled: row.loyaltyEnabled ?? false,
+    cashbackPercent: row.cashbackPercent ?? 5,
+    ifoodMerchantId: row.ifoodMerchantId ?? "",
+    ifoodStatus: (row.ifoodStatus ?? "desconectado") as "desconectado" | "aguardando" | "conectado",
+    ifoodAutoAccept: row.ifoodAutoAccept ?? false,
+    ifoodSyncMenu: row.ifoodSyncMenu ?? false,
+    loyaltyMode: (row.loyaltyMode ?? "desativado") as "desativado" | "fidelidade" | "cashback",
+    couponsTextEnabled: row.couponsTextEnabled ?? true,
+    showInactiveCoupons: row.showInactiveCoupons ?? true,
+    deliveryOpen: row.deliveryOpen ?? true,
+    hasPassword: Boolean(row.passwordHash),
+    approvalStatus: (row.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa",
+    approvalReason: row.approvalReason ?? "",
+    showCourierName: row.showCourierName ?? true,
+    aiSupportEnabled: row.aiSupportEnabled ?? true,
+    aiWelcomeMessage: row.aiWelcomeMessage ?? "",
+    aiHandoffRules: row.aiHandoffRules ?? "",
+    loyaltyPointsMode: (row.loyaltyPointsMode ?? "por_real") as "por_real" | "fixo",
+    loyaltyPointsValue: row.loyaltyPointsValue ?? 1,
+    loyaltyMinOrderCents: row.loyaltyMinOrderCents ?? 0,
+    loyaltyExpiryDays: row.loyaltyExpiryDays ?? 0,
+    itemCount: items.length,
+    ratingAvg,
+    ratingCount,
+    pendingOrders: allOrders.filter((o) => o.status === "novo" || o.status === "preparando").length,
+    monthSalesCents,
+    monthOrdersCount: monthOrders.length,
+    todaySalesCents,
+    todayOrdersCount: todayOrders.length,
+    amountToNextTierCents,
+    nextTierLabel: nextTier ? nextTier.label : null,
+    billingDueDate,
+    billingMonthLabel,
+    suggestedFeeCents: tier.feeCents,
+    tierKey: tier.key,
+    tierLabel: tier.label,
+    tierRangeLabel: tier.rangeLabel,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+async function imageUrl(ctx: Ctx, imageKey: string | null): Promise<string | null> {
+  if (!imageKey || imageKey.startsWith("demo:")) return null;
+  return ctx.blobs.getUrl(imageKey);
+}
+
+async function requireStore(db: Db, storeId: number) {
+  const [store] = await db.select().from(schema.stores).where(eq(schema.stores.id, storeId));
+  if (!store) throw new Error("Loja não encontrada.");
+  return store;
+}
+
+/**
+ * Registra uma foto na Biblioteca de Fotos da Loja (sem duplicar). É o que
+ * permite escolher a foto do lanche tocando nela dentro do MaiaFood, sem
+ * depender da galeria do celular abrir dentro do aplicativo.
+ */
+async function registerStorePhoto(db: Db, storeId: number, imageKey: string | null | undefined, label: string, source: "item" | "enviada") {
+  const key = (imageKey ?? "").trim();
+  if (!key) return;
+  await db
+    .insert(schema.storePhotos)
+    .values({ storeId, imageKey: key, label: label.trim().slice(0, 80), source })
+    .onConflictDoNothing();
+}
+
+/**
+ * Traz para a biblioteca qualquer foto que a loja já usa (itens 1–4 e
+ * publicações) e ainda não estava registrada — inclusive itens criados por
+ * caminhos antigos. Idempotente: rodar de novo não duplica nada.
+ */
+async function syncStorePhotoLibrary(db: Db, storeId: number) {
+  const storeItems = await db.select().from(schema.items).where(eq(schema.items.storeId, storeId));
+  for (const item of storeItems) {
+    await registerStorePhoto(db, storeId, item.imageKey, item.name, "item");
+    await registerStorePhoto(db, storeId, item.imageKey2, item.name, "item");
+    await registerStorePhoto(db, storeId, item.imageKey3, item.name, "item");
+    await registerStorePhoto(db, storeId, item.imageKey4, item.name, "item");
+  }
+  const posts = await db.select().from(schema.socialPosts).where(eq(schema.socialPosts.storeId, storeId));
+  for (const post of posts) {
+    await registerStorePhoto(db, storeId, post.imageKey, "Foto enviada para a loja", "enviada");
+  }
+  return storeItems;
+}
+
+function slugify(name: string): string {
+  // Final do link gerado do nome da loja, tudo junto: "Pizzaria do Bairro" -> "pizzariadobairro".
+  const base = name
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+  return base || "loja";
+}
+
+const RESERVED_SLUGS = new Set(["painel", "dono", "admin", "administrador", "social", "inicio", "home", "loja", "api", "maiafood", "suporte", "cardapio", "pedidos", "entrar", "cadastro"]);
+
+/** Normaliza o final de link digitado pelo lojista: minúsculas, sem acento, só letras/números/hífen. */
+function normalizeSlugInput(raw: string): string {
+  return raw
+    .normalize("NFD")
+    .replace(/[̀-ͯ]/g, "")
+    .toLowerCase()
+    .trim()
+    .replace(/\s+/g, "")
+    .replace(/[^a-z0-9-]+/g, "")
+    .replace(/-{2,}/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+export function fmtBRLServer(cents: number): string {
+  return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+const toHex = (u: Uint8Array): string => [...u].map((b) => b.toString(16).padStart(2, "0")).join("");
+const fromHex = (h: string): Uint8Array => new Uint8Array(h.match(/.{1,2}/g)?.map((x) => parseInt(x, 16)) ?? []);
+export async function hashPassword(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: salt.slice().buffer as ArrayBuffer, iterations: 100000, hash: "SHA-256" }, key, 256);
+  return `pbkdf2:${toHex(salt)}:${toHex(new Uint8Array(bits))}`;
+}
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  if (!stored.startsWith("pbkdf2:")) return false;
+  const [, saltHex = "", hashHex = ""] = stored.split(":");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: fromHex(saltHex).slice().buffer as ArrayBuffer, iterations: 100000, hash: "SHA-256" }, key, 256);
+  const calc = toHex(new Uint8Array(bits));
+  if (calc.length !== hashHex.length) return false;
+  let diff = 0;
+  for (let i = 0; i < calc.length; i++) diff |= calc.charCodeAt(i) ^ hashHex.charCodeAt(i);
+  return diff === 0;
+}
+export async function auditLog(db: Db, action: string, detail: string) {
+  await db.insert(schema.adminAudit).values({ action, detail }).catch(() => undefined);
+}
+
+/* -------- Sessão durável do aparelho (fechar o app NÃO desloga) --------
+   O aparelho guarda um token da sessão em vários lugares (localStorage, cookie
+   e IndexedDB); o servidor guarda só o hash dele. A procura da sessão é PELO
+   TOKEN (com a chave do aparelho como caminho rápido): se o aparelho perde a
+   chave antiga, a sessão achada pelo token é reamarrada à chave atual.
+   A sessão só acaba quando a pessoa toca em Sair (ou a loja troca a senha do
+   motoboy) — nunca por fechar o aplicativo. */
+export function newSessionToken(): string {
+  return toHex(crypto.getRandomValues(new Uint8Array(32)));
+}
+export async function hashSessionToken(token: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`maia-food-sessao:${token}`));
+  return toHex(new Uint8Array(digest));
+}
+export function sameHash(a: string, b: string): boolean {
+  if (!a || !b || a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+async function getDeviceSessionRow(db: Db, deviceKey: string) {
+  const [row] = await db.select().from(schema.deviceSessions).where(eq(schema.deviceSessions.deviceKey, deviceKey));
+  return row ?? null;
+}
+/* A sessão é achada PELO TOKEN, não só pela chave do aparelho: o token é um
+   segredo aleatório de 256 bits, então o hash dele identifica a sessão. Isso
+   importa porque a chave do aparelho mora no armazenamento comum — se o
+   aparelho perde essa chave (o navegador limpa ao fechar), a sessão salva
+   continuaria inalcançável mesmo com o token guardado. Achando pelo token, a
+   sessão é reamarrada à chave atual do aparelho (auto-cura). */
+async function findDeviceSessionByStoreTokenHash(db: Db, tokenHash: string) {
+  const rows = await db.select().from(schema.deviceSessions);
+  return rows.find((r) => r.storeId && r.storeTokenHash && sameHash(tokenHash, r.storeTokenHash)) ?? null;
+}
+async function findDeviceSessionByCourierTokenHash(db: Db, tokenHash: string) {
+  const rows = await db.select().from(schema.deviceSessions);
+  return rows.find((r) => r.courierId && r.courierTokenHash && sameHash(tokenHash, r.courierTokenHash)) ?? null;
+}
+async function saveDeviceSessionRow(db: Db, deviceKey: string, patch: { storeId?: number | null; storeTokenHash?: string; courierId?: number | null; courierTokenHash?: string }) {
+  const setObj: { storeId?: number | null; storeTokenHash?: string; courierId?: number | null; courierTokenHash?: string; updatedAt: Date } = { updatedAt: new Date() };
+  if (patch.storeId !== undefined) setObj.storeId = patch.storeId;
+  if (patch.storeTokenHash !== undefined) setObj.storeTokenHash = patch.storeTokenHash;
+  if (patch.courierId !== undefined) setObj.courierId = patch.courierId;
+  if (patch.courierTokenHash !== undefined) setObj.courierTokenHash = patch.courierTokenHash;
+  const existing = await getDeviceSessionRow(db, deviceKey);
+  if (existing) {
+    await db.update(schema.deviceSessions).set(setObj).where(eq(schema.deviceSessions.id, existing.id));
+  } else {
+    await db.insert(schema.deviceSessions).values({
+      deviceKey,
+      storeId: patch.storeId ?? null,
+      storeTokenHash: patch.storeTokenHash ?? "",
+      courierId: patch.courierId ?? null,
+      courierTokenHash: patch.courierTokenHash ?? "",
+    });
+  }
+}
+/** Move a sessão da loja da linha antiga para a linha da chave atual do aparelho (quando a sessão foi achada pelo token, mas o aparelho perdeu a chave antiga). */
+async function rebindStoreSession(db: Db, fromRow: { deviceKey: string; storeId: number | null; storeTokenHash: string }, deviceKey: string) {
+  if (fromRow.deviceKey === deviceKey || !fromRow.storeId) return;
+  await saveDeviceSessionRow(db, fromRow.deviceKey, { storeId: null, storeTokenHash: "" });
+  await saveDeviceSessionRow(db, deviceKey, { storeId: fromRow.storeId, storeTokenHash: fromRow.storeTokenHash });
+}
+/** Move a sessão do motoboy da linha antiga para a linha da chave atual do aparelho (mesma auto-cura da sessão da loja). */
+async function rebindCourierSession(db: Db, fromRow: { deviceKey: string; courierId: number | null; courierTokenHash: string }, deviceKey: string) {
+  if (fromRow.deviceKey === deviceKey || !fromRow.courierId) return;
+  await saveDeviceSessionRow(db, fromRow.deviceKey, { courierId: null, courierTokenHash: "" });
+  await saveDeviceSessionRow(db, deviceKey, { courierId: fromRow.courierId, courierTokenHash: fromRow.courierTokenHash });
+}
+
+/* -------- Sessão amarrada à CONTA de quem está usando (não ao aparelho) --------
+   As duas correções anteriores guardavam a sessão no aparelho (localStorage,
+   cookie e IndexedDB) — mas os três moram na MESMA partição de armazenamento
+   do navegador/WebView: quando o aplicativo do celular limpa essa partição ao
+   fechar (ou abre o Maia Food num contexto com armazenamento novo), as três
+   cópias somem juntas e o login cai do mesmo jeito. A identidade que NÃO
+   depende de armazenamento nenhum é a de quem está usando o Muse: o runtime
+   entrega `ctx.viewer` identificado em TODA chamada de ação. Então a sessão
+   também fica gravada no servidor amarrada a essa identidade: entrou uma vez
+   → reabrir cai direto no painel, mesmo com o armazenamento do aparelho
+   zerado. Só o botão Sair desamarra. A chave é derivada no servidor a partir
+   do viewer autenticado pelo runtime — o cliente não consegue forjar a de
+   outra pessoa. */
+export function viewerKeyOf(ctx: Ctx): string | null {
+  const v = ctx.viewer;
+  if (!v || !v.authenticated) return null;
+  if (v.source === "local") return `local:${v.userId}`;
+  if (v.source === "peer") return `peer:${v.museId}`;
+  return `cf:${v.shareId}:${v.tokenId}`;
+}
+async function saveViewerSessionRow(db: Db, viewerKey: string, patch: { storeId?: number | null; courierId?: number | null }) {
+  const [existing] = await db.select().from(schema.viewerSessions).where(eq(schema.viewerSessions.viewerKey, viewerKey));
+  if (existing) {
+    const setObj: { storeId?: number | null; courierId?: number | null; updatedAt: Date } = { updatedAt: new Date() };
+    if (patch.storeId !== undefined) setObj.storeId = patch.storeId;
+    if (patch.courierId !== undefined) setObj.courierId = patch.courierId;
+    await db.update(schema.viewerSessions).set(setObj).where(eq(schema.viewerSessions.id, existing.id));
+  } else {
+    await db.insert(schema.viewerSessions).values({ viewerKey, storeId: patch.storeId ?? null, courierId: patch.courierId ?? null });
+  }
+}
+export type ItemOptions = {
+  sizes: { name: string; priceCents: number }[];
+  flavors: { mode: "single" | "multi"; options: { name: string; priceCents: number }[] };
+  extras: { name: string; priceCents: number }[];
+  compGroups: { name: string; min: number; max: number; required: boolean; options: { name: string; priceCents: number }[] }[];
+};
+export function parseItemOptions(raw: string): ItemOptions {
+  const empty: ItemOptions = { sizes: [], flavors: { mode: "single", options: [] }, extras: [], compGroups: [] };
+  if (!raw.trim()) return empty;
+  try {
+    const j = JSON.parse(raw) as Partial<ItemOptions>;
+    return {
+      sizes: Array.isArray(j.sizes) ? j.sizes : [],
+      flavors: { mode: j.flavors?.mode === "multi" ? "multi" : "single", options: Array.isArray(j.flavors?.options) ? j.flavors.options : [] },
+      extras: Array.isArray(j.extras) ? j.extras : [],
+      compGroups: Array.isArray(j.compGroups) ? j.compGroups : [],
+    };
+  } catch { return empty; }
+}
+
+export type OrderLineSelection = {
+  sizeName: string;
+  flavorNames: string[];
+  extraNames: string[];
+  compSelections: { group: string; names: string[] }[];
+};
+
+/** Preço unitário de uma linha com tamanho/sabores/adicionais/complementos, recalculado no servidor a partir das opções reais do item. Usado pelo pedido do cliente (placeOrder) e pelo PDV (createManualOrder). */
+export function priceOrderLine(item: { name: string; priceCents: number; optionsJson?: string | null }, line: OrderLineSelection): { unit: number; optionsText: string } {
+  const opts = parseItemOptions(item.optionsJson ?? "");
+  let unit = item.priceCents;
+  const parts: string[] = [];
+  if (line.sizeName && opts.sizes.length > 0) {
+    const sz = opts.sizes.find((s) => s.name === line.sizeName);
+    if (!sz) throw new Error(`Tamanho inválido para ${item.name}.`);
+    unit = sz.priceCents;
+    parts.push(`Tamanho: ${sz.name}`);
+  }
+  for (const fname of line.flavorNames) {
+    const fl = opts.flavors.options.find((o) => o.name === fname);
+    if (!fl) throw new Error(`Sabor inválido para ${item.name}.`);
+    unit += fl.priceCents;
+    parts.push(`Sabor: ${fname}${fl.priceCents > 0 ? ` (+${(fl.priceCents / 100).toFixed(2).replace(".", ",")})` : ""}`);
+  }
+  for (const ename of line.extraNames) {
+    const ex = opts.extras.find((o) => o.name === ename);
+    if (!ex) throw new Error(`Adicional inválido para ${item.name}.`);
+    unit += ex.priceCents;
+    parts.push(`Adicional: ${ename}${ex.priceCents > 0 ? ` (+${(ex.priceCents / 100).toFixed(2).replace(".", ",")})` : ""}`);
+  }
+  for (const sel of line.compSelections) {
+    const grp = opts.compGroups.find((g) => g.name === sel.group);
+    if (!grp) throw new Error(`Complemento inválido para ${item.name}.`);
+    for (const n of sel.names) {
+      const op = grp.options.find((o) => o.name === n);
+      if (!op) throw new Error(`Opção inválida em ${grp.name} para ${item.name}.`);
+      unit += op.priceCents;
+      parts.push(`${grp.name}: ${n}${op.priceCents > 0 ? ` (+${(op.priceCents / 100).toFixed(2).replace(".", ",")})` : ""}`);
+    }
+  }
+  return { unit, optionsText: parts.join(" · ") };
+}
+
+/** Credita os pontos de fidelidade do cliente quando um pedido é entregue (painel da loja ou confirmação do motoboy). */
+export async function creditLoyaltyOnDelivery(db: Db, order: typeof schema.orders.$inferSelect, store: typeof schema.stores.$inferSelect) {
+  const phone = order.customerPhone.replace(/\D/g, "");
+  if ((order.loyaltyPointsCredited ?? 0) !== 0 || !phone || !store.loyaltyEnabled) return;
+  const points = (store.loyaltyPointsMode ?? "por_real") === "fixo" ? (store.loyaltyPointsValue ?? 0) : Math.floor(order.totalCents / 100) * (store.loyaltyPointsValue ?? 1);
+  if (points <= 0 || order.totalCents < (store.loyaltyMinOrderCents ?? 0)) return;
+  const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, order.storeId));
+  let cust = custs.find((c) => c.phone.replace(/\D/g, "") === phone);
+  if (!cust) {
+    const [created] = await db.insert(schema.customers).values({ storeId: order.storeId, name: order.customerName, phone }).returning();
+    cust = created;
+  }
+  if (cust) {
+    await db.update(schema.customers).set({ points: cust.points + points, totalOrders: cust.totalOrders + 1, totalSpentCents: cust.totalSpentCents + order.totalCents }).where(eq(schema.customers.id, cust.id));
+    await db.insert(schema.loyaltyHistory).values({ storeId: order.storeId, customerId: cust.id, phone, pointsDelta: points, kind: "ganho", reason: `Pedido #${order.id} entregue`, orderId: order.id });
+    await db.update(schema.orders).set({ loyaltyPointsCredited: points }).where(eq(schema.orders.id, order.id));
+  }
+}
+
+/** Confere o acesso do motoboy (id + senha dele) e devolve o cadastro dele; usado por todas as ações da tela do motoboy. Motoboys antigos, cadastrados só com código de acesso, continuam entrando com esse código como senha. */
+export async function requireCourier(db: Db, courierId: number, password: string) {
+  const [courier] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, courierId));
+  if (!courier || !courier.active) throw new Error("Acesso do motoboy não encontrado ou desativado pela loja.");
+  const hash = courier.passwordHash || courier.accessCodeHash;
+  if (hash && (await verifyPassword(password, hash))) return courier;
+  // Credencial temporária da sessão salva do aparelho (gerada por resumeCourierSession
+  // depois de conferir o token durável): vale enquanto a sessão estiver salva e é
+  // apagada no Sair do motoboy ou quando a loja troca a senha dele.
+  if (courier.sessionTokenHash && sameHash(await hashSessionToken(password), courier.sessionTokenHash)) return courier;
+  throw new Error("Senha do motoboy não confere.");
+}
+
+export type OnlineOrderInput = {
+  customerName: string;
+  customerPhone: string;
+  address: string;
+  notes: string;
+  paymentMethod: string;
+  changeForCents: number | null;
+  couponCode: string;
+  lines: {
+    itemId: number;
+    qty: number;
+    note: string;
+    sizeName: string;
+    flavorNames: string[];
+    extraNames: string[];
+    compSelections: { group: string; names: string[] }[];
+  }[];
+};
+
+/** Cria um pedido de cliente (cardápio online ou Atendimento IA) recalculando TODOS os
+ * preços no servidor a partir do cardápio real da loja — quem chama nunca define preço.
+ * Fonte única de criação de pedido do cliente: placeOrder e o Atendimento IA passam por aqui. */
+export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inferSelect, input: OnlineOrderInput): Promise<{ orderId: number; totalCents: number; discountCents: number }> {
+  let subtotal = 0;
+  const lineRows: (typeof schema.orderItems.$inferInsert)[] = [];
+  for (const line of input.lines) {
+    const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
+    if (!item || item.storeId !== store.id) throw new Error("Um item do pedido não existe mais.");
+    if (!item.available) throw new Error(`O item ${item.name} está pausado no momento.`);
+    const { unit, optionsText } = priceOrderLine(item, line);
+    subtotal += unit * line.qty;
+    lineRows.push({ orderId: 0, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
+  }
+  if (subtotal < store.minOrderCents) {
+    throw new Error("O pedido está abaixo do valor mínimo da loja.");
+  }
+  let discount = 0;
+  let couponUsed: typeof schema.coupons.$inferSelect | null = null;
+  if (input.couponCode.trim()) {
+    const allCoupons = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, store.id));
+    const found = allCoupons.find((c) => c.code.toUpperCase() === input.couponCode.trim().toUpperCase() && c.active);
+    if (!found) throw new Error("Cupom não encontrado ou inativo.");
+    if (found.maxUses != null && found.usedCount >= found.maxUses) throw new Error("Cupom esgotado.");
+    if (subtotal < found.minOrderCents) throw new Error("Este cupom exige um pedido mínimo maior.");
+    if (found.discountType === "percent") discount = Math.floor((subtotal * found.discountValue) / 10000);
+    else if (found.discountType === "fixo") discount = found.discountValue;
+    couponUsed = found;
+  }
+  if (discount > subtotal) discount = subtotal;
+  const freeDelivery = couponUsed?.discountType === "entrega_gratis";
+  const deliveryFee = input.address.trim() ? store.deliveryFeeCents : 0;
+  const total = subtotal - discount + (freeDelivery ? 0 : deliveryFee);
+  const [order] = await db
+    .insert(schema.orders)
+    .values({
+      storeId: store.id,
+      customerName: input.customerName,
+      customerPhone: input.customerPhone,
+      address: input.address,
+      notes: input.notes,
+      paymentMethod: input.paymentMethod,
+      changeForCents: input.changeForCents,
+      subtotalCents: subtotal,
+      deliveryFeeCents: freeDelivery ? 0 : deliveryFee,
+      totalCents: Math.max(0, total),
+      discountCents: discount,
+      couponCode: couponUsed ? couponUsed.code : "",
+      source: "online" as const,
+    })
+    .returning();
+  if (!order) throw new Error("Não foi possível registrar o pedido.");
+  for (const row of lineRows) {
+    await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
+  }
+  if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
+  return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount };
+}
+
+/* ------------------------- Atendimento IA da loja -------------------------
+   A IA responde e monta pedidos usando SOMENTE dados reais da loja: o contexto
+   (cardápio com preços, pedidos do cliente com status já traduzido, tempos da
+   loja) é montado aqui no servidor, e qualquer pedido criado passa por
+   createOnlineOrder, que recalcula todos os preços. A IA nunca define preço,
+   item ou status por conta própria. */
+
+export type AiDraftLine = { itemId: number; qty: number; sizeName: string; flavorNames: string[]; extraNames: string[]; compSelections: { group: string; names: string[] }[]; note: string };
+export type AiDraft = { lines: AiDraftLine[]; customerName: string; address: string; orderType: "" | "delivery" | "retirada"; paymentMethod: string; changeForCents: number | null; notes: string };
+
+export function emptyAiDraft(): AiDraft {
+  return { lines: [], customerName: "", address: "", orderType: "", paymentMethod: "", changeForCents: null, notes: "" };
+}
+
+export function parseAiDraft(raw: string): AiDraft {
+  if (!raw.trim()) return emptyAiDraft();
+  try {
+    const j = JSON.parse(raw) as Partial<AiDraft>;
+    return {
+      lines: Array.isArray(j.lines) ? (j.lines as AiDraftLine[]) : [],
+      customerName: typeof j.customerName === "string" ? j.customerName : "",
+      address: typeof j.address === "string" ? j.address : "",
+      orderType: j.orderType === "delivery" || j.orderType === "retirada" ? j.orderType : "",
+      paymentMethod: typeof j.paymentMethod === "string" ? j.paymentMethod : "",
+      changeForCents: typeof j.changeForCents === "number" ? j.changeForCents : null,
+      notes: typeof j.notes === "string" ? j.notes : "",
+    };
+  } catch { return emptyAiDraft(); }
+}
+
+/** O item está visível/pedível agora no cardápio? (mesmas regras da página da loja) */
+export function aiItemVisibleNow(item: typeof schema.items.$inferSelect, now: Date): boolean {
+  if (!item.showDelivery) return false;
+  if (item.activeDays.trim()) {
+    const days = item.activeDays.split(",").map((d) => Number(d.trim()));
+    if (!days.includes(now.getDay())) return false;
+  }
+  if (item.specificHours && item.specificStart && item.specificEnd) {
+    const cur = now.getHours() * 60 + now.getMinutes();
+    const [sh = 0, sm = 0] = item.specificStart.split(":").map(Number);
+    const [eh = 0, em = 0] = item.specificEnd.split(":").map(Number);
+    const start = sh * 60 + sm;
+    const end = eh * 60 + em;
+    const inside = end >= start ? cur >= start && cur <= end : cur >= start || cur <= end;
+    if (!inside) return false;
+  }
+  return true;
+}
+
+export function aiItemOutOfStock(item: typeof schema.items.$inferSelect): boolean {
+  return Boolean(item.stockControlled) && item.stock !== null && item.stock !== undefined && item.stock <= 0;
+}
+
+/** Limpa o rascunho vindo da IA: só ficam itens reais e disponíveis desta loja, com
+ * quantidades sãs e apenas opções que existem de verdade no item. Nada é inventado. */
+export async function sanitizeAiDraft(db: Db, storeId: number, draft: AiDraft): Promise<AiDraft> {
+  const cleanLines: AiDraftLine[] = [];
+  for (const line of draft.lines.slice(0, 30)) {
+    const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
+    if (!item || item.storeId !== storeId || !item.available || item.deleted) continue;
+    const opts = parseItemOptions(item.optionsJson ?? "");
+    const sizeName = line.sizeName && opts.sizes.some((s) => s.name === line.sizeName) ? line.sizeName : "";
+    const flavorNames = (line.flavorNames ?? []).filter((n) => opts.flavors.options.some((o) => o.name === n)).slice(0, 20);
+    const extraNames = (line.extraNames ?? []).filter((n) => opts.extras.some((o) => o.name === n)).slice(0, 30);
+    const compSelections = (line.compSelections ?? [])
+      .map((sel) => {
+        const grp = opts.compGroups.find((g) => g.name === sel.group);
+        if (!grp) return null;
+        return { group: grp.name, names: (sel.names ?? []).filter((n) => grp.options.some((o) => o.name === n)).slice(0, 30) };
+      })
+      .filter((s): s is { group: string; names: string[] } => s !== null);
+    cleanLines.push({
+      itemId: item.id,
+      qty: Math.min(50, Math.max(1, Math.round(line.qty || 1))),
+      sizeName, flavorNames, extraNames, compSelections,
+      note: (line.note ?? "").slice(0, 200),
+    });
+  }
+  return {
+    lines: cleanLines,
+    customerName: (draft.customerName ?? "").slice(0, 80),
+    address: (draft.address ?? "").slice(0, 300),
+    orderType: draft.orderType === "delivery" || draft.orderType === "retirada" ? draft.orderType : "",
+    paymentMethod: (draft.paymentMethod ?? "").slice(0, 30),
+    changeForCents: typeof draft.changeForCents === "number" && draft.changeForCents >= 0 ? Math.round(draft.changeForCents) : null,
+    notes: (draft.notes ?? "").slice(0, 500),
+  };
+}
+
+/** Acha um telefone brasileiro válido (DDD + número) digitado pelo cliente no
+ * meio da conversa — ex.: "meu telefone é 43 98823-8587". Devolve só os dígitos
+ * (sem o 55) ou "" se não houver nenhum número que pareça telefone. */
+export function extractPhoneFromText(text: string): string {
+  const candidates = text.match(/(?:\+?55[\s().-]*)?(?:\(?\d{2}\)?[\s.-]*)?\d{4,5}[\s.-]?\d{4}/g) ?? [];
+  for (let i = candidates.length - 1; i >= 0; i--) {
+    let d = (candidates[i] ?? "").replace(/\D/g, "");
+    if (d.length === 12 || d.length === 13) { if (d.startsWith("55")) d = d.slice(2); else continue; }
+    if (d.length === 10 || d.length === 11) return d;
+  }
+  return "";
+}
+
+/** O que ainda falta para poder criar o pedido — conferido no servidor, nunca pela IA. */
+export function aiDraftMissing(store: typeof schema.stores.$inferSelect, draft: AiDraft, chatPhone: string): string[] {
+  const missing: string[] = [];
+  if (draft.lines.length === 0) missing.push("os itens do pedido");
+  if (!draft.customerName.trim()) missing.push("o seu nome");
+  if (chatPhone.replace(/\D/g, "").length < 10) missing.push("o seu telefone/WhatsApp com DDD");
+  if (!draft.orderType) missing.push("se é entrega ou retirada");
+  if (draft.orderType === "delivery" && draft.address.trim().length < 12) missing.push("o endereço completo de entrega (rua, número, bairro e complemento, se tiver)");
+  const methods = (store.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim().toLowerCase()).filter(Boolean);
+  const pay = draft.paymentMethod.trim().toLowerCase();
+  if (!pay || !methods.some((m) => m === pay || pay.includes(m) || m.includes(pay))) missing.push(`a forma de pagamento (a loja aceita: ${store.paymentMethods})`);
+  if (pay && pay.includes("dinheiro") && draft.changeForCents === null) missing.push("se precisa de troco e para quanto (ou diga que não precisa)");
+  return missing;
+}
+
+/** Texto do cardápio real para o contexto da IA: itens pedíveis agora com preços e
+ * opções exatos; indisponíveis/esgotados só pelo nome, para a IA não oferecer. */
+export async function buildAiMenuContext(db: Db, store: typeof schema.stores.$inferSelect): Promise<string> {
+  const cats = await db.select().from(schema.categories).where(eq(schema.categories.storeId, store.id)).orderBy(asc(schema.categories.sortOrder), asc(schema.categories.id));
+  const allItems = await db.select().from(schema.items).where(eq(schema.items.storeId, store.id)).orderBy(asc(schema.items.sortOrder), asc(schema.items.id));
+  const now = new Date();
+  const lines: string[] = ["CARDÁPIO REAL DA LOJA (só estes itens existem; preços exatos em R$):"];
+  const unavailable: string[] = [];
+  for (const cat of cats) {
+    const catItems = allItems.filter((i) => i.categoryId === cat.id && i.available && !i.deleted);
+    if (catItems.length === 0) continue;
+    const rendered: string[] = [];
+    for (const it of catItems) {
+      if (!aiItemVisibleNow(it, now) || aiItemOutOfStock(it)) { unavailable.push(it.name); continue; }
+      const tags: string[] = [];
+      if (it.tagBestSeller) tags.push("MAIS VENDIDO");
+      if (it.tagPromo) tags.push("EM PROMOÇÃO");
+      if (it.tagNew) tags.push("NOVIDADE");
+      if (it.isHighlight) tags.push("DESTAQUE DA LOJA");
+      let s = `- [item ${it.id}] ${it.name} — ${fmtBRLServer(it.priceCents)}${tags.length ? ` (${tags.join(", ")})` : ""}`;
+      if (it.description.trim()) s += `\n  Descrição: ${it.description.trim().slice(0, 160)}`;
+      const opts = parseItemOptions(it.optionsJson ?? "");
+      if (opts.sizes.length) s += `\n  Tamanhos (o cliente escolhe 1; o preço do tamanho substitui o preço base): ${opts.sizes.map((o) => `${o.name} = ${fmtBRLServer(o.priceCents)}`).join("; ")}`;
+      if (opts.flavors.options.length) s += `\n  Sabores (${opts.flavors.mode === "multi" ? "pode escolher mais de um" : "escolher 1"}): ${opts.flavors.options.map((o) => `${o.name}${o.priceCents > 0 ? ` (+${fmtBRLServer(o.priceCents)})` : ""}`).join("; ")}`;
+      if (opts.extras.length) s += `\n  Adicionais (opcionais): ${opts.extras.map((o) => `${o.name} (+${fmtBRLServer(o.priceCents)})`).join("; ")}`;
+      for (const g of opts.compGroups) s += `\n  Grupo de complementos "${g.name}" (${g.required ? "obrigatório" : "opcional"}, escolher de ${g.min} a ${g.max}): ${g.options.map((o) => `${o.name}${o.priceCents > 0 ? ` (+${fmtBRLServer(o.priceCents)})` : ""}`).join("; ")}`;
+      rendered.push(s);
+    }
+    if (rendered.length) lines.push(`Categoria ${cat.name}:\n${rendered.join("\n")}`);
+  }
+  if (lines.length === 1) lines.push("(nenhum item disponível agora)");
+  if (unavailable.length) lines.push(`Itens que existem na loja mas estão INDISPONÍVEIS agora (não oferecer para pedir; se o cliente pedir um deles, avise que está indisponível no momento): ${unavailable.join(", ")}`);
+  return lines.join("\n");
+}
+
+/** Status do pedido já traduzido pelo servidor: a IA lê daqui e nunca interpreta sozinha. */
+export function aiOrderStatusPlain(order: typeof schema.orders.$inferSelect, store: typeof schema.stores.$inferSelect): string {
+  const time = (d: Date | null) => (d ? d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : "");
+  switch (order.status) {
+    case "novo": return `recebido pela loja e aguardando aceitação — AINDA NÃO saiu para entrega`;
+    case "preparando": return `em preparação na cozinha — AINDA NÃO saiu para entrega`;
+    case "pronto": return `pronto, aguardando o motoboy — AINDA NÃO saiu para entrega`;
+    case "saiu": return `JÁ SAIU para entrega${order.dispatchedAt ? ` às ${time(order.dispatchedAt)}` : ""}${(store.showCourierName ?? true) && order.courier ? `, com o motoboy ${order.courier}` : ""}`;
+    case "entregue": return `já foi ENTREGUE${order.deliveredAt ? ` às ${time(order.deliveredAt)}` : ""}`;
+    case "cancelado": return `foi cancelado`;
+    case "recusado": return `foi recusado pela loja${order.refusalReason ? ` (motivo: ${order.refusalReason})` : ""}`;
+    default: return order.status;
+  }
+}
+
+export async function buildAiOrdersContext(db: Db, store: typeof schema.stores.$inferSelect, phone: string): Promise<string> {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 8) return "PEDIDOS DESTE CLIENTE: nenhum telefone informado nesta conversa — se o cliente perguntar de um pedido, peça o telefone/WhatsApp usado no pedido antes de responder qualquer status.";
+  const rows = await db.select().from(schema.orders).where(eq(schema.orders.storeId, store.id)).orderBy(desc(schema.orders.id));
+  const mine = rows.filter((o) => o.customerPhone.replace(/\D/g, "") === digits).slice(0, 5);
+  if (mine.length === 0) return `PEDIDOS DESTE CLIENTE (telefone ${phone}): nenhum pedido encontrado com este telefone nesta loja. Se o cliente perguntar de um pedido, diga que não encontrou pedido com este telefone e confira se o número está certo — nunca invente um status.`;
+  const allLines = await db.select().from(schema.orderItems).orderBy(asc(schema.orderItems.id));
+  const now = Date.now();
+  const parts = mine.map((o) => {
+    const mins = Math.max(0, Math.round((now - o.createdAt.getTime()) / 60000));
+    const items = allLines.filter((l) => l.orderId === o.id).map((l) => `${l.qty}x ${l.itemName}`).join(", ");
+    return `- Pedido #${o.id}: ${aiOrderStatusPlain(o, store)}. Feito há ${mins} min. Itens: ${items || "—"}. Total: ${fmtBRLServer(o.totalCents)}.${o.address ? ` Entrega em: ${o.address}.` : " Retirada na loja."}`;
+  });
+  return `PEDIDOS DESTE CLIENTE (telefone ${phone}) NESTA LOJA — use SOMENTE estes dados para falar de status:\n${parts.join("\n")}\nEstimativas reais desta loja: preparo ~${store.prepTimeMin} min e entrega ~${store.deliveryTimeMin} min.`;
+}
+
+/** Resumo do rascunho com preços calculados no servidor (a IA lê os números daqui). */
+export async function buildAiDraftContext(db: Db, store: typeof schema.stores.$inferSelect, draft: AiDraft): Promise<string> {
+  if (draft.lines.length === 0 && !draft.orderType && !draft.paymentMethod) return "RASCUNHO DO PEDIDO: vazio (o cliente ainda não montou um pedido nesta conversa).";
+  const parts: string[] = ["RASCUNHO ATUAL DO PEDIDO (preços calculados pelo sistema, são os valores certos):"];
+  let subtotal = 0;
+  for (const line of draft.lines) {
+    const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
+    if (!item) continue;
+    try {
+      const { unit, optionsText } = priceOrderLine(item, line);
+      subtotal += unit * line.qty;
+      parts.push(`- ${line.qty}x ${item.name}${optionsText ? ` (${optionsText})` : ""} — ${fmtBRLServer(unit * line.qty)}`);
+    } catch {
+      parts.push(`- ${line.qty}x ${item.name} — (opções precisam ser reconfirmadas com o cliente)`);
+    }
+  }
+  const fee = draft.orderType === "delivery" ? store.deliveryFeeCents : 0;
+  parts.push(`Subtotal: ${fmtBRLServer(subtotal)}${draft.orderType === "delivery" ? ` · Taxa de entrega: ${fmtBRLServer(fee)}` : ""} · TOTAL: ${fmtBRLServer(subtotal + fee)}`);
+  parts.push(`Nome: ${draft.customerName || "(ainda não informado)"} · Tipo: ${draft.orderType === "delivery" ? `Entrega em: ${draft.address || "(endereço ainda não informado)"}` : draft.orderType === "retirada" ? "Retirada na loja" : "(entrega ou retirada ainda não escolhido)"} · Pagamento: ${draft.paymentMethod || "(ainda não informado)"}${draft.changeForCents !== null ? ` · Troco para ${fmtBRLServer(draft.changeForCents)}` : ""}`);
+  return parts.join("\n");
+}
+
+export function aiDefaultWelcome(storeName: string): string {
+  return `Olá! Sou o atendimento virtual da ${storeName}. Posso mostrar o cardápio, sugerir um lanche, montar seu pedido por aqui e acompanhar o status do seu pedido. Como posso ajudar?`;
+}
+
+export const AI_HUMAN_KEYWORDS = /(falar|chamar|quero|passa|passar|transfere|transferir)[^.!?\n]{0,30}(humano|atendente|pessoa de verdade|dono|lojista|gerente|algu[eé]m da loja)|atendimento humano|reclama(ç|c)(ã|a)o|problema com (o |meu )?pedido|cancelar (o |meu )?pedido|alterar (o |meu )?pedido|mudar (o |meu )?pedido/i;
+
+async function listAiMessages(db: Db, chatId: number) {
+  const rows = await db.select().from(schema.aiChatMessages).where(eq(schema.aiChatMessages.chatId, chatId)).orderBy(asc(schema.aiChatMessages.id));
+  return rows.map((m) => ({ id: m.id, role: m.role as "cliente" | "ia", text: m.text, createdAt: m.createdAt.toISOString() }));
+}
+
+const aiChatShape = z.object({
+  enabled: z.boolean(),
+  chatId: z.number().nullable(),
+  needsHuman: z.boolean(),
+  orderId: z.number().nullable(),
+  messages: z.array(z.object({ id: z.number(), role: z.enum(["cliente", "ia"]), text: z.string(), createdAt: z.string() })),
+});
+
+const aiTurnSchema = z.object({
+  reply: z.string(),
+  needsHuman: z.boolean(),
+  handoffReason: z.string(),
+  draft: z.object({
+    lines: z.array(z.object({
+      itemId: z.number(), qty: z.number(),
+      sizeName: z.string(), flavorNames: z.array(z.string()), extraNames: z.array(z.string()),
+      compSelections: z.array(z.object({ group: z.string(), names: z.array(z.string()) })),
+      note: z.string(),
+    })),
+    customerName: z.string(), address: z.string(),
+    orderType: z.enum(["", "delivery", "retirada"]),
+    paymentMethod: z.string(), changeForCents: z.number().nullable(), notes: z.string(),
+  }).nullable(),
+  createOrder: z.boolean(),
+});
+
+/* ------------------- Saúde do Sistema / IA de Monitoramento -------------------
+   Verificação real dos dados da loja: pedidos travados, item sem preço, item sem
+   grupo, estoque negativo, loja fechada com pedido andando, totais que não batem.
+   Correção automática SÓ no que é seguro e nunca apaga nada: pausar item quebrado
+   e zerar estoque negativo. Todo o resto vira aviso com sugestão para o lojista
+   decidir. Tudo fica registrado em health_events (histórico). */
+
+type HealthFinding = { kind: string; severity: "info" | "alerta" | "critico"; title: string; detail: string; refType: string; refId: number | null; actionTaken: string; status: "aberto" | "corrigido" };
+
+async function recordHealthEvent(db: Db, storeId: number, f: HealthFinding): Promise<boolean> {
+  const existing = await db.select().from(schema.healthEvents).where(eq(schema.healthEvents.storeId, storeId));
+  const dup = existing.some((e) => e.kind === f.kind && e.refId === f.refId && e.status === "aberto");
+  if (dup) return false;
+  await db.insert(schema.healthEvents).values({ storeId, kind: f.kind, severity: f.severity, title: f.title, detail: f.detail, refType: f.refType, refId: f.refId, actionTaken: f.actionTaken, status: f.status, resolvedAt: f.status === "corrigido" ? new Date() : null });
+  return true;
+}
+
+export async function runStoreHealthChecks(db: Db, store: typeof schema.stores.$inferSelect): Promise<{ found: number; fixed: number }> {
+  let found = 0;
+  let fixed = 0;
+  const add = async (f: HealthFinding) => { if (await recordHealthEvent(db, store.id, f)) { found++; if (f.status === "corrigido") fixed++; } };
+  const now = Date.now();
+  const mins = (d: Date) => Math.max(0, Math.round((now - d.getTime()) / 60000));
+
+  const cats = await db.select().from(schema.categories).where(eq(schema.categories.storeId, store.id));
+  const catIds = new Set(cats.map((c) => c.id));
+  const items = await db.select().from(schema.items).where(eq(schema.items.storeId, store.id));
+  const liveItems = items.filter((i) => !i.deleted);
+
+  // Item sem preço (ou preço negativo) ativo: correção segura = pausar o item.
+  for (const it of liveItems) {
+    if (it.available && it.priceCents <= 0) {
+      await db.update(schema.items).set({ available: false }).where(eq(schema.items.id, it.id));
+      await add({ kind: "item_sem_preco", severity: "alerta", title: `Item "${it.name}" estava sem preço`, detail: "Um item ativo com preço R$ 0,00 poderia ser pedido de graça pelo cardápio.", refType: "item", refId: it.id, actionTaken: "Corrigido sozinho: o item foi PAUSADO. Defina o preço certo em Editar Cardápio e despause quando quiser.", status: "corrigido" });
+    }
+    if (it.available && !catIds.has(it.categoryId)) {
+      await db.update(schema.items).set({ available: false }).where(eq(schema.items.id, it.id));
+      await add({ kind: "item_sem_grupo", severity: "alerta", title: `Item "${it.name}" estava sem grupo no cardápio`, detail: "O grupo deste item não existe mais, então ele podia sumir ou quebrar o cardápio do cliente.", refType: "item", refId: it.id, actionTaken: "Corrigido sozinho: o item foi PAUSADO. Em Editar Cardápio, escolha um grupo para ele e despause.", status: "corrigido" });
+    }
+    if (it.stockControlled && it.stock !== null && it.stock !== undefined && it.stock < 0) {
+      await db.update(schema.items).set({ stock: 0 }).where(eq(schema.items.id, it.id));
+      await add({ kind: "estoque_negativo", severity: "info", title: `Estoque do item "${it.name}" estava negativo`, detail: `O estoque estava em ${it.stock}, o que confunde a disponibilidade do item.`, refType: "item", refId: it.id, actionTaken: "Corrigido sozinho: estoque ajustado para 0. Confira a contagem real e atualize o estoque do item.", status: "corrigido" });
+    }
+  }
+
+  // Pedidos travados e totais que não conferem.
+  const orders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, store.id)).orderBy(desc(schema.orders.id));
+  const allLines = await db.select().from(schema.orderItems).orderBy(asc(schema.orderItems.id));
+  const couriers = await db.select().from(schema.couriers).where(eq(schema.couriers.storeId, store.id));
+  const courierIds = new Set(couriers.map((c) => c.id));
+  const novoLimit = Math.max(30, store.prepTimeMin ?? 30);
+  for (const o of orders.slice(0, 80)) {
+    const age = mins(o.createdAt);
+    if (o.status === "novo" && age >= novoLimit) {
+      await add({ kind: "pedido_travado_novo", severity: "alerta", title: `Pedido #${o.id} está esperando há ${age} min sem aceite`, detail: `O pedido de ${o.customerName} chegou e ainda está em Recebidos. Cliente esperando demais pode cancelar e não voltar.`, refType: "pedido", refId: o.id, actionTaken: "Sugestão: abra Pedidos e aceite ou recuse o pedido. Nada foi mexido no pedido.", status: "aberto" });
+    }
+    if (o.status === "preparando" && age >= (store.prepTimeMin ?? 30) + (store.deliveryTimeMin ?? 45) + 60) {
+      await add({ kind: "pedido_travado_preparando", severity: "alerta", title: `Pedido #${o.id} está em preparação há ${age} min`, detail: `Bem acima do tempo estimado da loja (preparo ~${store.prepTimeMin} min + entrega ~${store.deliveryTimeMin} min).`, refType: "pedido", refId: o.id, actionTaken: "Sugestão: confira o pedido em Pedidos — marque como Pronto se já estiver pronto, ou fale com o cliente.", status: "aberto" });
+    }
+    if (o.status === "pronto" && o.readyAt && mins(o.readyAt) >= 60) {
+      await add({ kind: "pedido_pronto_parado", severity: "alerta", title: `Pedido #${o.id} está pronto há ${mins(o.readyAt)} min sem despachar`, detail: "O pedido esfriando na bancada: ele ficou pronto e ainda não saiu para entrega.", refType: "pedido", refId: o.id, actionTaken: "Sugestão: em Pedidos, na coluna Prontos, despache o pedido escolhendo o motoboy.", status: "aberto" });
+    }
+    if (o.status === "saiu" && o.dispatchedAt && mins(o.dispatchedAt) >= 180) {
+      await add({ kind: "pedido_saiu_muito_tempo", severity: "alerta", title: `Pedido #${o.id} saiu para entrega há ${mins(o.dispatchedAt)} min e não foi confirmado`, detail: "Pode ser só esquecimento de confirmar no app do motoboy — ou um problema real na entrega.", refType: "pedido", refId: o.id, actionTaken: "Sugestão: fale com o motoboy/cliente e, se entregou, confirme a entrega para fechar o pedido.", status: "aberto" });
+    }
+    if (o.status === "saiu" && o.courierId && !courierIds.has(o.courierId)) {
+      await add({ kind: "pedido_motoboy_excluido", severity: "critico", title: `Pedido #${o.id} está com um motoboy que não existe mais`, detail: "O cadastro do motoboy deste pedido foi excluído, então ninguém consegue confirmar essa entrega na tela do motoboy.", refType: "pedido", refId: o.id, actionTaken: "Sugestão: fale com quem está com a entrega e confirme manualmente quando ela for entregue.", status: "aberto" });
+    }
+    if (o.status !== "cancelado" && o.status !== "recusado") {
+      const linesSum = allLines.filter((l) => l.orderId === o.id).reduce((s, l) => s + l.unitPriceCents * l.qty, 0);
+      const expected = linesSum - (o.discountCents ?? 0) + (o.deliveryFeeCents ?? 0);
+      if (linesSum > 0 && expected !== o.totalCents) {
+        await add({ kind: "pedido_total_divergente", severity: "alerta", title: `Total do pedido #${o.id} não confere com os itens`, detail: `Somando os itens (${fmtBRLServer(linesSum)}), o desconto e a entrega, o total deveria ser ${fmtBRLServer(expected)}, mas o pedido está com ${fmtBRLServer(o.totalCents)}.`, refType: "pedido", refId: o.id, actionTaken: "Sugestão: confira o pedido em Pedidos antes de cobrar do cliente. Nada foi alterado no valor.", status: "aberto" });
+      }
+    }
+  }
+
+  // Loja: fechada com pedido andando, aberta sem nada para vender, dados que faltam.
+  const pendingCount = orders.filter((o) => o.status === "novo" || o.status === "preparando" || o.status === "pronto").length;
+  if (!store.isOpen && pendingCount > 0) {
+    await add({ kind: "loja_fechada_com_pedidos", severity: "critico", title: `A loja está FECHADA, mas há ${pendingCount} ${pendingCount === 1 ? "pedido em andamento" : "pedidos em andamento"}`, detail: "Se o fechamento foi sem querer, os clientes desses pedidos estão esperando. Se foi de propósito, tudo bem — é só um aviso.", refType: "loja", refId: store.id, actionTaken: "Sugestão: se foi sem querer, reabra a loja no Início do painel. Se foi de propósito, marque este aviso como resolvido.", status: "aberto" });
+  }
+  const sellable = liveItems.filter((i) => i.available && aiItemVisibleNow(i, new Date()) && !aiItemOutOfStock(i)).length;
+  if (store.isOpen && sellable === 0) {
+    await add({ kind: "loja_aberta_sem_itens", severity: "alerta", title: "A loja está ABERTA, mas nenhum item está disponível para vender", detail: "O cliente abre o cardápio e não consegue pedir nada — todos os itens estão pausados, esgotados ou fora do horário/dia.", refType: "loja", refId: store.id, actionTaken: "Sugestão: despause itens em Pausar Itens ou confira dias/horários em Editar Cardápio.", status: "aberto" });
+  }
+  if (!store.whatsapp.trim()) {
+    await add({ kind: "loja_sem_whatsapp", severity: "alerta", title: "A loja está sem WhatsApp cadastrado", detail: "Sem o WhatsApp da loja, o cliente não consegue confirmar o pedido com você depois de montar a sacola.", refType: "loja", refId: store.id, actionTaken: "Sugestão: cadastre o WhatsApp da loja em Configurações > Perfil.", status: "aberto" });
+  }
+  if (store.slug.trim().length < 3 || RESERVED_SLUGS.has(store.slug.trim().toLowerCase())) {
+    await add({ kind: "link_loja_problema", severity: "alerta", title: "O link da loja está com problema", detail: `O final do link atual (/${store.slug}) é curto demais ou é uma palavra reservada do sistema, e pode não abrir direito para o cliente.`, refType: "loja", refId: store.id, actionTaken: "Sugestão: troque o final do link na tela Meu Link.", status: "aberto" });
+  }
+
+  // Atendimento IA: cliente esperando o lojista há muito tempo.
+  const chats = await db.select().from(schema.aiChats).where(eq(schema.aiChats.storeId, store.id));
+  for (const c of chats) {
+    if (c.needsHuman && mins(c.updatedAt) >= 120) {
+      await add({ kind: "chat_ia_esperando", severity: "alerta", title: `Um cliente está esperando você no Atendimento IA há ${Math.floor(mins(c.updatedAt) / 60)}h`, detail: `${c.customerName || "Um cliente"} pediu atendimento humano${c.handoffReason ? ` (${c.handoffReason})` : ""} e ainda não foi atendido.`, refType: "chat", refId: c.id, actionTaken: "Sugestão: abra Atendimento IA, leia a conversa e atenda o cliente.", status: "aberto" });
+    }
+  }
+  return { found, fixed };
+}
+
+const healthEventShape = z.object({
+  id: z.number(), storeId: z.number().nullable(), storeName: z.string(),
+  kind: z.string(), severity: z.enum(["info", "alerta", "critico"]),
+  title: z.string(), detail: z.string(), refType: z.string(), refId: z.number().nullable(),
+  actionTaken: z.string(), status: z.enum(["aberto", "corrigido", "resolvido"]), createdAt: z.string(),
+});
+
+async function listHealthEventsMapped(db: Db, storeId: number | null, limit: number) {
+  const rows = await db.select().from(schema.healthEvents).orderBy(desc(schema.healthEvents.id));
+  const stores = await db.select().from(schema.stores);
+  const nameOf = (id: number | null) => (id ? (stores.find((s) => s.id === id)?.name ?? "") : "");
+  return rows
+    .filter((e) => storeId === null || e.storeId === storeId)
+    .slice(0, limit)
+    .map((e) => ({
+      id: e.id, storeId: e.storeId ?? null, storeName: nameOf(e.storeId ?? null),
+      kind: e.kind, severity: (e.severity ?? "alerta") as "info" | "alerta" | "critico",
+      title: e.title, detail: e.detail ?? "", refType: e.refType ?? "", refId: e.refId ?? null,
+      actionTaken: e.actionTaken ?? "", status: (e.status ?? "aberto") as "aberto" | "corrigido" | "resolvido",
+      createdAt: e.createdAt.toISOString(),
+    }));
+}
+
+export const Actions = {
+  listStores: defineAction({
+    description: "Lista todas as lojas cadastradas no Maia Food, com contagem de itens e pedidos pendentes.",
+    request: z.object({}),
+    response: z.object({ stores: z.array(storeShape) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const stores = [];
+      for (const row of rows) stores.push(await storeRow(db, row));
+      return { stores };
+    },
+  }),
+
+  getMenu: defineAction({
+    description: "Retorna o cardápio público de uma loja: dados da loja, categorias e itens com fotos.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      store: storeShape,
+      categories: z.array(
+        z.object({ id: z.number(), name: z.string(), items: z.array(itemShape) }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const cats = await db
+        .select()
+        .from(schema.categories)
+        .where(eq(schema.categories.storeId, args.storeId))
+        .orderBy(asc(schema.categories.sortOrder), asc(schema.categories.id));
+      const allItems = await db
+        .select()
+        .from(schema.items)
+        .where(eq(schema.items.storeId, args.storeId))
+        .orderBy(asc(schema.items.sortOrder), asc(schema.items.id));
+      const categories = [];
+      for (const cat of cats) {
+        const items = [];
+        for (const it of allItems.filter((i) => i.categoryId === cat.id)) {
+          items.push({
+            id: it.id,
+            categoryId: it.categoryId,
+            name: it.name,
+            description: it.description,
+            priceCents: it.priceCents,
+            imageKey: it.imageKey,
+            imageUrl: await imageUrl(ctx, it.imageKey),
+            available: it.available,
+            code: it.code ?? "",
+            tag: it.tag ?? "",
+            stock: it.stock ?? null,
+            isUpsell: it.isUpsell ?? false,
+            isHighlight: it.isHighlight ?? false,
+            complements: it.complements ?? "",
+            deleted: it.deleted ?? false,
+            stockControlled: it.stockControlled ?? false,
+            priceFromCents: it.priceFromCents ?? null,
+            pdvId: it.pdvId ?? "",
+            strikePriceCents: it.strikePriceCents ?? null,
+            costCents: it.costCents ?? null,
+            activeDays: it.activeDays ?? "",
+            tagPromo: it.tagPromo ?? false,
+            tagBestSeller: it.tagBestSeller ?? false,
+            tagNew: it.tagNew ?? false,
+            showDelivery: it.showDelivery ?? true,
+            showTable: it.showTable ?? true,
+            noLoyalty: it.noLoyalty ?? false,
+            isAlcoholic: it.isAlcoholic ?? false,
+            priceByKg: it.priceByKg ?? false,
+            freeShipping: it.freeShipping ?? false,
+            requiresSchedule: it.requiresSchedule ?? false,
+            customTag1: it.customTag1 ?? "",
+            customTag2: it.customTag2 ?? "",
+            customTag3: it.customTag3 ?? "",
+            noteLabel: it.noteLabel ?? "",
+            specificHours: it.specificHours ?? false,
+            specificStart: it.specificStart ?? "",
+            specificEnd: it.specificEnd ?? "",
+            imageKey2: it.imageKey2 ?? null,
+            imageUrl2: await imageUrl(ctx, it.imageKey2 ?? null),
+            imageKey3: it.imageKey3 ?? null,
+            imageUrl3: await imageUrl(ctx, it.imageKey3 ?? null),
+            imageKey4: it.imageKey4 ?? null,
+            imageUrl4: await imageUrl(ctx, it.imageKey4 ?? null),
+            optionsJson: it.optionsJson ?? "",
+            sortOrder: it.sortOrder ?? 0,
+          });
+        }
+        categories.push({ id: cat.id, name: cat.name, items });
+      }
+      return { store: await storeRow(db, store), categories };
+    },
+  }),
+
+  placeOrder: defineAction({
+    description:
+      "Registra um pedido de cliente no cardápio de uma loja aprovada, recalculando no servidor os preços de tamanhos, sabores, adicionais e complementos escolhidos, com cupom quando houver.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      customerName: z.string().trim().min(1).max(80),
+      customerPhone: z.string().trim().max(30).default(""),
+      address: z.string().trim().max(300).default(""),
+      notes: z.string().trim().max(500).default(""),
+      paymentMethod: z.string().trim().min(1).max(30),
+      changeForCents: z.number().int().nonnegative().nullable().default(null),
+      couponCode: z.string().trim().max(30).default(""),
+      lines: z
+        .array(
+          z.object({
+            itemId: z.number().int().positive(),
+            qty: z.number().int().min(1).max(50),
+            note: z.string().trim().max(200).default(""),
+            sizeName: z.string().trim().max(60).default(""),
+            flavorNames: z.array(z.string().trim().max(60)).max(20).default([]),
+            extraNames: z.array(z.string().trim().max(60)).max(30).default([]),
+            compSelections: z.array(z.object({ group: z.string().trim().max(60), names: z.array(z.string().trim().max(60)).max(30) })).max(10).default([]),
+          }),
+        )
+        .min(1)
+        .max(50),
+    }),
+    response: z.object({ orderId: z.number(), totalCents: z.number(), discountCents: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Esta loja ainda não está recebendo pedidos de clientes (aguardando aprovação do Maia Food).");
+      if (!store.isOpen) throw new Error("A loja está fechada no momento.");
+      const result = await createOnlineOrder(db, store, args);
+      ctx.invalidateQueries();
+      return result;
+    },
+  }),
+
+  getOrderStatus: defineAction({
+    description: "Acompanhamento do pedido pelo cliente: retorna o status atual do pedido (conferindo o telefone do pedido) para a tela de acompanhamento em tempo real.",
+    request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().max(30).default("") }),
+    response: z.object({ id: z.number(), status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), dispatchedAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order) throw new Error("Pedido não encontrado.");
+      const orderPhone = order.customerPhone.replace(/\D/g, "");
+      const given = args.phone.replace(/\D/g, "");
+      if (orderPhone && given && orderPhone !== given) throw new Error("Telefone não confere com o deste pedido.");
+      const store = await requireStore(db, order.storeId);
+      const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
+      const [review] = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.orderId, order.id));
+      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
+    },
+  }),
+
+  rateOrder: defineAction({
+    description: "Avaliação do cliente depois da entrega: registra de 1 a 5 estrelas e comentário opcional para um pedido entregue, conferindo o telefone do pedido. Uma avaliação por pedido; avaliar de novo atualiza a nota.",
+    request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().max(30).default(""), stars: z.number().int().min(1).max(5), comment: z.string().trim().max(500).default("") }),
+    response: z.object({ ok: z.boolean(), stars: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order) throw new Error("Pedido não encontrado.");
+      const orderPhone = order.customerPhone.replace(/\D/g, "");
+      const given = args.phone.replace(/\D/g, "");
+      if (orderPhone && given && orderPhone !== given) throw new Error("Telefone não confere com o deste pedido.");
+      if (order.status !== "entregue") throw new Error("A avaliação abre depois que o pedido é entregue.");
+      const [existing] = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.orderId, order.id));
+      if (existing) {
+        await db.update(schema.orderReviews).set({ stars: args.stars, comment: args.comment }).where(eq(schema.orderReviews.id, existing.id));
+      } else {
+        await db.insert(schema.orderReviews).values({ storeId: order.storeId, orderId: order.id, customerName: order.customerName, stars: args.stars, comment: args.comment });
+      }
+      ctx.invalidateQueries();
+      return { ok: true, stars: args.stars };
+    },
+  }),
+
+  listStoreReviews: defineAction({
+    description: "Avaliações recebidas pela loja: nota média, total de avaliações e os comentários mais recentes dos clientes.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      ratingAvg: z.number().nullable(),
+      ratingCount: z.number(),
+      reviews: z.array(z.object({ id: z.number(), orderId: z.number(), customerName: z.string(), stars: z.number(), comment: z.string(), createdAt: z.string() })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.storeId, args.storeId)).orderBy(desc(schema.orderReviews.id));
+      const ratingCount = rows.length;
+      const ratingAvg = ratingCount > 0 ? Math.round((rows.reduce((sum, r) => sum + r.stars, 0) / ratingCount) * 10) / 10 : null;
+      return {
+        ratingAvg,
+        ratingCount,
+        reviews: rows.slice(0, 30).map((r) => ({ id: r.id, orderId: r.orderId, customerName: r.customerName, stars: r.stars, comment: r.comment, createdAt: r.createdAt.toISOString() })),
+      };
+    },
+  }),
+
+  validateCoupon: defineAction({
+    description: "Valida um cupom da loja para o carrinho do cliente e calcula o desconto, sem registrar uso.",
+    request: z.object({ storeId: z.number().int().positive(), code: z.string().trim().min(2).max(30), subtotalCents: z.number().int().min(0).max(100000000) }),
+    response: z.object({ valid: z.boolean(), discountCents: z.number(), freeDelivery: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const all = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, args.storeId));
+      const found = all.find((c) => c.code.toUpperCase() === args.code.toUpperCase() && c.active);
+      if (!found) return { valid: false, discountCents: 0, freeDelivery: false, message: "Cupom não encontrado ou inativo." };
+      if (found.maxUses != null && found.usedCount >= found.maxUses) return { valid: false, discountCents: 0, freeDelivery: false, message: "Cupom esgotado." };
+      if (args.subtotalCents < found.minOrderCents) return { valid: false, discountCents: 0, freeDelivery: false, message: `Este cupom pede no mínimo ${fmtBRLServer(found.minOrderCents)}.` };
+      if (found.discountType === "entrega_gratis") return { valid: true, discountCents: 0, freeDelivery: true, message: "Cupom aplicado: entrega grátis!" };
+      const discount = found.discountType === "percent" ? Math.floor(args.subtotalCents * found.discountValue / 10000) : found.discountValue;
+      return { valid: true, discountCents: Math.min(discount, args.subtotalCents), freeDelivery: false, message: `Cupom aplicado: -${fmtBRLServer(Math.min(discount, args.subtotalCents))}.` };
+    },
+  }),
+  listOrders: defineAction({
+    description: "Lista os pedidos de uma loja, mais recentes primeiro, com as linhas de cada pedido.",
+    request: z.object({ storeId: z.number().int().positive(), limit: z.number().int().positive().max(200).default(100) }),
+    response: z.object({ orders: z.array(orderShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db
+        .select()
+        .from(schema.orders)
+        .where(eq(schema.orders.storeId, args.storeId))
+        .orderBy(desc(schema.orders.id))
+        .limit(args.limit);
+      const allLines = await db.select().from(schema.orderItems).orderBy(asc(schema.orderItems.id));
+      return {
+        orders: rows.map((o) => ({
+          id: o.id,
+          customerName: o.customerName,
+          customerPhone: o.customerPhone,
+          address: o.address,
+          notes: o.notes,
+          paymentMethod: o.paymentMethod,
+          changeForCents: o.changeForCents,
+          subtotalCents: o.subtotalCents,
+          deliveryFeeCents: o.deliveryFeeCents,
+          totalCents: o.totalCents,
+          status: o.status,
+          refusalReason: o.refusalReason ?? "",
+          source: (o.source ?? "online") as "online" | "balcao" | "mesa" | "telefone" | "ifood",
+          tableId: o.tableId ?? null,
+          discountCents: o.discountCents ?? 0,
+          couponCode: o.couponCode ?? "",
+          orderType: (o.orderType ?? "delivery") as "delivery" | "retirada" | "express" | "mesa",
+          scheduledAt: o.scheduledAt ?? "",
+          paid: o.paid ?? false,
+          courier: o.courier ?? "",
+          courierId: o.courierId ?? null,
+          readyAt: o.readyAt ? o.readyAt.toISOString() : null,
+          dispatchedAt: o.dispatchedAt ? o.dispatchedAt.toISOString() : null,
+          deliveredAt: o.deliveredAt ? o.deliveredAt.toISOString() : null,
+          deliveryProblem: o.deliveryProblem ?? "",
+          createdAt: o.createdAt.toISOString(),
+          lines: allLines
+            .filter((l) => l.orderId === o.id)
+            .map((l) => ({ itemName: l.itemName, unitPriceCents: l.unitPriceCents, qty: l.qty, note: l.note, optionsText: l.optionsText ?? "" })),
+        })),
+      };
+    },
+  }),
+
+  updateOrderStatus: defineAction({
+    description: "Atualiza o status de um pedido na sequência Recebido → Em preparação → Pronto → Saiu para entrega → Entregue (ou Cancelado/Recusado com motivo). Ao entregar, credita os pontos de fidelidade do cliente; ao cancelar/recusar depois, estorna.",
+    request: z.object({
+      orderId: z.number().int().positive(),
+      status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]),
+      refusalReason: z.string().trim().max(200).default(""),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order) throw new Error("Pedido não encontrado.");
+      await db.update(schema.orders).set({ status: args.status, refusalReason: args.status === "recusado" || args.status === "cancelado" ? args.refusalReason : (order.refusalReason ?? "") }).where(eq(schema.orders.id, args.orderId));
+      const store = await requireStore(db, order.storeId);
+      const phone = order.customerPhone.replace(/\D/g, "");
+      // Fidelidade: credita pontos quando o pedido é entregue
+      if (args.status === "entregue") await creditLoyaltyOnDelivery(db, order, store);
+      if (args.status === "entregue" && !order.deliveredAt) await db.update(schema.orders).set({ deliveredAt: new Date() }).where(eq(schema.orders.id, args.orderId));
+      if (args.status === "pronto" && !order.readyAt) await db.update(schema.orders).set({ readyAt: new Date() }).where(eq(schema.orders.id, args.orderId));
+      // Estorno: pedido cancelado/recusado depois de já ter creditado pontos
+      if ((args.status === "cancelado" || args.status === "recusado") && (order.loyaltyPointsCredited ?? 0) > 0 && phone) {
+        const credited = order.loyaltyPointsCredited ?? 0;
+        const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, order.storeId));
+        const cust = custs.find((c) => c.phone.replace(/\D/g, "") === phone);
+        if (cust) {
+          await db.update(schema.customers).set({ points: Math.max(0, cust.points - credited) }).where(eq(schema.customers.id, cust.id));
+          await db.insert(schema.loyaltyHistory).values({ storeId: order.storeId, customerId: cust.id, phone, pointsDelta: -credited, kind: "estorno", reason: `Pedido #${order.id} ${args.status}`, orderId: order.id });
+        }
+        await db.update(schema.orders).set({ loyaltyPointsCredited: 0 }).where(eq(schema.orders.id, order.id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  saveCategory: defineAction({
+    description: "Cria ou renomeia uma categoria do cardápio de uma loja.",
+    request: z.object({
+      id: z.number().int().positive().nullable().default(null),
+      storeId: z.number().int().positive(),
+      name: z.string().trim().min(1).max(60),
+      sortOrder: z.number().int().min(0).max(999).nullable().default(null),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.id) {
+        const [cat] = await db.select().from(schema.categories).where(eq(schema.categories.id, args.id));
+        if (cat && cat.storeId !== args.storeId) throw new Error("Esta categoria pertence a outra loja.");
+        await db.update(schema.categories).set({ name: args.name, ...(args.sortOrder !== null ? { sortOrder: args.sortOrder } : {}) }).where(eq(schema.categories.id, args.id));
+        ctx.invalidateQueries();
+        return { id: args.id };
+      }
+      const existing = await db.select().from(schema.categories).where(eq(schema.categories.storeId, args.storeId));
+      const [row] = await db
+        .insert(schema.categories)
+        .values({ storeId: args.storeId, name: args.name, sortOrder: args.sortOrder ?? existing.length })
+        .returning();
+      if (!row) throw new Error("Não foi possível criar a categoria.");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  deleteCategory: defineAction({
+    description: "Exclui uma categoria do cardápio e todos os itens dentro dela.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      // As fotos dos itens ficam na Biblioteca da Loja mesmo com a categoria
+      // excluída — apagar o grupo não apaga as fotos do lojista.
+      const categoryItems = await db.select().from(schema.items).where(eq(schema.items.categoryId, args.id));
+      for (const item of categoryItems) {
+        await registerStorePhoto(db, item.storeId, item.imageKey, item.name, "item");
+        await registerStorePhoto(db, item.storeId, item.imageKey2, item.name, "item");
+        await registerStorePhoto(db, item.storeId, item.imageKey3, item.name, "item");
+        await registerStorePhoto(db, item.storeId, item.imageKey4, item.name, "item");
+      }
+      await db.delete(schema.items).where(eq(schema.items.categoryId, args.id));
+      await db.delete(schema.categories).where(eq(schema.categories.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  saveItem: defineAction({
+    description: "Cria ou edita um item do cardápio com o formulário completo: nome, descrição, estoque, grupo, fotos 1–4, preços, posição, ID no PDV, custo, dias ativos, complementos, etiquetas e opções de exibição.",
+    request: z.object({
+      id: z.number().int().positive().nullable().default(null),
+      storeId: z.number().int().positive(),
+      categoryId: z.number().int().positive(),
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().max(300).default(""),
+      priceCents: z.number().int().min(0).max(100_000_00),
+      imageKey: z.string().max(300).nullable().default(null),
+      sortOrder: z.number().int().min(0).max(999).nullable().default(null),
+      stock: z.number().int().min(0).max(100000).nullable().default(null),
+      stockControlled: z.boolean().default(false),
+      priceFromCents: z.number().int().min(0).max(100_000_00).nullable().default(null),
+      pdvId: z.string().trim().max(30).default(""),
+      strikePriceCents: z.number().int().min(0).max(100_000_00).nullable().default(null),
+      costCents: z.number().int().min(0).max(100_000_00).nullable().default(null),
+      activeDays: z.string().trim().max(20).default(""),
+      tagPromo: z.boolean().default(false),
+      tagBestSeller: z.boolean().default(false),
+      tagNew: z.boolean().default(false),
+      showDelivery: z.boolean().default(true),
+      showTable: z.boolean().default(true),
+      noLoyalty: z.boolean().default(false),
+      isAlcoholic: z.boolean().default(false),
+      isHighlight: z.boolean().default(false),
+      priceByKg: z.boolean().default(false),
+      freeShipping: z.boolean().default(false),
+      requiresSchedule: z.boolean().default(false),
+      customTag1: z.string().trim().max(40).default(""),
+      customTag2: z.string().trim().max(40).default(""),
+      customTag3: z.string().trim().max(40).default(""),
+      noteLabel: z.string().trim().max(120).default(""),
+      specificHours: z.boolean().default(false),
+      specificStart: z.string().trim().max(10).default(""),
+      specificEnd: z.string().trim().max(10).default(""),
+      complements: z.string().trim().max(500).default(""),
+      optionsJson: z.string().max(6000).default(""),
+      imageKey2: z.string().max(300).nullable().default(null),
+      imageKey3: z.string().max(300).nullable().default(null),
+      imageKey4: z.string().max(300).nullable().default(null),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const fields = {
+        categoryId: args.categoryId,
+        name: args.name,
+        description: args.description,
+        priceCents: args.priceCents,
+        imageKey: args.imageKey,
+        stock: args.stock,
+        stockControlled: args.stockControlled,
+        priceFromCents: args.priceFromCents,
+        pdvId: args.pdvId,
+        strikePriceCents: args.strikePriceCents,
+        costCents: args.costCents,
+        activeDays: args.activeDays,
+        tagPromo: args.tagPromo,
+        tagBestSeller: args.tagBestSeller,
+        tagNew: args.tagNew,
+        showDelivery: args.showDelivery,
+        showTable: args.showTable,
+        noLoyalty: args.noLoyalty,
+        isAlcoholic: args.isAlcoholic,
+        isHighlight: args.isHighlight,
+        priceByKg: args.priceByKg,
+        freeShipping: args.freeShipping,
+        requiresSchedule: args.requiresSchedule,
+        customTag1: args.customTag1,
+        customTag2: args.customTag2,
+        customTag3: args.customTag3,
+        noteLabel: args.noteLabel,
+        specificHours: args.specificHours,
+        specificStart: args.specificStart,
+        specificEnd: args.specificEnd,
+        complements: args.complements,
+        optionsJson: args.optionsJson,
+        imageKey2: args.imageKey2,
+        imageKey3: args.imageKey3,
+        imageKey4: args.imageKey4,
+      };
+      if (args.id) {
+        const [old] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+        if (old && old.storeId !== args.storeId) throw new Error("Este item pertence a outra loja e não pode ser editado aqui.");
+        // A foto antiga NÃO é apagada: ela continua na Biblioteca de Fotos da
+        // Loja para ser escolhida de novo em outro item com um toque.
+        if (old) {
+          await registerStorePhoto(db, args.storeId, old.imageKey, old.name, "item");
+          await registerStorePhoto(db, args.storeId, old.imageKey2, old.name, "item");
+          await registerStorePhoto(db, args.storeId, old.imageKey3, old.name, "item");
+          await registerStorePhoto(db, args.storeId, old.imageKey4, old.name, "item");
+        }
+        await db
+          .update(schema.items)
+          .set({ ...fields, ...(args.sortOrder !== null ? { sortOrder: args.sortOrder } : {}) })
+          .where(eq(schema.items.id, args.id));
+        await registerStorePhoto(db, args.storeId, args.imageKey, args.name, "item");
+        await registerStorePhoto(db, args.storeId, args.imageKey2, args.name, "item");
+        await registerStorePhoto(db, args.storeId, args.imageKey3, args.name, "item");
+        await registerStorePhoto(db, args.storeId, args.imageKey4, args.name, "item");
+        ctx.invalidateQueries();
+        return { id: args.id };
+      }
+      const siblings = await db.select().from(schema.items).where(eq(schema.items.categoryId, args.categoryId));
+      const [row] = await db
+        .insert(schema.items)
+        .values({
+          storeId: args.storeId,
+          ...fields,
+          sortOrder: args.sortOrder ?? siblings.length,
+        })
+        .returning();
+      if (!row) throw new Error("Não foi possível criar o item.");
+      await registerStorePhoto(db, args.storeId, args.imageKey, args.name, "item");
+      await registerStorePhoto(db, args.storeId, args.imageKey2, args.name, "item");
+      await registerStorePhoto(db, args.storeId, args.imageKey3, args.name, "item");
+      await registerStorePhoto(db, args.storeId, args.imageKey4, args.name, "item");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  generateItemDescription: defineAction({
+    description: "Gera com IA uma descrição curta e apetitosa para um item do cardápio, a partir do nome do item.",
+    request: z.object({ name: z.string().trim().min(2).max(80) }),
+    response: z.object({ description: z.string() }),
+    async handler(ctx, args) {
+      const result = await ctx.inference.complete(
+        `Escreva uma descrição curta (no máximo 140 caracteres) e apetitosa, em português brasileiro, para este item de cardápio de delivery: "${args.name}". Cite ingredientes ou características prováveis de forma genérica, sem inventar preço, peso exato ou promoções.`,
+        { schema: z.string() },
+      );
+      return { description: result.slice(0, 300) };
+    },
+  }),
+
+  deleteItem: defineAction({
+    description: "Exclui um item do cardápio. Com storeId, confere que o item é daquela loja (isolamento entre lojas).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [old] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+      if (args.storeId && old && old.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      // Excluir o item não apaga as fotos: elas ficam na Biblioteca da Loja.
+      if (old) {
+        await registerStorePhoto(db, old.storeId, old.imageKey, old.name, "item");
+        await registerStorePhoto(db, old.storeId, old.imageKey2, old.name, "item");
+        await registerStorePhoto(db, old.storeId, old.imageKey3, old.name, "item");
+        await registerStorePhoto(db, old.storeId, old.imageKey4, old.name, "item");
+      }
+      await db.delete(schema.items).where(eq(schema.items.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setItemAvailable: defineAction({
+    description: "Pausa ou reativa um item do cardápio (pausado some das vendas sem ser excluído). Com storeId, confere a loja do item.",
+    request: z.object({ id: z.number().int().positive(), available: z.boolean(), storeId: z.number().int().positive().nullable().default(null) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      if (args.storeId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id)); if (it && it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja."); }
+      await db.update(schema.items).set({ available: args.available }).where(eq(schema.items.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  uploadItemImage: defineAction({
+    description: "Envia a foto de um item do cardápio, guarda a foto na Biblioteca de Fotos da Loja (quando a loja é informada) e retorna a chave para salvar no item.",
+    request: z.object({
+      dataBase64: z.string().min(1),
+      mimeType: z.string().min(1).max(60),
+      storeId: z.number().int().positive().nullable().default(null),
+      label: z.string().trim().max(80).default(""),
+    }),
+    response: z.object({ imageKey: z.string(), imageUrl: z.string(), savedToLibrary: z.boolean() }),
+    async handler(ctx, args) {
+      if (args.mimeType !== "image/jpeg" && args.mimeType !== "image/png" && args.mimeType !== "image/webp") {
+        throw new Error("Envie uma foto JPG, PNG ou WebP.");
+      }
+      const db = ctx.db<typeof schema>();
+      if (args.storeId) await requireStore(db, args.storeId);
+      const bytes = Buffer.from(args.dataBase64, "base64");
+      if (bytes.length > 5_000_000) throw new Error("A foto é muito grande (máximo 5 MB).");
+      const ext = args.mimeType === "image/png" ? "png" : args.mimeType === "image/webp" ? "webp" : "jpg";
+      const key = `menu-images/${Date.now()}-${Math.random().toString(36).slice(2, 10)}.${ext}`;
+      await ctx.blobs.put(key, bytes, { contentType: args.mimeType });
+      // A foto enviada fica salva na biblioteca da loja na hora — mesmo se o
+      // lojista fechar o formulário sem criar o item, ela continua lá para
+      // escolher depois com um toque, sem abrir a galeria do celular.
+      if (args.storeId) {
+        await registerStorePhoto(db, args.storeId, key, args.label || "Foto enviada para a loja", "enviada");
+        ctx.invalidateQueries();
+      }
+      return { imageKey: key, imageUrl: await ctx.blobs.getUrl(key), savedToLibrary: Boolean(args.storeId) };
+    },
+  }),
+
+  listStorePhotos: defineAction({
+    description: "Biblioteca de Fotos da Loja: lista as fotos já usadas nos itens da loja e as fotos enviadas para a loja, para o lojista escolher a foto do item tocando nela dentro do MaiaFood, sem abrir a galeria do celular.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      photos: z.array(
+        z.object({
+          id: z.number(),
+          imageKey: z.string(),
+          imageUrl: z.string().nullable(),
+          label: z.string(),
+          source: z.enum(["item", "enviada"]),
+          usedIn: z.array(z.string()),
+          createdAt: z.string(),
+        }),
+      ),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const storeItems = await syncStorePhotoLibrary(db, args.storeId);
+      const rows = await db
+        .select()
+        .from(schema.storePhotos)
+        .where(eq(schema.storePhotos.storeId, args.storeId))
+        .orderBy(desc(schema.storePhotos.id));
+      const photos = [];
+      for (const row of rows) {
+        const usedIn = storeItems
+          .filter((item) => [item.imageKey, item.imageKey2, item.imageKey3, item.imageKey4].includes(row.imageKey))
+          .map((item) => item.name);
+        photos.push({
+          id: row.id,
+          imageKey: row.imageKey,
+          imageUrl: await imageUrl(ctx, row.imageKey),
+          label: row.label ?? "",
+          source: (row.source ?? "enviada") as "item" | "enviada",
+          usedIn: [...new Set(usedIn)],
+          createdAt: row.createdAt.toISOString(),
+        });
+      }
+      return { photos };
+    },
+  }),
+
+  updateStoreSettings: defineAction({
+    description: "Atualiza as configurações de uma loja: nome, descrição, WhatsApp, endereço, horários, taxa de entrega, pedido mínimo e loja aberta/fechada.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().max(300).default(""),
+      whatsapp: z.string().trim().max(30).default(""),
+      address: z.string().trim().max(200).default(""),
+      hours: z.string().trim().max(120).default(""),
+      deliveryFeeCents: z.number().int().min(0).max(100_000),
+      minOrderCents: z.number().int().min(0).max(100_000_00),
+      isOpen: z.boolean(),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db
+        .update(schema.stores)
+        .set({
+          name: args.name,
+          description: args.description,
+          whatsapp: args.whatsapp.replace(/\D/g, ""),
+          address: args.address,
+          hours: args.hours,
+          deliveryFeeCents: args.deliveryFeeCents,
+          minOrderCents: args.minOrderCents,
+          isOpen: args.isOpen,
+        })
+        .where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getPlanTiers: defineAction({
+    description: "Retorna os 3 planos do Maia Food por faturamento mensal da loja e a faixa acima de R$ 100 mil a combinar.",
+    request: z.object({}),
+    response: z.object({
+      tiers: z.array(z.object({ key: z.enum(["gratis", "essencial", "profissional", "sob_consulta"]), label: z.string(), rangeLabel: z.string(), minCents: z.number(), maxCents: z.number().nullable(), feeCents: z.number().nullable() })),
+    }),
+    async handler() {
+      return { tiers: PLAN_TIERS.map((t) => ({ key: t.key, label: t.label, rangeLabel: t.rangeLabel, minCents: t.minCents, maxCents: t.maxCents, feeCents: t.feeCents })) };
+    },
+  }),
+
+  createStore: defineAction({
+    description: "Cadastra uma nova loja no Maia Food de forma simples: só nome da loja, e-mail, CPF ou CNPJ e WhatsApp/telefone da loja. A loja nasce pronta no plano Grátis e cai direto no painel dela.",
+    request: z.object({
+      name: z.string().trim().min(1).max(80),
+      email: z.string().trim().email("Digite um e-mail válido.").max(120),
+      taxId: z.string().trim().min(11).max(20),
+      whatsapp: z.string().trim().min(10).max(30),
+      password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72).default(""),
+      createdByOwner: z.boolean().default(false),
+    }),
+    response: z.object({ id: z.number(), slug: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const taxDigits = args.taxId.replace(/\D/g, "");
+      if (taxDigits.length !== 11 && taxDigits.length !== 14) {
+        throw new Error("Digite um CPF (11 números) ou um CNPJ (14 números) válido.");
+      }
+      const waDigits = args.whatsapp.replace(/\D/g, "");
+      if (waDigits.length < 10) throw new Error("Digite o WhatsApp da loja com DDD.");
+      const allStores = await db.select().from(schema.stores);
+      const emailNorm = args.email.trim().toLowerCase();
+      const dup = allStores.find((s) => (s.email ?? "").trim().toLowerCase() === emailNorm || (s.taxId ?? "").replace(/\D/g, "") === taxDigits || (s.whatsapp ?? "").replace(/\D/g, "") === waDigits);
+      if (dup) throw new Error(`Esta loja já está cadastrada: ${dup.name}. Não crie de novo — use "Já tenho loja — entrar" com o e-mail, WhatsApp ou CPF/CNPJ cadastrado para voltar ao painel dela.`);
+      let slug = slugify(args.name);
+      const existing = await db.select({ slug: schema.stores.slug }).from(schema.stores);
+      const taken = new Set(existing.map((s) => s.slug));
+      if (taken.has(slug) || RESERVED_SLUGS.has(slug)) {
+        let n = 2;
+        while (taken.has(`${slug}${n}`) || RESERVED_SLUGS.has(`${slug}${n}`)) n += 1;
+        slug = `${slug}${n}`;
+      }
+      const [row] = await db
+        .insert(schema.stores)
+        .values({
+          name: args.name,
+          slug,
+          email: args.email,
+          taxId: taxDigits,
+          whatsapp: waDigits,
+          plan: "gratis",
+          monthlyFeeCents: 0,
+          subscriptionStatus: "ativa",
+          passwordHash: args.password ? await hashPassword(args.password) : "",
+          approvalStatus: args.createdByOwner ? "aprovada" : "aguardando",
+        })
+        .returning();
+      if (!row) throw new Error("Não foi possível cadastrar a loja.");
+      await auditLog(db, args.createdByOwner ? "loja_criada_pelo_dono" : "loja_cadastrada", `${row.name} (#${row.id}) — aprovação: ${args.createdByOwner ? "aprovada" : "aguardando"}`);
+      const starter = ["Lanches", "Bebidas"];
+      for (let i = 0; i < starter.length; i += 1) {
+        await db.insert(schema.categories).values({ storeId: row.id, name: starter[i]!, sortOrder: i });
+      }
+      ctx.invalidateQueries();
+      return { id: row.id, slug };
+    },
+  }),
+
+  updateStoreSlug: defineAction({
+    description: "Troca o final do link próprio de uma loja (ex.: /pizzariadobairro). Rejeita final inválido, reservado ou já usado por outra loja.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      slug: z.string().trim().min(1, "Digite o final do link.").max(60),
+    }),
+    response: z.object({ ok: z.literal(true), slug: z.string() }),
+    async handler(ctx, args): Promise<{ ok: true; slug: string }> {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const slug = normalizeSlugInput(args.slug);
+      if (slug.length < 3) throw new Error("O final do link precisa de pelo menos 3 letras ou números (ex.: pizzariadobairro).");
+      if (slug.length > 40) throw new Error("O final do link pode ter no máximo 40 caracteres.");
+      if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) throw new Error("Use só letras minúsculas, números e hífen no final do link, sem começar ou terminar com hífen.");
+      if (RESERVED_SLUGS.has(slug)) throw new Error(`O final "/${slug}" é reservado pelo Maia Food. Escolha outro final para o seu link.`);
+      if (slug !== store.slug) {
+        const others = await db.select({ id: schema.stores.id, name: schema.stores.name, slug: schema.stores.slug }).from(schema.stores);
+        const conflict = others.find((s) => s.id !== store.id && s.slug === slug);
+        if (conflict) throw new Error(`O final "/${slug}" já está em uso pela loja ${conflict.name}. Escolha outro final para o seu link.`);
+        await db.update(schema.stores).set({ slug }).where(eq(schema.stores.id, store.id));
+        await auditLog(db, "link_da_loja_alterado", `${store.name} (#${store.id}): /${store.slug} -> /${slug}`);
+      }
+      ctx.invalidateQueries();
+      return { ok: true, slug };
+    },
+  }),
+
+  getStoreBySlug: defineAction({
+    description: "Resolve o final do link de uma loja (slug) para a loja correspondente, para abrir o link direto no cardápio dela dentro do Maia Food.",
+    request: z.object({ slug: z.string().trim().min(1).max(60) }),
+    response: z.object({
+      found: z.boolean(),
+      storeId: z.number().nullable(),
+      name: z.string(),
+      approvalStatus: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]),
+    }),
+    async handler(ctx, args): Promise<{ found: boolean; storeId: number | null; name: string; approvalStatus: "aguardando" | "aprovada" | "recusada" | "suspensa" }> {
+      const db = ctx.db<typeof schema>();
+      const slug = normalizeSlugInput(args.slug);
+      const rows = await db.select().from(schema.stores);
+      const store = rows.find((s) => s.slug === slug);
+      if (!store) return { found: false, storeId: null, name: "", approvalStatus: "aguardando" };
+      return { found: true, storeId: store.id, name: store.name, approvalStatus: (store.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa" };
+    },
+  }),
+
+  findStoresForLogin: defineAction({
+    description: "Encontra lojas já cadastradas pelo e-mail, WhatsApp/telefone ou CPF/CNPJ, para o lojista voltar ao painel da loja sem recadastrar e sem senha.",
+    request: z.object({ identifier: z.string().trim().min(3).max(120) }),
+    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), email: z.string(), whatsapp: z.string(), taxId: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const raw = args.identifier.trim();
+      const emailNorm = raw.toLowerCase();
+      const digits = raw.replace(/\D/g, "");
+      const digitsNoCountry = digits.startsWith("55") && digits.length > 11 ? digits.slice(2) : digits;
+      const rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const matches = rows.filter((s) => {
+        if (raw.includes("@") && (s.email ?? "").trim().toLowerCase() === emailNorm) return true;
+        if (digits.length >= 10) {
+          const wa = (s.whatsapp ?? "").replace(/\D/g, "");
+          const waNo = wa.startsWith("55") && wa.length > 11 ? wa.slice(2) : wa;
+          if (wa === digits || waNo === digitsNoCountry) return true;
+        }
+        if ((digits.length === 11 || digits.length === 14) && (s.taxId ?? "").replace(/\D/g, "") === digits) return true;
+        if (!raw.includes("@") && digits.length < 10 && (s.email ?? "").trim().toLowerCase() === emailNorm) return true;
+        return false;
+      });
+      return { stores: matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug, email: s.email ?? "", whatsapp: s.whatsapp ?? "", taxId: s.taxId ?? "" })) };
+    },
+  }),
+
+  loginStore: defineAction({
+    description: "Login do lojista: encontra a loja pelo e-mail, WhatsApp ou CPF/CNPJ e confere a senha (hash). Lojas antigas sem senha cadastrada entram só com o identificador e podem criar a senha no Perfil.",
+    request: z.object({ identifier: z.string().trim().min(3).max(120), password: z.string().max(72).default("") }),
+    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), hasPassword: z.boolean() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const raw = args.identifier.trim();
+      const emailNorm = raw.toLowerCase();
+      const digits = raw.replace(/\D/g, "");
+      const digitsNoCountry = digits.startsWith("55") && digits.length > 11 ? digits.slice(2) : digits;
+      const rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const matches = rows.filter((s) => {
+        if (raw.includes("@") && (s.email ?? "").trim().toLowerCase() === emailNorm) return true;
+        if (digits.length >= 10) { const wa = (s.whatsapp ?? "").replace(/\D/g, ""); const waNo = wa.startsWith("55") && wa.length > 11 ? wa.slice(2) : wa; if (wa === digits || waNo === digitsNoCountry) return true; }
+        if ((digits.length === 11 || digits.length === 14) && (s.taxId ?? "").replace(/\D/g, "") === digits) return true;
+        return false;
+      });
+      if (matches.length === 0) throw new Error("Nenhuma loja encontrada com esse e-mail, WhatsApp ou CPF/CNPJ. Confira o dado ou crie sua loja.");
+      const ok: typeof matches = [];
+      for (const s of matches) {
+        if (!s.passwordHash) { ok.push(s); continue; }
+        if (args.password && (await verifyPassword(args.password, s.passwordHash))) ok.push(s);
+      }
+      if (ok.length === 0) throw new Error("Senha incorreta para esta loja. Tente de novo ou use a recuperação de senha.");
+      return { stores: ok.map((s) => ({ id: s.id, name: s.name, slug: s.slug, hasPassword: Boolean(s.passwordHash) })) };
+    },
+  }),
+
+  setStorePassword: defineAction({
+    description: "Define ou troca a senha da loja (salva só o hash). Usado no Perfil e na primeira senha de lojas antigas.",
+    request: z.object({ storeId: z.number().int().positive(), password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({ passwordHash: await hashPassword(args.password) }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  requestPasswordReset: defineAction({
+    description: "Recuperação de senha: localiza a loja pelo identificador e informa honestamente que o envio de e-mail de recuperação ainda não está conectado ao Maia Food.",
+    request: z.object({ identifier: z.string().trim().min(3).max(120) }),
+    response: z.object({ found: z.boolean(), storeId: z.number().nullable(), storeName: z.string(), emailDelivery: z.literal("nao_conectado") }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const raw = args.identifier.trim();
+      const emailNorm = raw.toLowerCase();
+      const digits = raw.replace(/\D/g, "");
+      const rows = await db.select().from(schema.stores);
+      const found = rows.find((s) => (raw.includes("@") && (s.email ?? "").trim().toLowerCase() === emailNorm) || (digits.length >= 10 && (s.whatsapp ?? "").replace(/\D/g, "") === digits) || ((digits.length === 11 || digits.length === 14) && (s.taxId ?? "").replace(/\D/g, "") === digits));
+      return { found: Boolean(found), storeId: found ? found.id : null, storeName: found ? found.name : "", emailDelivery: "nao_conectado" as const };
+    },
+  }),
+
+  setStoreApproval: defineAction({
+    description: "Administrador geral aprova, recusa (com motivo), suspende ou reativa uma loja do marketplace. Registra a ação no histórico do administrador.",
+    request: z.object({ storeId: z.number().int().positive(), status: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]), reason: z.string().trim().max(300).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({ approvalStatus: args.status, approvalReason: args.status === "aprovada" ? "" : args.reason }).where(eq(schema.stores.id, args.storeId));
+      await auditLog(db, `loja_${args.status}`, `${store.name} (#${store.id})${args.reason ? ` — motivo: ${args.reason}` : ""}`);
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  saveLoyaltyConfig: defineAction({
+    description: "Salva a configuração de pontos de fidelidade da loja: pontos por real ou fixos por pedido, pedido mínimo para pontuar e validade dos pontos em dias (0 = não expiram).",
+    request: z.object({ storeId: z.number().int().positive(), pointsMode: z.enum(["por_real", "fixo"]), pointsValue: z.number().int().min(0).max(1000), minOrderCents: z.number().int().min(0).max(100000000), expiryDays: z.number().int().min(0).max(3650) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({ loyaltyPointsMode: args.pointsMode, loyaltyPointsValue: args.pointsValue, loyaltyMinOrderCents: args.minOrderCents, loyaltyExpiryDays: args.expiryDays }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  saveLoyaltyReward: defineAction({
+    description: "Cria ou edita uma recompensa de fidelidade da loja (desconto em reais, desconto %, produto gratuito ou cupom), com custo em pontos.",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), name: z.string().trim().min(1).max(80), kind: z.enum(["desconto_reais", "desconto_percent", "produto", "cupom"]), valueCents: z.number().int().min(0).max(10000000).default(0), percent: z.number().int().min(0).max(100).default(0), itemId: z.number().int().positive().nullable().default(null), pointsCost: z.number().int().min(1).max(1000000), active: z.boolean().default(true), maxUses: z.number().int().min(1).max(1000000).nullable().default(null) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.itemId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId)); if (!it || it.storeId !== args.storeId) throw new Error("O produto da recompensa precisa ser do cardápio desta loja."); }
+      const fields = { name: args.name, kind: args.kind, valueCents: args.valueCents, percent: args.percent, itemId: args.itemId, pointsCost: args.pointsCost, active: args.active, maxUses: args.maxUses };
+      if (args.id) {
+        const [old] = await db.select().from(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.id, args.id));
+        if (old && old.storeId !== args.storeId) throw new Error("Esta recompensa pertence a outra loja.");
+        await db.update(schema.loyaltyRewards).set(fields).where(eq(schema.loyaltyRewards.id, args.id));
+        ctx.invalidateQueries(); return { id: args.id };
+      }
+      const [row] = await db.insert(schema.loyaltyRewards).values({ storeId: args.storeId, ...fields }).returning();
+      if (!row) throw new Error("Não foi possível salvar a recompensa.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deleteLoyaltyReward: defineAction({
+    description: "Exclui uma recompensa de fidelidade da loja (conferindo a loja).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [old] = await db.select().from(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.id, args.id));
+      if (old && old.storeId !== args.storeId) throw new Error("Esta recompensa pertence a outra loja.");
+      await db.delete(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  getLoyaltyAdmin: defineAction({
+    description: "Painel de fidelidade da loja: recompensas, totais de pontos emitidos/trocados/expirados e histórico recente.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      rewards: z.array(z.object({ id: z.number(), name: z.string(), kind: z.enum(["desconto_reais", "desconto_percent", "produto", "cupom"]), valueCents: z.number(), percent: z.number(), itemId: z.number().nullable(), pointsCost: z.number(), active: z.boolean(), maxUses: z.number().nullable(), usedCount: z.number() })),
+      totals: z.object({ emitidos: z.number(), trocados: z.number(), expirados: z.number(), ajustes: z.number() }),
+      history: z.array(z.object({ id: z.number(), phone: z.string(), pointsDelta: z.number(), kind: z.string(), reason: z.string(), createdAt: z.string() })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rewards = await db.select().from(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.storeId, args.storeId)).orderBy(desc(schema.loyaltyRewards.id));
+      const hist = await db.select().from(schema.loyaltyHistory).where(eq(schema.loyaltyHistory.storeId, args.storeId)).orderBy(desc(schema.loyaltyHistory.id));
+      const sum = (kinds: string[], sign: number) => hist.filter((h) => kinds.includes(h.kind)).reduce((s, h) => s + sign * h.pointsDelta, 0);
+      return {
+        rewards: rewards.map((r) => ({ id: r.id, name: r.name, kind: r.kind, valueCents: r.valueCents, percent: r.percent, itemId: r.itemId ?? null, pointsCost: r.pointsCost, active: r.active, maxUses: r.maxUses ?? null, usedCount: r.usedCount })),
+        totals: { emitidos: sum(["ganho"], 1), trocados: sum(["troca"], -1), expirados: sum(["expiracao"], -1), ajustes: sum(["ajuste"], 1) },
+        history: hist.slice(0, 60).map((h) => ({ id: h.id, phone: h.phone, pointsDelta: h.pointsDelta, kind: h.kind, reason: h.reason, createdAt: h.createdAt.toISOString() })),
+      };
+    },
+  }),
+
+  getCustomerLoyalty: defineAction({
+    description: "Saldo e histórico de pontos de um cliente (por telefone) numa loja, com as recompensas ativas para troca no checkout.",
+    request: z.object({ storeId: z.number().int().positive(), phone: z.string().trim().min(8).max(30) }),
+    response: z.object({ found: z.boolean(), name: z.string(), points: z.number(), cashbackCents: z.number(), expiryDays: z.number(), history: z.array(z.object({ pointsDelta: z.number(), kind: z.string(), reason: z.string(), createdAt: z.string() })), rewards: z.array(z.object({ id: z.number(), name: z.string(), kind: z.string(), pointsCost: z.number() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const digits = args.phone.replace(/\D/g, "");
+      const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
+      const cust = custs.find((c) => c.phone.replace(/\D/g, "") === digits);
+      const rewards = await db.select().from(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.storeId, args.storeId));
+      const activeRewards = rewards.filter((r) => r.active && (r.maxUses === null || r.usedCount < r.maxUses)).map((r) => ({ id: r.id, name: r.name, kind: r.kind as string, pointsCost: r.pointsCost }));
+      if (!cust) return { found: false, name: "", points: 0, cashbackCents: 0, expiryDays: store.loyaltyExpiryDays ?? 0, history: [], rewards: activeRewards };
+      const hist = await db.select().from(schema.loyaltyHistory).where(eq(schema.loyaltyHistory.storeId, args.storeId)).orderBy(desc(schema.loyaltyHistory.id));
+      return { found: true, name: cust.name, points: cust.points, cashbackCents: cust.cashbackCents, expiryDays: store.loyaltyExpiryDays ?? 0, history: hist.filter((h) => h.phone.replace(/\D/g, "") === digits).slice(0, 30).map((h) => ({ pointsDelta: h.pointsDelta, kind: h.kind as string, reason: h.reason, createdAt: h.createdAt.toISOString() })), rewards: activeRewards };
+    },
+  }),
+
+  redeemReward: defineAction({
+    description: "Troca pontos de um cliente por uma recompensa da loja e gera um cupom de uso único para aplicar no carrinho, registrando a troca no histórico.",
+    request: z.object({ storeId: z.number().int().positive(), phone: z.string().trim().min(8).max(30), rewardId: z.number().int().positive() }),
+    response: z.object({ couponCode: z.string(), pointsRestantes: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [reward] = await db.select().from(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.id, args.rewardId));
+      if (!reward || reward.storeId !== args.storeId) throw new Error("Recompensa não encontrada nesta loja.");
+      if (!reward.active) throw new Error("Esta recompensa está inativa.");
+      if (reward.maxUses !== null && reward.usedCount >= reward.maxUses) throw new Error("Esta recompensa esgotou.");
+      const digits = args.phone.replace(/\D/g, "");
+      const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
+      const cust = custs.find((c) => c.phone.replace(/\D/g, "") === digits);
+      if (!cust) throw new Error("Cliente não encontrado nesta loja. Faça um pedido primeiro para juntar pontos.");
+      if (cust.points < reward.pointsCost) throw new Error(`Pontos insuficientes: você tem ${cust.points} e a recompensa custa ${reward.pointsCost}.`);
+      let discountType: "percent" | "fixo" = "fixo";
+      let discountValue = reward.valueCents;
+      if (reward.kind === "desconto_percent") { discountType = "percent"; discountValue = reward.percent * 100; }
+      if (reward.kind === "produto" && reward.itemId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, reward.itemId)); discountValue = it ? it.priceCents : reward.valueCents; }
+      const code = `FIDELIDADE-${toHex(crypto.getRandomValues(new Uint8Array(3))).toUpperCase()}`;
+      await db.insert(schema.coupons).values({ storeId: args.storeId, code, discountType, discountValue, minOrderCents: 0, expiresAt: "", active: true, maxUses: 1 });
+      await db.update(schema.customers).set({ points: cust.points - reward.pointsCost }).where(eq(schema.customers.id, cust.id));
+      await db.update(schema.loyaltyRewards).set({ usedCount: reward.usedCount + 1 }).where(eq(schema.loyaltyRewards.id, reward.id));
+      await db.insert(schema.loyaltyHistory).values({ storeId: args.storeId, customerId: cust.id, phone: cust.phone, pointsDelta: -reward.pointsCost, kind: "troca", reason: `Troca: ${reward.name} (cupom ${code})` });
+      ctx.invalidateQueries();
+      return { couponCode: code, pointsRestantes: cust.points - reward.pointsCost };
+    },
+  }),
+
+  createSocialPost: defineAction({
+    description: "Publica na rede social do MaiaFood: foto, vídeo (link), promoção ou novidade de uma loja aprovada, podendo ligar a um item do cardápio e/ou cupom da própria loja.",
+    request: z.object({ storeId: z.number().int().positive(), kind: z.enum(["foto", "video", "promocao", "novidade"]), text: z.string().trim().max(500).default(""), imageKey: z.string().max(300).nullable().default(null), videoUrl: z.string().trim().max(300).default(""), itemId: z.number().int().positive().nullable().default(null), couponCode: z.string().trim().max(30).default("") }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Só lojas aprovadas publicam na rede social do MaiaFood.");
+      if (args.itemId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId)); if (!it || it.storeId !== args.storeId) throw new Error("O item ligado à publicação precisa ser do cardápio desta loja."); }
+      const [row] = await db.insert(schema.socialPosts).values({ storeId: args.storeId, kind: args.kind, text: args.text, imageKey: args.imageKey, videoUrl: args.videoUrl, itemId: args.itemId, couponCode: args.couponCode.toUpperCase() }).returning();
+      if (!row) throw new Error("Não foi possível publicar.");
+      await registerStorePhoto(db, args.storeId, args.imageKey, "Foto enviada para a loja", "enviada");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deleteSocialPost: defineAction({
+    description: "Remove uma publicação social. Com storeId, só a loja dona remove; sem storeId, é remoção do administrador geral (registrada no histórico).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [post] = await db.select().from(schema.socialPosts).where(eq(schema.socialPosts.id, args.id));
+      if (post && args.storeId && post.storeId !== args.storeId) throw new Error("Esta publicação é de outra loja.");
+      if (post && !args.storeId) await auditLog(db, "publicacao_removida_admin", `Post #${post.id} da loja #${post.storeId}`);
+      await db.delete(schema.socialLikes).where(eq(schema.socialLikes.postId, args.id));
+      await db.delete(schema.socialComments).where(eq(schema.socialComments.postId, args.id));
+      await db.delete(schema.socialPosts).where(eq(schema.socialPosts.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  toggleSocialLike: defineAction({
+    description: "Curte ou descurte uma publicação social (por aparelho).",
+    request: z.object({ postId: z.number().int().positive(), deviceKey: z.string().trim().min(4).max(80) }),
+    response: z.object({ liked: z.boolean(), likeCount: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const likes = await db.select().from(schema.socialLikes).where(eq(schema.socialLikes.postId, args.postId));
+      const mine = likes.find((l) => l.deviceKey === args.deviceKey);
+      if (mine) { await db.delete(schema.socialLikes).where(eq(schema.socialLikes.id, mine.id)); ctx.invalidateQueries(); return { liked: false, likeCount: likes.length - 1 }; }
+      await db.insert(schema.socialLikes).values({ postId: args.postId, deviceKey: args.deviceKey });
+      ctx.invalidateQueries(); return { liked: true, likeCount: likes.length + 1 };
+    },
+  }),
+
+  addSocialComment: defineAction({
+    description: "Comenta numa publicação social.",
+    request: z.object({ postId: z.number().int().positive(), authorName: z.string().trim().min(1).max(40), text: z.string().trim().min(1).max(300) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.insert(schema.socialComments).values({ postId: args.postId, authorName: args.authorName, text: args.text }).returning();
+      if (!row) throw new Error("Não foi possível comentar.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deleteSocialComment: defineAction({
+    description: "Remove um comentário social (loja dona da publicação ou administrador geral).",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.socialComments).where(eq(schema.socialComments.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  toggleSocialFollow: defineAction({
+    description: "Segue ou deixa de seguir uma loja na rede social (por aparelho).",
+    request: z.object({ storeId: z.number().int().positive(), deviceKey: z.string().trim().min(4).max(80) }),
+    response: z.object({ following: z.boolean(), followerCount: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const follows = await db.select().from(schema.socialFollows).where(eq(schema.socialFollows.storeId, args.storeId));
+      const mine = follows.find((f) => f.deviceKey === args.deviceKey);
+      if (mine) { await db.delete(schema.socialFollows).where(eq(schema.socialFollows.id, mine.id)); ctx.invalidateQueries(); return { following: false, followerCount: follows.length - 1 }; }
+      await db.insert(schema.socialFollows).values({ storeId: args.storeId, deviceKey: args.deviceKey });
+      ctx.invalidateQueries(); return { following: true, followerCount: follows.length + 1 };
+    },
+  }),
+
+  listSocialFeed: defineAction({
+    description: "Feed social do MaiaFood: publicações de lojas aprovadas (lojas seguidas primeiro), com curtidas, comentários, seguidores e ofertas do dia.",
+    request: z.object({ deviceKey: z.string().trim().max(80).default("") }),
+    response: z.object({
+      posts: z.array(z.object({ id: z.number(), storeId: z.number(), storeName: z.string(), storeSlug: z.string(), kind: z.enum(["foto", "video", "promocao", "novidade"]), text: z.string(), imageKey: z.string().nullable(), imageUrl: z.string().nullable(), videoUrl: z.string(), itemId: z.number().nullable(), itemName: z.string(), couponCode: z.string(), createdAt: z.string(), likeCount: z.number(), liked: z.boolean(), following: z.boolean(), followerCount: z.number(), isOfferToday: z.boolean(), comments: z.array(z.object({ id: z.number(), authorName: z.string(), text: z.string(), createdAt: z.string() })) })),
+      followedStoreIds: z.array(z.number()),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const stores = await db.select().from(schema.stores);
+      const approved = new Map(stores.filter((s) => (s.approvalStatus ?? "aprovada") === "aprovada").map((s) => [s.id, s]));
+      const posts = await db.select().from(schema.socialPosts).orderBy(desc(schema.socialPosts.id));
+      const likes = await db.select().from(schema.socialLikes);
+      const comments = await db.select().from(schema.socialComments).orderBy(asc(schema.socialComments.id));
+      const follows = await db.select().from(schema.socialFollows);
+      const followedIds = follows.filter((f) => f.deviceKey === args.deviceKey && args.deviceKey).map((f) => f.storeId);
+      const items = await db.select().from(schema.items);
+      const todayStr = new Date().toDateString();
+      const out = [];
+      for (const post of posts) {
+        const store = approved.get(post.storeId);
+        if (!store) continue;
+        const item = post.itemId ? items.find((i) => i.id === post.itemId) : undefined;
+        out.push({
+          id: post.id, storeId: post.storeId, storeName: store.name, storeSlug: store.slug, kind: post.kind, text: post.text,
+          imageKey: post.imageKey ?? null, imageUrl: await imageUrl(ctx, post.imageKey ?? null), videoUrl: post.videoUrl ?? "",
+          itemId: post.itemId ?? null, itemName: item ? item.name : "", couponCode: post.couponCode ?? "",
+          createdAt: post.createdAt.toISOString(),
+          likeCount: likes.filter((l) => l.postId === post.id).length,
+          liked: likes.some((l) => l.postId === post.id && l.deviceKey === args.deviceKey && args.deviceKey !== ""),
+          following: followedIds.includes(post.storeId),
+          followerCount: follows.filter((f) => f.storeId === post.storeId).length,
+          isOfferToday: post.kind === "promocao" && post.createdAt.toDateString() === todayStr,
+          comments: comments.filter((c) => c.postId === post.id).map((c) => ({ id: c.id, authorName: c.authorName, text: c.text, createdAt: c.createdAt.toISOString() })),
+        });
+      }
+      out.sort((a, b) => Number(b.following) - Number(a.following) || b.id - a.id);
+      return { posts: out.slice(0, 60), followedStoreIds: followedIds };
+    },
+  }),
+
+  listAllOrders: defineAction({
+    description: "Administrador geral: pedidos de todas as lojas, mais recentes primeiro, com o nome da loja.",
+    request: z.object({ limit: z.number().int().positive().max(300).default(120) }),
+    response: z.object({ orders: z.array(z.object({ id: z.number(), storeId: z.number(), storeName: z.string(), customerName: z.string(), totalCents: z.number(), status: z.string(), createdAt: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const stores = await db.select().from(schema.stores);
+      const nameOf = new Map(stores.map((s) => [s.id, s.name]));
+      const rows = await db.select().from(schema.orders).orderBy(desc(schema.orders.id)).limit(args.limit);
+      return { orders: rows.map((o) => ({ id: o.id, storeId: o.storeId, storeName: nameOf.get(o.storeId) ?? "Loja", customerName: o.customerName, totalCents: o.totalCents, status: o.status as string, createdAt: o.createdAt.toISOString() })) };
+    },
+  }),
+
+  listAllInvoices: defineAction({
+    description: "Administrador geral: mensalidades de todas as lojas, com vencimento e status.",
+    request: z.object({}),
+    response: z.object({ invoices: z.array(z.object({ id: z.number(), storeId: z.number(), storeName: z.string(), dueDate: z.string(), amountCents: z.number(), status: z.string() })) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const stores = await db.select().from(schema.stores);
+      const nameOf = new Map(stores.map((s) => [s.id, s.name]));
+      const rows = await db.select().from(schema.invoices).orderBy(desc(schema.invoices.id));
+      return { invoices: rows.map((i) => ({ id: i.id, storeId: i.storeId, storeName: nameOf.get(i.storeId) ?? "Loja", dueDate: i.dueDate, amountCents: i.amountCents, status: i.status as string })) };
+    },
+  }),
+
+  listAdminAudit: defineAction({
+    description: "Administrador geral: registro de ações importantes (aprovações, suspensões, remoções e cadastros).",
+    request: z.object({}),
+    response: z.object({ entries: z.array(z.object({ id: z.number(), action: z.string(), detail: z.string(), createdAt: z.string() })) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.adminAudit).orderBy(desc(schema.adminAudit.id)).limit(100);
+      return { entries: rows.map((r) => ({ id: r.id, action: r.action, detail: r.detail, createdAt: r.createdAt.toISOString() })) };
+    },
+  }),
+
+  updateStoreSubscription: defineAction({
+    description: "Atualiza plano por faturamento, mensalidade e status da assinatura de uma loja (painel do dono). Para a faixa acima de R$ 100 mil o valor é o configurado aqui.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      plan: z.enum(["gratis", "essencial", "profissional", "sob_consulta", "basico", "completo"]),
+      monthlyFeeCents: z.number().int().min(0).max(100_000_00),
+      subscriptionStatus: z.enum(["ativa", "pendente", "suspensa"]),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const normalized = normalizePlan(args.plan as string);
+      await db
+        .update(schema.stores)
+        .set({ plan: normalized, monthlyFeeCents: args.monthlyFeeCents, subscriptionStatus: args.subscriptionStatus })
+        .where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  deleteStore: defineAction({
+    description: "Exclui uma loja e todo o seu cardápio e pedidos.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const storeOrders = await db.select({ id: schema.orders.id }).from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      for (const o of storeOrders) {
+        await db.delete(schema.orderItems).where(eq(schema.orderItems.orderId, o.id));
+      }
+      await db.delete(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      await db.delete(schema.items).where(eq(schema.items.storeId, args.storeId));
+      await db.delete(schema.categories).where(eq(schema.categories.storeId, args.storeId));
+      await db.delete(schema.tablesStore).where(eq(schema.tablesStore.storeId, args.storeId));
+      await db.delete(schema.cashMovements).where(eq(schema.cashMovements.storeId, args.storeId));
+      await db.delete(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId));
+      await db.delete(schema.coupons).where(eq(schema.coupons.storeId, args.storeId));
+      await db.delete(schema.customers).where(eq(schema.customers.storeId, args.storeId));
+      await db.delete(schema.broadcasts).where(eq(schema.broadcasts.storeId, args.storeId));
+      await db.delete(schema.bills).where(eq(schema.bills.storeId, args.storeId));
+      await db.delete(schema.referrals).where(eq(schema.referrals.storeId, args.storeId));
+      await db.delete(schema.referralBank).where(eq(schema.referralBank.storeId, args.storeId));
+      await db.delete(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
+      await db.delete(schema.loyaltyHistory).where(eq(schema.loyaltyHistory.storeId, args.storeId));
+      await db.delete(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.storeId, args.storeId));
+      const storePosts = await db.select({ id: schema.socialPosts.id }).from(schema.socialPosts).where(eq(schema.socialPosts.storeId, args.storeId));
+      for (const sp of storePosts) {
+        await db.delete(schema.socialLikes).where(eq(schema.socialLikes.postId, sp.id));
+        await db.delete(schema.socialComments).where(eq(schema.socialComments.postId, sp.id));
+      }
+      await db.delete(schema.socialPosts).where(eq(schema.socialPosts.storeId, args.storeId));
+      await db.delete(schema.socialFollows).where(eq(schema.socialFollows.storeId, args.storeId));
+      await db.delete(schema.stores).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  seedDemo: defineAction({
+    description:
+      "Cria a loja de demonstração do Maia Food com um cardápio de exemplo, somente se ainda não existir nenhuma loja cadastrada.",
+    request: z.object({}),
+    response: z.object({ seeded: z.boolean() }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const existing = await db.select({ id: schema.stores.id }).from(schema.stores);
+      if (existing.length > 0) return { seeded: false };
+      const [store] = await db
+        .insert(schema.stores)
+        .values({
+          name: "Loja Demonstração",
+          slug: "loja-demonstracao",
+          description: "Hamburgueria de exemplo do Maia Food — edite tudo no painel da loja.",
+          address: "Rua de Exemplo, 123 — Centro",
+          hours: "Ter a Dom, das 18h às 23h",
+          deliveryFeeCents: 500,
+          minOrderCents: 1500,
+          isOpen: true,
+          plan: "gratis",
+          monthlyFeeCents: 0,
+          subscriptionStatus: "ativa",
+        })
+        .returning();
+      if (!store) throw new Error("Não foi possível criar a loja de demonstração.");
+      const catDefs = ["Lanches", "Combos", "Acompanhamentos", "Bebidas e Sobremesas"];
+      const catIds: number[] = [];
+      for (let i = 0; i < catDefs.length; i += 1) {
+        const [cat] = await db
+          .insert(schema.categories)
+          .values({ storeId: store.id, name: catDefs[i]!, sortOrder: i })
+          .returning();
+        catIds.push(cat!.id);
+      }
+      const itemDefs: { cat: number; name: string; description: string; priceCents: number; imageKey: string }[] = [
+        { cat: 0, name: "Smash Duplo", description: "Dois smash de 90g, queijo cheddar, picles, tomate, alface e molho da casa no pão brioche.", priceCents: 2790, imageKey: "demo:smash" },
+        { cat: 0, name: "Cheeseburger da Casa", description: "Hambúrguer 160g, cheddar cremoso, alface, tomate e cebola roxa no pão brioche.", priceCents: 2390, imageKey: "demo:cheese" },
+        { cat: 0, name: "Burger Bacon BBQ", description: "Hambúrguer 160g, bacon crocante, queijo prato, anéis de cebola e barbecue defumado.", priceCents: 3190, imageKey: "demo:bacon" },
+        { cat: 1, name: "Combo Smash + Fritas + Refri", description: "Smash simples, batata frita crocante e refrigerante lata 350ml.", priceCents: 3690, imageKey: "demo:combo" },
+        { cat: 2, name: "Batata Frita Crocante", description: "Porção generosa de fritas douradas com sal de ervas.", priceCents: 1490, imageKey: "demo:fritas" },
+        { cat: 2, name: "Anéis de Cebola", description: "Anéis de cebola empanados, crocantes, com molho especial.", priceCents: 1690, imageKey: "demo:onion" },
+        { cat: 3, name: "Refrigerante Lata 350ml", description: "Lata gelada — consulte os sabores disponíveis.", priceCents: 700, imageKey: "demo:refri" },
+        { cat: 3, name: "Milkshake de Chocolate", description: "Milkshake cremoso de chocolate com chantilly.", priceCents: 1890, imageKey: "demo:shake" },
+      ];
+      for (let i = 0; i < itemDefs.length; i += 1) {
+        const def = itemDefs[i]!;
+        await db.insert(schema.items).values({
+          storeId: store.id,
+          categoryId: catIds[def.cat]!,
+          name: def.name,
+          description: def.description,
+          priceCents: def.priceCents,
+          imageKey: def.imageKey,
+          sortOrder: i,
+        });
+      }
+      ctx.invalidateQueries();
+      return { seeded: true };
+    },
+  }),
+
+  // ---- Gestão do lojista: PDV / manual, mesas, caixa, relatórios, cupons, fidelidade, disparos, iFood, config ----
+
+  createManualOrder: defineAction({
+    description: "Cria um pedido manual pelo PDV do lojista (Delivery, Retirada, Express ou Mesa; origem balcão, mesa, telefone ou iFood), com tamanho, sabores, adicionais e complementos dos itens precificados no servidor — o pedido cai na fila de Pedidos da loja.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      customerName: z.string().trim().min(1).max(80),
+      customerPhone: z.string().trim().max(30).default(""),
+      address: z.string().trim().max(300).default(""),
+      notes: z.string().trim().max(500).default(""),
+      paymentMethod: z.string().trim().min(1).max(30),
+      source: z.enum(["balcao", "mesa", "telefone", "ifood", "online"]).default("balcao"),
+      orderType: z.enum(["delivery", "retirada", "express", "mesa"]).default("delivery"),
+      scheduledAt: z.string().trim().max(40).default(""),
+      neighborhood: z.string().trim().max(80).default(""),
+      street: z.string().trim().max(120).default(""),
+      streetNumber: z.string().trim().max(20).default(""),
+      complement: z.string().trim().max(120).default(""),
+      email: z.string().trim().max(120).default(""),
+      birthday: z.string().trim().max(20).default(""),
+      setDefaultAddress: z.boolean().default(false),
+      tableId: z.number().int().positive().nullable().default(null),
+      couponCode: z.string().trim().max(30).default(""),
+      manualDiscountCents: z.number().int().min(0).max(10000000).default(0),
+      includeDeliveryFee: z.boolean().default(false),
+      lines: z.array(z.object({
+        itemId: z.number().int().positive(),
+        qty: z.number().int().min(1).max(50),
+        note: z.string().trim().max(200).default(""),
+        sizeName: z.string().trim().max(60).default(""),
+        flavorNames: z.array(z.string().trim().max(60)).max(20).default([]),
+        extraNames: z.array(z.string().trim().max(60)).max(30).default([]),
+        compSelections: z.array(z.object({ group: z.string().trim().max(60), names: z.array(z.string().trim().max(60)).max(30) })).max(10).default([]),
+      })).min(1).max(50),
+    }),
+    response: z.object({ orderId: z.number(), totalCents: z.number(), discountCents: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      let subtotal = 0;
+      const lineRows: (typeof schema.orderItems.$inferInsert)[] = [];
+      for (const line of args.lines) {
+        const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
+        if (!item || item.storeId !== args.storeId) throw new Error("Um item do pedido não existe mais.");
+        const { unit, optionsText } = priceOrderLine(item, line);
+        subtotal += unit * line.qty;
+        lineRows.push({ orderId: 0, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
+      }
+      let discount = args.manualDiscountCents;
+      let couponUsed: typeof schema.coupons.$inferSelect | null = null;
+      if (args.couponCode.trim()) {
+        const allCoupons = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, args.storeId));
+        const found = allCoupons.find((c) => c.code.toUpperCase() === args.couponCode.trim().toUpperCase() && c.active);
+        if (!found) throw new Error("Cupom não encontrado ou inativo.");
+        if (found.maxUses != null && found.usedCount >= found.maxUses) throw new Error("Cupom esgotado.");
+        if (subtotal < found.minOrderCents) throw new Error(`Cupom exige pedido mínimo de R$ ${(found.minOrderCents/100).toFixed(2)}.`);
+        if (found.discountType === "percent") discount += Math.floor(subtotal * found.discountValue / 10000);
+        else if (found.discountType === "fixo") discount += found.discountValue;
+        couponUsed = found;
+      }
+      if (discount > subtotal) discount = subtotal;
+      const deliveryFee = args.includeDeliveryFee ? store.deliveryFeeCents : 0;
+      const isFreeDeliveryCoupon = couponUsed?.discountType === "entrega_gratis";
+      const total = subtotal - discount + (isFreeDeliveryCoupon ? 0 : deliveryFee);
+      const [order] = await db.insert(schema.orders).values({
+        storeId: args.storeId, customerName: args.customerName, customerPhone: args.customerPhone, address: args.address, notes: args.notes, paymentMethod: args.paymentMethod, changeForCents: null,
+        subtotalCents: subtotal, deliveryFeeCents: isFreeDeliveryCoupon ? 0 : deliveryFee, totalCents: Math.max(0, total), source: args.source, tableId: args.tableId, discountCents: discount, couponCode: args.couponCode.trim().toUpperCase(), orderType: args.orderType, scheduledAt: args.scheduledAt,
+      }).returning();
+      if (!order) throw new Error("Não foi possível registrar o pedido.");
+      for (const row of lineRows) await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
+      if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
+      // pedido de mesa abre/atualiza a comanda da mesa
+      if (args.tableId) {
+        const [tb] = await db.select().from(schema.tablesStore).where(eq(schema.tablesStore.id, args.tableId));
+        if (tb) {
+          await db.update(schema.tablesStore).set({ status: "atendimento", openedAt: tb.openedAt ?? new Date(), customerName: tb.customerName || args.customerName }).where(eq(schema.tablesStore.id, args.tableId));
+        }
+      }
+      // cadastro rápido: cria/atualiza cliente a partir dos dados do PDV
+      if (args.customerPhone.trim()) {
+        const phoneClean2 = args.customerPhone.replace(/\D/g, "");
+        const allCust = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
+        const existingCust = allCust.find((c) => c.phone.replace(/\D/g, "") === phoneClean2);
+        const fullAddress = args.address.trim() || [args.street, args.streetNumber].filter(Boolean).join(", ");
+        if (!existingCust) {
+          await db.insert(schema.customers).values({ storeId: args.storeId, name: args.customerName, phone: phoneClean2, email: args.email, birthday: args.birthday, neighborhood: args.neighborhood, street: args.street || fullAddress, number: args.streetNumber, complement: args.complement });
+        } else if (args.setDefaultAddress) {
+          await db.update(schema.customers).set({ neighborhood: args.neighborhood || existingCust.neighborhood, street: args.street || existingCust.street, number: args.streetNumber || existingCust.number, complement: args.complement || existingCust.complement, email: args.email || existingCust.email, birthday: args.birthday || existingCust.birthday }).where(eq(schema.customers.id, existingCust.id));
+        }
+      }
+      // fidelidade: credita cashback/pontos se cliente cadastrado pelo telefone
+      if (store.loyaltyEnabled && args.customerPhone.trim()) {
+        const phoneClean = args.customerPhone.replace(/\D/g, "");
+        const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
+        const cust = custs.find((c) => c.phone.replace(/\D/g, "") === phoneClean);
+        if (cust) {
+          const cashback = Math.floor(Math.max(0, total) * (store.cashbackPercent) / 100);
+          await db.update(schema.customers).set({ cashbackCents: cust.cashbackCents + cashback, points: cust.points + Math.floor(Math.max(0, total)/100), totalOrders: cust.totalOrders + 1, totalSpentCents: cust.totalSpentCents + Math.max(0, total) }).where(eq(schema.customers.id, cust.id));
+        }
+      }
+      ctx.invalidateQueries();
+      return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount };
+    },
+  }),
+
+  updateStoreSettingsFull: defineAction({
+    description: "Atualiza todas as configurações da loja: dados, Pix, pagamentos, tempos, raio, bairros, impressão, horários por dia, pausa programada e fidelidade.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().max(300).default(""),
+      whatsapp: z.string().trim().max(30).default(""),
+      email: z.string().trim().max(120).default(""),
+      taxId: z.string().trim().max(20).default(""),
+      address: z.string().trim().max(200).default(""),
+      hours: z.string().trim().max(120).default(""),
+      deliveryFeeCents: z.number().int().min(0).max(100000),
+      minOrderCents: z.number().int().min(0).max(10000000),
+      isOpen: z.boolean(),
+      pixKey: z.string().trim().max(120).default(""),
+      paymentMethods: z.string().trim().max(200).default("Pix,Cartão,Dinheiro"),
+      prepTimeMin: z.number().int().min(0).max(300).default(30),
+      deliveryTimeMin: z.number().int().min(0).max(300).default(45),
+      deliveryRadiusKm: z.number().int().min(0).max(100).default(5),
+      neighborhoodFees: z.string().trim().max(2000).default(""),
+      autoPrint: z.boolean().default(false),
+      printerName: z.string().trim().max(80).default(""),
+      openingHoursJson: z.string().max(2000).default(""),
+      scheduledPause: z.string().trim().max(200).default(""),
+      loyaltyEnabled: z.boolean().default(false),
+      cashbackPercent: z.number().int().min(0).max(50).default(5),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({
+        name: args.name, description: args.description, whatsapp: args.whatsapp.replace(/\D/g, ""), email: args.email, taxId: args.taxId.replace(/\D/g, ""), address: args.address, hours: args.hours,
+        deliveryFeeCents: args.deliveryFeeCents, minOrderCents: args.minOrderCents, isOpen: args.isOpen,
+        pixKey: args.pixKey, paymentMethods: args.paymentMethods, prepTimeMin: args.prepTimeMin, deliveryTimeMin: args.deliveryTimeMin,
+        deliveryRadiusKm: args.deliveryRadiusKm, neighborhoodFees: args.neighborhoodFees, autoPrint: args.autoPrint, printerName: args.printerName,
+        openingHoursJson: args.openingHoursJson, scheduledPause: args.scheduledPause, loyaltyEnabled: args.loyaltyEnabled, cashbackPercent: args.cashbackPercent,
+      }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  listTables: defineAction({
+    description: "Lista as mesas de uma loja.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ tables: z.array(z.object({ id: z.number(), name: z.string(), seats: z.number(), status: z.enum(["livre", "ocupada", "atendimento"]) })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.tablesStore).where(eq(schema.tablesStore.storeId, args.storeId)).orderBy(asc(schema.tablesStore.id));
+      return { tables: rows.map((r) => ({ id: r.id, name: r.name, seats: r.seats, status: r.status })) };
+    },
+  }),
+
+  saveTable: defineAction({
+    description: "Cria ou edita uma mesa da loja.",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), name: z.string().trim().min(1).max(30), seats: z.number().int().min(1).max(30).default(4) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.id) { await db.update(schema.tablesStore).set({ name: args.name, seats: args.seats }).where(eq(schema.tablesStore.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
+      const [row] = await db.insert(schema.tablesStore).values({ storeId: args.storeId, name: args.name, seats: args.seats }).returning();
+      if (!row) throw new Error("Não foi possível criar a mesa.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deleteTable: defineAction({
+    description: "Exclui uma mesa da loja.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.tablesStore).where(eq(schema.tablesStore.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  setTableStatus: defineAction({
+    description: "Atualiza o status de uma mesa (livre, ocupada, atendimento), registrando abertura e limpando a comanda ao liberar.",
+    request: z.object({ id: z.number().int().positive(), status: z.enum(["livre", "ocupada", "atendimento"]), customerName: z.string().trim().max(80).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [tb] = await db.select().from(schema.tablesStore).where(eq(schema.tablesStore.id, args.id));
+      if (args.status === "livre") {
+        await db.update(schema.tablesStore).set({ status: "livre", customerName: "", openedAt: null }).where(eq(schema.tablesStore.id, args.id));
+      } else {
+        await db.update(schema.tablesStore).set({ status: args.status, openedAt: tb?.openedAt ?? new Date(), customerName: args.customerName || (tb?.customerName ?? "") }).where(eq(schema.tablesStore.id, args.id));
+      }
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  getComandas: defineAction({
+    description: "Retorna as mesas/comandas da loja com cliente, tempo aberta e total acumulado dos pedidos em aberto, mais o histórico de mesas fechadas.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      tables: z.array(z.object({
+        id: z.number(), name: z.string(), seats: z.number(),
+        status: z.enum(["livre", "ocupada", "atendimento"]),
+        customerName: z.string(), openedAt: z.string().nullable(),
+        totalCents: z.number(), openOrders: z.number(),
+      })),
+      history: z.array(z.object({ id: z.number(), tableName: z.string(), customerName: z.string(), totalCents: z.number(), closedAt: z.string() })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const tables = await db.select().from(schema.tablesStore).where(eq(schema.tablesStore.storeId, args.storeId)).orderBy(asc(schema.tablesStore.id));
+      const allOrders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId)).orderBy(asc(schema.orders.id));
+      const open = allOrders.filter((o) => o.tableId != null && o.status !== "entregue" && o.status !== "cancelado");
+      const closed = allOrders.filter((o) => o.tableId != null && o.status === "entregue");
+      const nameById = new Map(tables.map((t) => [t.id, t.name]));
+      return {
+        tables: tables.map((t) => {
+          const mine = open.filter((o) => o.tableId === t.id);
+          const first = mine[0];
+          const last = mine[mine.length - 1];
+          return {
+            id: t.id, name: t.name, seats: t.seats, status: t.status,
+            customerName: t.customerName || last?.customerName || "",
+            openedAt: (t.openedAt ?? first?.createdAt ?? null)?.toISOString() ?? null,
+            totalCents: mine.reduce((s, o) => s + o.totalCents, 0),
+            openOrders: mine.length,
+          };
+        }),
+        history: closed.slice(-30).reverse().map((o) => ({ id: o.id, tableName: nameById.get(o.tableId ?? 0) ?? "Mesa", customerName: o.customerName, totalCents: o.totalCents, closedAt: o.createdAt.toISOString() })),
+      };
+    },
+  }),
+
+  closeComanda: defineAction({
+    description: "Fecha a comanda de uma mesa: marca os pedidos em aberto da mesa como entregues e pagos e libera a mesa.",
+    request: z.object({ tableId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true), closedOrders: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const open = await db.select().from(schema.orders).where(eq(schema.orders.tableId, args.tableId));
+      const mine = open.filter((o) => o.status !== "entregue" && o.status !== "cancelado");
+      for (const o of mine) {
+        await db.update(schema.orders).set({ status: "entregue", paid: true }).where(eq(schema.orders.id, o.id));
+      }
+      await db.update(schema.tablesStore).set({ status: "livre", customerName: "", openedAt: null }).where(eq(schema.tablesStore.id, args.tableId));
+      ctx.invalidateQueries();
+      return { ok: true as const, closedOrders: mine.length };
+    },
+  }),
+
+  getCash: defineAction({
+    description: "Retorna o caixa da loja: sessão aberta (se houver), movimentações recentes e totais do dia a partir dos pedidos.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      openSession: z.object({ id: z.number(), openedAt: z.string(), openingCents: z.number() }).nullable(),
+      movements: z.array(z.object({ id: z.number(), type: z.enum(["entrada", "saida", "sangria", "suprimento"]), amountCents: z.number(), description: z.string(), paymentMethod: z.string(), createdAt: z.string() })),
+      todaySalesCents: z.number(), todayOrders: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id));
+      const open = sessions.find((s) => s.closedAt == null) ?? null;
+      const movs = await db.select().from(schema.cashMovements).where(eq(schema.cashMovements.storeId, args.storeId)).orderBy(desc(schema.cashMovements.id)).limit(100);
+      const todayStart = new Date(); todayStart.setHours(0,0,0,0);
+      const allOrders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      const today = allOrders.filter((o) => o.createdAt >= todayStart && o.status !== "cancelado");
+      return {
+        openSession: open ? { id: open.id, openedAt: open.openedAt.toISOString(), openingCents: open.openingCents } : null,
+        movements: movs.map((m) => ({ id: m.id, type: m.type, amountCents: m.amountCents, description: m.description, paymentMethod: m.paymentMethod, createdAt: m.createdAt.toISOString() })),
+        todaySalesCents: today.reduce((s, o) => s + o.totalCents, 0), todayOrders: today.length,
+      };
+    },
+  }),
+
+  openCash: defineAction({
+    description: "Abre o caixa da loja com um valor inicial.",
+    request: z.object({ storeId: z.number().int().positive(), openingCents: z.number().int().min(0).max(10000000).default(0) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId));
+      if (sessions.some((s) => s.closedAt == null)) throw new Error("Já existe um caixa aberto. Feche antes de abrir outro.");
+      const [row] = await db.insert(schema.cashSessions).values({ storeId: args.storeId, openingCents: args.openingCents }).returning();
+      if (!row) throw new Error("Não foi possível abrir o caixa.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  closeCash: defineAction({
+    description: "Fecha o caixa aberto da loja informando o valor contado.",
+    request: z.object({ storeId: z.number().int().positive(), closingCents: z.number().int().min(0).max(100000000), notes: z.string().trim().max(300).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id));
+      const open = sessions.find((s) => s.closedAt == null);
+      if (!open) throw new Error("Não há caixa aberto para fechar.");
+      await db.update(schema.cashSessions).set({ closedAt: new Date(), closingCents: args.closingCents, notes: args.notes }).where(eq(schema.cashSessions.id, open.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  addCashMovement: defineAction({
+    description: "Registra uma movimentação de caixa (entrada, saída, sangria ou suprimento).",
+    request: z.object({ storeId: z.number().int().positive(), type: z.enum(["entrada", "saida", "sangria", "suprimento"]), amountCents: z.number().int().positive().max(10000000), description: z.string().trim().max(200).default(""), paymentMethod: z.string().trim().max(30).default("") }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id));
+      const open = sessions.find((s) => s.closedAt == null) ?? null;
+      const [row] = await db.insert(schema.cashMovements).values({ storeId: args.storeId, sessionId: open?.id ?? null, type: args.type, amountCents: args.amountCents, description: args.description, paymentMethod: args.paymentMethod }).returning();
+      if (!row) throw new Error("Não foi possível registrar a movimentação.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  getReports: defineAction({
+    description: "Relatórios da loja calculados dos pedidos reais: hoje, 7 dias, ticket médio, por pagamento, por origem, top itens e últimos 7 dias.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      todayCents: z.number(), todayCount: z.number(), weekCents: z.number(), weekCount: z.number(), avgTicketCents: z.number(),
+      byPayment: z.array(z.object({ method: z.string(), totalCents: z.number(), count: z.number() })),
+      bySource: z.array(z.object({ source: z.string(), totalCents: z.number(), count: z.number() })),
+      topItems: z.array(z.object({ name: z.string(), qty: z.number(), totalCents: z.number() })),
+      last7: z.array(z.object({ label: z.string(), totalCents: z.number(), count: z.number() })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const all = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      const valid = all.filter((o) => o.status !== "cancelado");
+      const now = new Date(); const todayStart = new Date(now); todayStart.setHours(0,0,0,0);
+      const weekStart = new Date(todayStart); weekStart.setDate(weekStart.getDate() - 6);
+      const today = valid.filter((o) => o.createdAt >= todayStart);
+      const week = valid.filter((o) => o.createdAt >= weekStart);
+      const todayCents = today.reduce((s,o)=>s+o.totalCents,0);
+      const weekCents = week.reduce((s,o)=>s+o.totalCents,0);
+      const avg = week.length ? Math.round(weekCents / week.length) : 0;
+      const payMap = new Map<string, {totalCents:number; count:number}>();
+      for (const o of week) { const cur = payMap.get(o.paymentMethod) ?? {totalCents:0,count:0}; cur.totalCents+=o.totalCents; cur.count++; payMap.set(o.paymentMethod, cur); }
+      const srcMap = new Map<string, {totalCents:number; count:number}>();
+      for (const o of week) { const k = o.source ?? "online"; const cur = srcMap.get(k) ?? {totalCents:0,count:0}; cur.totalCents+=o.totalCents; cur.count++; srcMap.set(k, cur); }
+      const lines = await db.select().from(schema.orderItems);
+      const validIds = new Set(valid.map((o)=>o.id));
+      const itemMap = new Map<string, {qty:number; totalCents:number}>();
+      for (const l of lines) { if (!validIds.has(l.orderId)) continue; const cur = itemMap.get(l.itemName) ?? {qty:0,totalCents:0}; cur.qty+=l.qty; cur.totalCents+=l.qty*l.unitPriceCents; itemMap.set(l.itemName, cur); }
+      const topItems = [...itemMap.entries()].map(([name,v])=>({name, qty:v.qty, totalCents:v.totalCents})).sort((a,b)=>b.qty-a.qty).slice(0,8);
+      const last7: {label:string; totalCents:number; count:number}[] = [];
+      for (let i=6;i>=0;i--) { const d = new Date(todayStart); d.setDate(d.getDate()-i); const next = new Date(d); next.setDate(next.getDate()+1); const dayOrders = valid.filter((o)=>o.createdAt>=d && o.createdAt<next); last7.push({ label: d.toLocaleDateString("pt-BR",{weekday:"short", day:"2-digit"}), totalCents: dayOrders.reduce((s,o)=>s+o.totalCents,0), count: dayOrders.length }); }
+      return { todayCents, todayCount: today.length, weekCents, weekCount: week.length, avgTicketCents: avg, byPayment: [...payMap.entries()].map(([method,v])=>({method, totalCents:v.totalCents, count:v.count})), bySource: [...srcMap.entries()].map(([source,v])=>({source, totalCents:v.totalCents, count:v.count})), topItems, last7 };
+    },
+  }),
+
+  listCoupons: defineAction({
+    description: "Lista os cupons de desconto de uma loja.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ coupons: z.array(z.object({ id: z.number(), code: z.string(), discountType: z.enum(["percent","fixo","entrega_gratis"]), discountValue: z.number(), minOrderCents: z.number(), expiresAt: z.string(), active: z.boolean(), maxUses: z.number().nullable(), usedCount: z.number() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, args.storeId)).orderBy(desc(schema.coupons.id));
+      return { coupons: rows.map((r)=>({ id:r.id, code:r.code, discountType:r.discountType, discountValue:r.discountValue, minOrderCents:r.minOrderCents, expiresAt:r.expiresAt, active:r.active, maxUses:r.maxUses ?? null, usedCount:r.usedCount })) };
+    },
+  }),
+
+  saveCoupon: defineAction({
+    description: "Cria ou edita um cupom de desconto da loja.",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), code: z.string().trim().min(2).max(30), discountType: z.enum(["percent","fixo","entrega_gratis"]), discountValue: z.number().int().min(0).max(10000000).default(0), minOrderCents: z.number().int().min(0).max(10000000).default(0), expiresAt: z.string().trim().max(20).default(""), maxUses: z.number().int().positive().nullable().default(null), active: z.boolean().default(true) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const code = args.code.toUpperCase();
+      if (args.id) { await db.update(schema.coupons).set({ code, discountType: args.discountType, discountValue: args.discountValue, minOrderCents: args.minOrderCents, expiresAt: args.expiresAt, maxUses: args.maxUses, active: args.active }).where(eq(schema.coupons.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
+      const [row] = await db.insert(schema.coupons).values({ storeId: args.storeId, code, discountType: args.discountType, discountValue: args.discountValue, minOrderCents: args.minOrderCents, expiresAt: args.expiresAt, maxUses: args.maxUses, active: args.active }).returning();
+      if (!row) throw new Error("Não foi possível criar o cupom.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deleteCoupon: defineAction({
+    description: "Exclui um cupom da loja.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.coupons).where(eq(schema.coupons.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  listCustomers: defineAction({
+    description: "Lista os clientes da loja para fidelidade/cashback.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ customers: z.array(z.object({ id: z.number(), name: z.string(), phone: z.string(), points: z.number(), cashbackCents: z.number(), totalOrders: z.number(), totalSpentCents: z.number(), email: z.string(), birthday: z.string(), neighborhood: z.string(), street: z.string(), number: z.string(), complement: z.string(), isAmbassador: z.boolean() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId)).orderBy(desc(schema.customers.totalSpentCents));
+      return { customers: rows.map((r)=>({ id:r.id, name:r.name, phone:r.phone, points:r.points, cashbackCents:r.cashbackCents, totalOrders:r.totalOrders, totalSpentCents:r.totalSpentCents, email:r.email ?? "", birthday:r.birthday ?? "", neighborhood:r.neighborhood ?? "", street:r.street ?? "", number:r.number ?? "", complement:r.complement ?? "", isAmbassador:r.isAmbassador ?? false })) };
+    },
+  }),
+
+  saveCustomer: defineAction({
+    description: "Cadastra ou edita um cliente da loja (fidelidade).",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), name: z.string().trim().min(1).max(80), phone: z.string().trim().max(30).default(""), email: z.string().trim().max(120).default(""), birthday: z.string().trim().max(20).default(""), neighborhood: z.string().trim().max(80).default(""), street: z.string().trim().max(120).default(""), number: z.string().trim().max(20).default(""), complement: z.string().trim().max(120).default(""), isAmbassador: z.boolean().default(false) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.id) { await db.update(schema.customers).set({ name: args.name, phone: args.phone, email: args.email, birthday: args.birthday, neighborhood: args.neighborhood, street: args.street, number: args.number, complement: args.complement, isAmbassador: args.isAmbassador }).where(eq(schema.customers.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
+      const [row] = await db.insert(schema.customers).values({ storeId: args.storeId, name: args.name, phone: args.phone.replace(/\D/g,""), email: args.email, birthday: args.birthday, neighborhood: args.neighborhood, street: args.street, number: args.number, complement: args.complement, isAmbassador: args.isAmbassador }).returning();
+      if (!row) throw new Error("Não foi possível cadastrar o cliente.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  adjustCustomerBalance: defineAction({
+    description: "Ajusta pontos e cashback de um cliente (crédito ou resgate manual).",
+    request: z.object({ id: z.number().int().positive(), pointsDelta: z.number().int().min(-100000).max(100000).default(0), cashbackDeltaCents: z.number().int().min(-10000000).max(10000000).default(0) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [cust] = await db.select().from(schema.customers).where(eq(schema.customers.id, args.id));
+      if (!cust) throw new Error("Cliente não encontrado.");
+      await db.update(schema.customers).set({ points: Math.max(0, cust.points + args.pointsDelta), cashbackCents: Math.max(0, cust.cashbackCents + args.cashbackDeltaCents) }).where(eq(schema.customers.id, args.id));
+      if (args.pointsDelta !== 0) await db.insert(schema.loyaltyHistory).values({ storeId: cust.storeId, customerId: cust.id, phone: cust.phone, pointsDelta: args.pointsDelta, kind: "ajuste", reason: "Ajuste manual no painel da loja" });
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  deleteCustomer: defineAction({
+    description: "Exclui um cliente da loja.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.customers).where(eq(schema.customers.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  listBroadcasts: defineAction({
+    description: "Lista os disparos/campanhas WhatsApp salvos da loja.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ broadcasts: z.array(z.object({ id: z.number(), title: z.string(), message: z.string(), audience: z.enum(["todos","clientes","inativos","fieis"]), status: z.enum(["rascunho","pronto","enviado"]), createdAt: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.broadcasts).where(eq(schema.broadcasts.storeId, args.storeId)).orderBy(desc(schema.broadcasts.id));
+      return { broadcasts: rows.map((r)=>({ id:r.id, title:r.title, message:r.message, audience:r.audience, status:r.status, createdAt:r.createdAt.toISOString() })) };
+    },
+  }),
+
+  saveBroadcast: defineAction({
+    description: "Cria ou edita uma campanha de disparo WhatsApp da loja.",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), title: z.string().trim().min(1).max(80), message: z.string().trim().min(1).max(1000), audience: z.enum(["todos","clientes","inativos","fieis"]).default("todos"), status: z.enum(["rascunho","pronto","enviado"]).default("rascunho") }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.id) { await db.update(schema.broadcasts).set({ title: args.title, message: args.message, audience: args.audience, status: args.status }).where(eq(schema.broadcasts.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
+      const [row] = await db.insert(schema.broadcasts).values({ storeId: args.storeId, title: args.title, message: args.message, audience: args.audience, status: args.status }).returning();
+      if (!row) throw new Error("Não foi possível salvar a campanha.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deleteBroadcast: defineAction({
+    description: "Exclui uma campanha de disparo da loja.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.broadcasts).where(eq(schema.broadcasts.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  saveIfoodConfig: defineAction({
+    description: "Salva as configurações de integração com o iFood da loja (merchant ID e preferências). Não conecta de verdade sem credenciais de parceiro.",
+    request: z.object({ storeId: z.number().int().positive(), merchantId: z.string().trim().max(120).default(""), autoAccept: z.boolean().default(false), syncMenu: z.boolean().default(false), status: z.enum(["desconectado","aguardando","conectado"]).default("desconectado") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.status === "conectado" && !args.merchantId.trim()) throw new Error("Para marcar como conectado, informe o Merchant ID e tenha as credenciais da API do iFood (conta parceiro). Sem credenciais, a integração permanece desconectada.");
+      const finalStatus = args.merchantId.trim() ? args.status : "desconectado";
+      await db.update(schema.stores).set({ ifoodMerchantId: args.merchantId.trim(), ifoodAutoAccept: args.autoAccept, ifoodSyncMenu: args.syncMenu, ifoodStatus: finalStatus }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  getOwnerOverview: defineAction({
+    description: "Visão geral do dono do Maia Food: MRR, lojas por status, vendas de hoje, faturamento do mês e plano por faixa de cada loja.",
+    request: z.object({}),
+    response: z.object({
+      totalStores: z.number(), activeStores: z.number(), pendingStores: z.number(), suspendedStores: z.number(), mrrCents: z.number(),
+      todaySalesCents: z.number(), todayOrders: z.number(), monthSalesCents: z.number(),
+      perStore: z.array(z.object({ storeId: z.number(), name: z.string(), email: z.string(), whatsapp: z.string(), taxId: z.string(), approvalStatus: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]), approvalReason: z.string(), dueDate: z.string(), todayCents: z.number(), todayCount: z.number(), totalCents: z.number(), totalCount: z.number(), monthCents: z.number(), monthCount: z.number(), tierKey: z.enum(["gratis", "essencial", "profissional", "sob_consulta"]), tierLabel: z.string(), suggestedFeeCents: z.number().nullable(), monthlyFeeCents: z.number() })),
+    }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const stores = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const allOrders = await db.select().from(schema.orders);
+      const valid = allOrders.filter((o)=>o.status!=="cancelado");
+      const todayStart = new Date(); todayStart.setHours(0,0,0,0);
+      const monthStart = new Date(); monthStart.setDate(1); monthStart.setHours(0,0,0,0);
+      const today = valid.filter((o)=>o.createdAt>=todayStart);
+      const month = valid.filter((o)=>o.createdAt>=monthStart);
+      const dueNow = new Date();
+      const dueObj = new Date(dueNow.getFullYear(), dueNow.getMonth() + 1, 10);
+      const dueDate = `${dueObj.getFullYear()}-${String(dueObj.getMonth() + 1).padStart(2, "0")}-10`;
+      const perStore = stores.map((s)=>{
+        const so = valid.filter((o)=>o.storeId===s.id);
+        const st = today.filter((o)=>o.storeId===s.id);
+        const sm = month.filter((o)=>o.storeId===s.id);
+        const monthCents = sm.reduce((a,o)=>a+o.totalCents,0);
+        const tier = planForSales(monthCents);
+        const fee = tier.feeCents !== null ? tier.feeCents : s.monthlyFeeCents;
+        return { storeId: s.id, name: s.name, email: s.email ?? "", whatsapp: s.whatsapp ?? "", taxId: s.taxId ?? "", approvalStatus: (s.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa", approvalReason: s.approvalReason ?? "", dueDate, todayCents: st.reduce((a,o)=>a+o.totalCents,0), todayCount: st.length, totalCents: so.reduce((a,o)=>a+o.totalCents,0), totalCount: so.length, monthCents, monthCount: sm.length, tierKey: tier.key, tierLabel: tier.label, suggestedFeeCents: tier.feeCents, monthlyFeeCents: fee };
+      });
+      return {
+        totalStores: stores.length,
+        activeStores: stores.filter((s)=>s.subscriptionStatus==="ativa").length,
+        pendingStores: stores.filter((s)=>s.subscriptionStatus==="pendente").length,
+        suspendedStores: stores.filter((s)=>s.subscriptionStatus==="suspensa").length,
+        mrrCents: stores.filter((s)=>s.subscriptionStatus==="ativa").reduce((a,s)=>a+s.monthlyFeeCents,0),
+        todaySalesCents: today.reduce((a,o)=>a+o.totalCents,0), todayOrders: today.length, monthSalesCents: month.reduce((a,o)=>a+o.totalCents,0), perStore,
+      };
+    },
+  }),
+
+
+
+  setStoreChannels: defineAction({
+    description: "Abre/fecha canais da loja: tudo, só delivery, ou agenda fechamento (texto salvo em pausa programada).",
+    request: z.object({ storeId: z.number().int().positive(), isOpen: z.boolean(), deliveryOpen: z.boolean(), scheduledPause: z.string().trim().max(200).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({ isOpen: args.isOpen, deliveryOpen: args.deliveryOpen, scheduledPause: args.scheduledPause }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  saveStoreFlags: defineAction({
+    description: "Salva opções da loja: modo fidelidade/cashback, cupom de texto e exibir cupons inativos.",
+    request: z.object({ storeId: z.number().int().positive(), loyaltyMode: z.enum(["desativado", "fidelidade", "cashback"]), couponsTextEnabled: z.boolean(), showInactiveCoupons: z.boolean() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({ loyaltyMode: args.loyaltyMode, loyaltyEnabled: args.loyaltyMode !== "desativado", couponsTextEnabled: args.couponsTextEnabled, showInactiveCoupons: args.showInactiveCoupons }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  searchCustomers: defineAction({
+    description: "Busca clientes da loja por telefone (com DDD) ou por nome, para o PDV.",
+    request: z.object({ storeId: z.number().int().positive(), query: z.string().trim().max(80) }),
+    response: z.object({ customers: z.array(z.object({ id: z.number(), name: z.string(), phone: z.string(), email: z.string(), birthday: z.string(), neighborhood: z.string(), street: z.string(), number: z.string(), complement: z.string(), totalOrders: z.number() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
+      const q = args.query.toLowerCase(); const digits = args.query.replace(/\D/g, "");
+      const filtered = rows.filter((r) => r.name.toLowerCase().includes(q) || (digits.length >= 3 && r.phone.replace(/\D/g, "").includes(digits)));
+      return { customers: filtered.slice(0, 20).map((r) => ({ id: r.id, name: r.name, phone: r.phone, email: r.email ?? "", birthday: r.birthday ?? "", neighborhood: r.neighborhood ?? "", street: r.street ?? "", number: r.number ?? "", complement: r.complement ?? "", totalOrders: r.totalOrders })) };
+    },
+  }),
+
+  getCustomerOrders: defineAction({
+    description: "Lista os pedidos de um cliente da loja (por telefone) para a tela Ver pedidos do PDV.",
+    request: z.object({ storeId: z.number().int().positive(), phone: z.string().trim().max(30) }),
+    response: z.object({ orders: z.array(z.object({ id: z.number(), totalCents: z.number(), status: z.string(), createdAt: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const digits = args.phone.replace(/\D/g, "");
+      const rows = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId)).orderBy(desc(schema.orders.id));
+      return { orders: rows.filter((o) => digits && o.customerPhone.replace(/\D/g, "") === digits).slice(0, 30).map((o) => ({ id: o.id, totalCents: o.totalCents, status: o.status, createdAt: o.createdAt.toISOString() })) };
+    },
+  }),
+
+  updateItemExtras: defineAction({
+    description: "Atualiza extras de um item: código, etiqueta, estoque, upsell, destaque, complementos e exclusão (lixeira/restaurar).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null), code: z.string().trim().max(30).default(""), tag: z.string().trim().max(40).default(""), stock: z.number().int().min(0).max(1000000).nullable().default(null), isUpsell: z.boolean().default(false), isHighlight: z.boolean().default(false), complements: z.string().trim().max(500).default(""), deleted: z.boolean().default(false) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      if (args.storeId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id)); if (it && it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja."); }
+      await db.update(schema.items).set({ code: args.code, tag: args.tag, stock: args.stock, isUpsell: args.isUpsell, isHighlight: args.isHighlight, complements: args.complements, deleted: args.deleted }).where(eq(schema.items.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  getCashDetail: defineAction({
+    description: "Detalhe do caixa: histórico de sessões, vendas de hoje por forma de pagamento e por tipo de pedido (dados reais da loja).",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      sessions: z.array(z.object({ id: z.number(), openedAt: z.string(), closedAt: z.string().nullable(), openingCents: z.number(), closingCents: z.number().nullable() })),
+      byPayment: z.array(z.object({ method: z.string(), totalCents: z.number(), count: z.number() })),
+      byType: z.array(z.object({ type: z.string(), totalCents: z.number(), count: z.number() })),
+      cashInDrawerCents: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id)).limit(30);
+      const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+      const all = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      const today = all.filter((o) => o.createdAt >= todayStart && o.status !== "cancelado");
+      const pay = new Map<string, { totalCents: number; count: number }>();
+      for (const o of today) { const c = pay.get(o.paymentMethod) ?? { totalCents: 0, count: 0 }; c.totalCents += o.totalCents; c.count++; pay.set(o.paymentMethod, c); }
+      const typ = new Map<string, { totalCents: number; count: number }>();
+      for (const o of today) { const k = o.orderType ?? "delivery"; const c = typ.get(k) ?? { totalCents: 0, count: 0 }; c.totalCents += o.totalCents; c.count++; typ.set(k, c); }
+      const open = sessions.find((s) => s.closedAt == null);
+      const cashSales = today.filter((o) => o.paymentMethod.toLowerCase().includes("dinheiro")).reduce((s, o) => s + o.totalCents, 0);
+      // Movimentações da sessão aberta entram na gaveta: entrada/suprimento somam,
+      // saída/sangria subtraem — sem isso o valor esperado no fechamento vinha errado.
+      let movementsNet = 0;
+      if (open) {
+        const movs = await db.select().from(schema.cashMovements).where(eq(schema.cashMovements.sessionId, open.id));
+        for (const m of movs) movementsNet += m.type === "entrada" || m.type === "suprimento" ? m.amountCents : -m.amountCents;
+      }
+      return {
+        sessions: sessions.map((s) => ({ id: s.id, openedAt: s.openedAt.toISOString(), closedAt: s.closedAt ? s.closedAt.toISOString() : null, openingCents: s.openingCents, closingCents: s.closingCents ?? null })),
+        byPayment: [...pay.entries()].map(([method, v]) => ({ method, totalCents: v.totalCents, count: v.count })),
+        byType: [...typ.entries()].map(([type, v]) => ({ type, totalCents: v.totalCents, count: v.count })),
+        cashInDrawerCents: (open?.openingCents ?? 0) + cashSales + movementsNet,
+      };
+    },
+  }),
+
+  listBills: defineAction({
+    description: "Lista contas a pagar e a receber de uma loja, com filtros de período, categoria, fornecedor e pagamento.",
+    request: z.object({ storeId: z.number().int().positive(), includeDeleted: z.boolean().default(false) }),
+    response: z.object({ bills: z.array(z.object({ id: z.number(), kind: z.enum(["pagar", "receber"]), description: z.string(), category: z.string(), supplier: z.string(), amountCents: z.number(), dueDate: z.string(), paid: z.boolean(), deleted: z.boolean(), paymentMethod: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.bills).where(eq(schema.bills.storeId, args.storeId)).orderBy(desc(schema.bills.id));
+      return { bills: rows.filter((r) => args.includeDeleted || !r.deleted).map((r) => ({ id: r.id, kind: r.kind, description: r.description, category: r.category, supplier: r.supplier, amountCents: r.amountCents, dueDate: r.dueDate, paid: r.paid, deleted: r.deleted, paymentMethod: r.paymentMethod })) };
+    },
+  }),
+
+  saveBill: defineAction({
+    description: "Cria ou edita uma conta a pagar/receber da loja.",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), kind: z.enum(["pagar", "receber"]), description: z.string().trim().min(1).max(120), category: z.string().trim().max(60).default(""), supplier: z.string().trim().max(80).default(""), amountCents: z.number().int().positive().max(100000000), dueDate: z.string().trim().max(20).default(""), paid: z.boolean().default(false), paymentMethod: z.string().trim().max(30).default("") }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.id) { await db.update(schema.bills).set({ kind: args.kind, description: args.description, category: args.category, supplier: args.supplier, amountCents: args.amountCents, dueDate: args.dueDate, paid: args.paid, paymentMethod: args.paymentMethod }).where(eq(schema.bills.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
+      const [row] = await db.insert(schema.bills).values({ storeId: args.storeId, kind: args.kind, description: args.description, category: args.category, supplier: args.supplier, amountCents: args.amountCents, dueDate: args.dueDate, paid: args.paid, paymentMethod: args.paymentMethod }).returning();
+      if (!row) throw new Error("Não foi possível salvar a conta.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  setBillDeleted: defineAction({
+    description: "Exclui (soft) ou restaura uma conta a pagar/receber.",
+    request: z.object({ id: z.number().int().positive(), deleted: z.boolean() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.update(schema.bills).set({ deleted: args.deleted }).where(eq(schema.bills.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  getPlatformSettings: defineAction({
+    description: "Lê as configurações da plataforma Maia Food definidas pelo dono (WhatsApps, horários, regra de vencimento, treinamento, grupos).",
+    request: z.object({}),
+    response: z.object({ settings: z.record(z.string(), z.string()) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.platformSettings);
+      const settings: Record<string, string> = {};
+      for (const r of rows) settings[r.key] = r.value;
+      return { settings };
+    },
+  }),
+
+  savePlatformSettings: defineAction({
+    description: "Salva configurações da plataforma (dono do Maia Food): contatos, regra de vencimento/bloqueio, treinamento e links de grupos.",
+    request: z.object({ entries: z.array(z.object({ key: z.string().min(1).max(60), value: z.string().max(500) })).max(30) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      for (const e of args.entries) {
+        const [existing] = await db.select().from(schema.platformSettings).where(eq(schema.platformSettings.key, e.key));
+        if (existing) await db.update(schema.platformSettings).set({ value: e.value }).where(eq(schema.platformSettings.key, e.key));
+        else await db.insert(schema.platformSettings).values({ key: e.key, value: e.value });
+      }
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  listInvoices: defineAction({
+    description: "Lista as mensalidades (faturas) de uma loja para a tela de pagamento da mensalidade.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ invoices: z.array(z.object({ id: z.number(), dueDate: z.string(), amountCents: z.number(), status: z.enum(["aberto", "pago"]), pixCode: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId)).orderBy(desc(schema.invoices.id));
+      return { invoices: rows.map((r) => ({ id: r.id, dueDate: r.dueDate, amountCents: r.amountCents, status: r.status, pixCode: r.pixCode })) };
+    },
+  }),
+
+  saveInvoice: defineAction({
+    description: "Dono gera/edita uma mensalidade de uma loja (vencimento, valor, status e código PIX copia e cola).",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), dueDate: z.string().trim().max(20).default(""), amountCents: z.number().int().min(0).max(100000000), status: z.enum(["aberto", "pago"]).default("aberto"), pixCode: z.string().trim().max(1000).default("") }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.id) { await db.update(schema.invoices).set({ dueDate: args.dueDate, amountCents: args.amountCents, status: args.status, pixCode: args.pixCode }).where(eq(schema.invoices.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
+      const [row] = await db.insert(schema.invoices).values({ storeId: args.storeId, dueDate: args.dueDate, amountCents: args.amountCents, status: args.status, pixCode: args.pixCode }).returning();
+      if (!row) throw new Error("Não foi possível gerar a mensalidade.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  listReferrals: defineAction({
+    description: "Lista indicados e comissões de uma loja, com dados bancários/PIX salvos.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ referrals: z.array(z.object({ id: z.number(), referredName: z.string(), referredStore: z.string(), month: z.string(), commissionCents: z.number(), status: z.string() })), bank: z.object({ pixKey: z.string(), bankName: z.string(), holderName: z.string() }) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.referrals).where(eq(schema.referrals.storeId, args.storeId)).orderBy(desc(schema.referrals.id));
+      const [bank] = await db.select().from(schema.referralBank).where(eq(schema.referralBank.storeId, args.storeId));
+      return { referrals: rows.map((r) => ({ id: r.id, referredName: r.referredName, referredStore: r.referredStore, month: r.month, commissionCents: r.commissionCents, status: r.status })), bank: { pixKey: bank?.pixKey ?? "", bankName: bank?.bankName ?? "", holderName: bank?.holderName ?? "" } };
+    },
+  }),
+
+  saveReferral: defineAction({
+    description: "Registra um indicado da loja (programa indique e ganhe).",
+    request: z.object({ storeId: z.number().int().positive(), referredName: z.string().trim().min(1).max(80), referredStore: z.string().trim().max(80).default(""), month: z.string().trim().max(20).default(""), commissionCents: z.number().int().min(0).max(10000000).default(0), status: z.string().trim().max(20).default("pendente") }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [row] = await db.insert(schema.referrals).values({ storeId: args.storeId, referredName: args.referredName, referredStore: args.referredStore, month: args.month, commissionCents: args.commissionCents, status: args.status }).returning();
+      if (!row) throw new Error("Não foi possível registrar o indicado.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  saveReferralBank: defineAction({
+    description: "Salva os dados bancários/PIX da loja para receber comissões de indicação.",
+    request: z.object({ storeId: z.number().int().positive(), pixKey: z.string().trim().max(120).default(""), bankName: z.string().trim().max(80).default(""), holderName: z.string().trim().max(80).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [existing] = await db.select().from(schema.referralBank).where(eq(schema.referralBank.storeId, args.storeId));
+      if (existing) await db.update(schema.referralBank).set({ pixKey: args.pixKey, bankName: args.bankName, holderName: args.holderName }).where(eq(schema.referralBank.storeId, args.storeId));
+      else await db.insert(schema.referralBank).values({ storeId: args.storeId, pixKey: args.pixKey, bankName: args.bankName, holderName: args.holderName });
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  listPartners: defineAction({
+    description: "Lista os parceiros cadastrados pelo dono do Maia Food.",
+    request: z.object({}),
+    response: z.object({ partners: z.array(z.object({ id: z.number(), name: z.string(), category: z.string(), description: z.string(), siteUrl: z.string(), whatsapp: z.string(), active: z.boolean() })) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.partners).orderBy(asc(schema.partners.id));
+      return { partners: rows.map((r) => ({ id: r.id, name: r.name, category: r.category, description: r.description, siteUrl: r.siteUrl, whatsapp: r.whatsapp, active: r.active })) };
+    },
+  }),
+
+  savePartner: defineAction({
+    description: "Dono cadastra/edita um parceiro (maquininha, gráfica, tablets, nota fiscal, crédito, logística).",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), name: z.string().trim().min(1).max(80), category: z.string().trim().max(60).default(""), description: z.string().trim().max(300).default(""), siteUrl: z.string().trim().max(300).default(""), whatsapp: z.string().trim().max(30).default(""), active: z.boolean().default(true) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (args.id) { await db.update(schema.partners).set({ name: args.name, category: args.category, description: args.description, siteUrl: args.siteUrl, whatsapp: args.whatsapp.replace(/\D/g, ""), active: args.active }).where(eq(schema.partners.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
+      const [row] = await db.insert(schema.partners).values({ name: args.name, category: args.category, description: args.description, siteUrl: args.siteUrl, whatsapp: args.whatsapp.replace(/\D/g, ""), active: args.active }).returning();
+      if (!row) throw new Error("Não foi possível salvar o parceiro.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deletePartner: defineAction({
+    description: "Exclui um parceiro cadastrado.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.partners).where(eq(schema.partners.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+
+
+  setOrderPaidCourier: defineAction({
+    description: "Marca um pedido como pago e/ou atribui o motoboy responsável pela entrega.",
+    request: z.object({ orderId: z.number().int().positive(), paid: z.boolean().nullable().default(null), courier: z.string().trim().max(60).nullable().default(null) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const patch: { paid?: boolean; courier?: string } = {};
+      if (args.paid !== null) patch.paid = args.paid;
+      if (args.courier !== null) patch.courier = args.courier;
+      if (Object.keys(patch).length > 0) await db.update(schema.orders).set(patch).where(eq(schema.orders.id, args.orderId));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  updateOrderCustomerPhone: defineAction({
+    description: "Corrige o telefone/WhatsApp do cliente gravado num pedido (quando faltou ou veio incompleto na compra), para a loja conseguir chamar o cliente no WhatsApp a partir do cartão do pedido.",
+    request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().min(10, "Digite o WhatsApp do cliente com DDD.").max(30) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const digits = args.phone.replace(/\D/g, "");
+      const local = digits.startsWith("55") && (digits.length === 12 || digits.length === 13) ? digits.slice(2) : digits;
+      if (local.length !== 10 && local.length !== 11) throw new Error("Digite o WhatsApp do cliente com DDD (ex.: 43 98823-8587).");
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order) throw new Error("Pedido não encontrado.");
+      await db.update(schema.orders).set({ customerPhone: args.phone.trim() }).where(eq(schema.orders.id, args.orderId));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  listCouriers: defineAction({
+    description: "Lista os motoboys cadastrados de uma loja (nome, telefone, e-mail, taxa por entrega e ativo), para Configurações > Motoboys e para o despacho em Pedidos.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ couriers: z.array(z.object({ id: z.number(), name: z.string(), phone: z.string(), email: z.string(), feeCents: z.number(), active: z.boolean(), hasAccess: z.boolean() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.couriers).where(eq(schema.couriers.storeId, args.storeId)).orderBy(asc(schema.couriers.id));
+      return { couriers: rows.map((c) => ({ id: c.id, name: c.name, phone: c.phone, email: c.email ?? "", feeCents: c.feeCents, active: c.active, hasAccess: Boolean(c.passwordHash || c.accessCodeHash) })) };
+    },
+  }),
+
+  saveCourier: defineAction({
+    description: "Cadastra ou edita um motoboy da loja: nome, telefone/WhatsApp (para a loja ligar/chamar), e-mail e senha dele (guardada com hash) para ele entrar na conta própria dele, e taxa por entrega.",
+    request: z.object({
+      id: z.number().int().positive().nullable().default(null),
+      storeId: z.number().int().positive(),
+      name: z.string().trim().min(1, "Digite o nome do motoboy.").max(80),
+      phone: z.string().trim().min(10, "Digite o telefone/WhatsApp do motoboy com DDD.").max(30),
+      email: z.string().trim().max(120).default(""),
+      feeCents: z.number().int().min(0).max(1000000).default(0),
+      password: z.string().trim().max(60).default(""),
+      active: z.boolean().default(true),
+    }),
+    response: z.object({ ok: z.literal(true), id: z.number() }),
+    async handler(ctx, args): Promise<{ ok: true; id: number }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const phone = args.phone.replace(/\D/g, "");
+      if (phone.length < 10) throw new Error("Digite o telefone/WhatsApp do motoboy com DDD.");
+      const email = args.email.trim().toLowerCase();
+      if (!email || !email.includes("@")) throw new Error("Digite o e-mail do motoboy — é com ele e a senha que ele entra na conta dele.");
+      const sameEmail = await db.select().from(schema.couriers);
+      if (sameEmail.some((c) => c.id !== args.id && (c.email ?? "").trim().toLowerCase() === email)) throw new Error("Este e-mail já está cadastrado para outro motoboy. Use outro e-mail.");
+      if (args.id) {
+        const [existing] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, args.id));
+        if (!existing || existing.storeId !== args.storeId) throw new Error("Motoboy não encontrado nesta loja.");
+        const patch: { name: string; phone: string; email: string; feeCents: number; active: boolean; passwordHash?: string; sessionTokenHash?: string } = { name: args.name, phone, email, feeCents: args.feeCents, active: args.active };
+        if (args.password) {
+          if (args.password.length < 4) throw new Error("A senha do motoboy precisa de pelo menos 4 caracteres.");
+          patch.passwordHash = await hashPassword(args.password);
+          // Senha nova encerra as sessões salvas dele: ele entra de novo com a senha nova.
+          patch.sessionTokenHash = "";
+          await db.update(schema.deviceSessions).set({ courierId: null, courierTokenHash: "" }).where(eq(schema.deviceSessions.courierId, args.id));
+        }
+        await db.update(schema.couriers).set(patch).where(eq(schema.couriers.id, args.id));
+        ctx.invalidateQueries();
+        return { ok: true, id: args.id };
+      }
+      if (args.password.length < 4) throw new Error("Defina uma senha de pelo menos 4 caracteres para o motoboy entrar na conta dele.");
+      const [row] = await db.insert(schema.couriers).values({ storeId: args.storeId, name: args.name, phone, email, feeCents: args.feeCents, active: args.active, passwordHash: await hashPassword(args.password) }).returning();
+      if (!row) throw new Error("Não foi possível cadastrar o motoboy.");
+      ctx.invalidateQueries();
+      return { ok: true, id: row.id };
+    },
+  }),
+
+  deleteCourier: defineAction({
+    description: "Exclui o cadastro de um motoboy da loja (as entregas já feitas continuam no histórico dos pedidos).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, args.id));
+      if (!existing || existing.storeId !== args.storeId) throw new Error("Motoboy não encontrado nesta loja.");
+      await db.delete(schema.couriers).where(eq(schema.couriers.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setShowCourierName: defineAction({
+    description: "Liga/desliga mostrar o nome do motoboy para o cliente no acompanhamento do pedido quando ele sai para entrega.",
+    request: z.object({ storeId: z.number().int().positive(), show: z.boolean() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({ showCourierName: args.show }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  assignCourierAndDispatch: defineAction({
+    description: "Despacha um pedido para um motoboy cadastrado da loja: o pedido vira 'Saiu para entrega', guarda motoboy e horário de saída, e aparece na hora na tela do motoboy.",
+    request: z.object({ orderId: z.number().int().positive(), courierId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order) throw new Error("Pedido não encontrado.");
+      const [courier] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, args.courierId));
+      if (!courier || courier.storeId !== order.storeId) throw new Error("Motoboy não encontrado nesta loja.");
+      if (!courier.active) throw new Error("Este motoboy está desativado. Ative o cadastro dele em Configurações > Motoboys para despachar.");
+      if (order.status !== "novo" && order.status !== "preparando" && order.status !== "pronto") throw new Error("Só dá para despachar pedido Recebido, Em preparação ou Pronto.");
+      await db.update(schema.orders).set({ status: "saiu", courierId: courier.id, courier: courier.name, dispatchedAt: new Date(), deliveryProblem: "" }).where(eq(schema.orders.id, args.orderId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  courierLogin: defineAction({
+    description: "Entrada do motoboy na conta dele: e-mail + senha dele, cadastrados pela loja em Configurações > Motoboys. Motoboy antigo sem e-mail entra com o telefone no lugar do e-mail e o código antigo como senha. Devolve só os dados do próprio motoboy e da loja dele.",
+    request: z.object({ email: z.string().trim().min(3).max(120), password: z.string().trim().min(1).max(60) }),
+    response: z.object({ courierId: z.number(), storeId: z.number(), courierName: z.string(), storeName: z.string() }),
+    async handler(ctx, args): Promise<{ courierId: number; storeId: number; courierName: string; storeName: string }> {
+      const db = ctx.db<typeof schema>();
+      const idf = args.email.trim().toLowerCase();
+      const digits = idf.replace(/\D/g, "");
+      const all = await db.select().from(schema.couriers);
+      const candidates = all.filter((c) => c.active && ((c.email ?? "").trim().toLowerCase() === idf || (digits.length >= 10 && c.phone.replace(/\D/g, "") === digits)));
+      for (const c of candidates) {
+        const hash = c.passwordHash || c.accessCodeHash;
+        if (hash && (await verifyPassword(args.password, hash))) {
+          const store = await requireStore(db, c.storeId);
+          return { courierId: c.id, storeId: c.storeId, courierName: c.name, storeName: store.name };
+        }
+      }
+      throw new Error("E-mail ou senha não conferem. Confira com a sua loja.");
+    },
+  }),
+
+  listCourierDeliveries: defineAction({
+    description: "Entregas do motoboy logado: só os pedidos despachados para ele (status 'saiu'), em ordem de saída, com cliente, endereço, itens, valor e pagamento; mais quantas ele já entregou hoje.",
+    request: z.object({ courierId: z.number().int().positive(), password: z.string().trim().min(1).max(60) }),
+    response: z.object({
+      courierName: z.string(),
+      storeName: z.string(),
+      deliveredTodayCount: z.number(),
+      deliveries: z.array(z.object({
+        id: z.number(), customerName: z.string(), customerPhone: z.string(), address: z.string(), notes: z.string(),
+        paymentMethod: z.string(), changeForCents: z.number().nullable(), totalCents: z.number(), paid: z.boolean(),
+        dispatchedAt: z.string().nullable(), deliveryProblem: z.string(),
+        lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })),
+      })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const courier = await requireCourier(db, args.courierId, args.password);
+      const store = await requireStore(db, courier.storeId);
+      const rows = await db.select().from(schema.orders).where(eq(schema.orders.courierId, courier.id)).orderBy(asc(schema.orders.dispatchedAt), asc(schema.orders.id));
+      const allLines = await db.select().from(schema.orderItems).orderBy(asc(schema.orderItems.id));
+      const todayKey = new Date().toDateString();
+      const deliveredTodayCount = rows.filter((o) => o.status === "entregue" && o.deliveredAt && o.deliveredAt.toDateString() === todayKey).length;
+      const deliveries = rows.filter((o) => o.status === "saiu").map((o) => ({
+        id: o.id, customerName: o.customerName, customerPhone: o.customerPhone, address: o.address, notes: o.notes ?? "",
+        paymentMethod: o.paymentMethod, changeForCents: o.changeForCents, totalCents: o.totalCents, paid: o.paid ?? false,
+        dispatchedAt: o.dispatchedAt ? o.dispatchedAt.toISOString() : null, deliveryProblem: o.deliveryProblem ?? "",
+        lines: allLines.filter((l) => l.orderId === o.id).map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })),
+      }));
+      return { courierName: courier.name, storeName: store.name, deliveredTodayCount, deliveries };
+    },
+  }),
+
+  courierConfirmDelivery: defineAction({
+    description: "O motoboy confirma a entrega na tela dele: o pedido dele vira Entregue no painel da loja e no acompanhamento do cliente, guarda o horário e credita a fidelidade.",
+    request: z.object({ courierId: z.number().int().positive(), password: z.string().trim().min(1).max(60), orderId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const courier = await requireCourier(db, args.courierId, args.password);
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order || order.courierId !== courier.id) throw new Error("Esta entrega não está atribuída a você.");
+      if (order.status !== "saiu") throw new Error("Esta entrega já foi concluída ou saiu da sua lista.");
+      await db.update(schema.orders).set({ status: "entregue", deliveredAt: new Date() }).where(eq(schema.orders.id, args.orderId));
+      const store = await requireStore(db, order.storeId);
+      await creditLoyaltyOnDelivery(db, order, store);
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  courierReportProblem: defineAction({
+    description: "O motoboy registra um problema na entrega (cliente ausente, endereço errado, outro) — fica visível na hora no pedido, no painel da loja.",
+    request: z.object({ courierId: z.number().int().positive(), password: z.string().trim().min(1).max(60), orderId: z.number().int().positive(), problem: z.string().trim().min(1, "Descreva o problema.").max(200) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const courier = await requireCourier(db, args.courierId, args.password);
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order || order.courierId !== courier.id) throw new Error("Esta entrega não está atribuída a você.");
+      await db.update(schema.orders).set({ deliveryProblem: args.problem }).where(eq(schema.orders.id, args.orderId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  rememberStoreSession: defineAction({
+    description: "Guarda a sessão da loja neste aparelho de forma durável: gera um token, guarda só o hash dele no servidor (amarrado ao aparelho) e devolve o token para o aparelho guardar. Fechar o app não encerra a sessão — só o botão Sair encerra.",
+    request: z.object({ deviceKey: z.string().trim().min(8).max(80), storeId: z.number().int().positive() }),
+    response: z.object({ token: z.string() }),
+    async handler(ctx, args): Promise<{ token: string }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const token = newSessionToken();
+      await saveDeviceSessionRow(db, args.deviceKey, { storeId: args.storeId, storeTokenHash: await hashSessionToken(token) });
+      // Amarra também à conta de quem está usando: é esta amarração que faz a
+      // sessão sobreviver mesmo quando o celular apaga TODO o armazenamento
+      // do aparelho (as cópias em localStorage/cookie/IndexedDB somem juntas).
+      const viewerKey = viewerKeyOf(ctx);
+      if (viewerKey) await saveViewerSessionRow(db, viewerKey, { storeId: args.storeId });
+      return { token };
+    },
+  }),
+
+  resumeStoreSession: defineAction({
+    description: "Reabre a sessão salva da loja: confere o token que o aparelho guardou e devolve a loja conectada, para o Maia Food cair direto no painel sem pedir e-mail e senha de novo. Token errado ou sessão encerrada devolve null.",
+    request: z.object({ deviceKey: z.string().trim().min(8).max(80), token: z.string().trim().min(16).max(128) }),
+    response: z.object({ storeId: z.number().nullable() }),
+    async handler(ctx, args): Promise<{ storeId: number | null }> {
+      const db = ctx.db<typeof schema>();
+      const tokenHash = await hashSessionToken(args.token);
+      let row = await getDeviceSessionRow(db, args.deviceKey);
+      if (!row || !row.storeId || !row.storeTokenHash || !sameHash(tokenHash, row.storeTokenHash)) {
+        // A chave deste aparelho não bate (o aparelho perdeu a chave antiga):
+        // procura a sessão pelo próprio token e reamarra à chave atual.
+        const byToken = await findDeviceSessionByStoreTokenHash(db, tokenHash);
+        if (!byToken || !byToken.storeId) return { storeId: null };
+        await rebindStoreSession(db, byToken, args.deviceKey);
+        row = byToken;
+      }
+      const storeId = row.storeId;
+      if (!storeId) return { storeId: null };
+      const [store] = await db.select().from(schema.stores).where(eq(schema.stores.id, storeId));
+      return { storeId: store ? store.id : null };
+    },
+  }),
+
+  forgetStoreSession: defineAction({
+    description: "Encerra a sessão salva da loja neste aparelho (é o que o botão Sair do painel chama): limpa o vínculo no servidor, então reabrir o Maia Food pede o login de novo.",
+    request: z.object({ deviceKey: z.string().trim().min(8).max(80), token: z.string().trim().max(128).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      // Sair também desamarra a sessão da conta de quem está usando — senão ela
+      // voltaria sozinha na próxima abertura e o Sair não serviria para nada.
+      const viewerKey = viewerKeyOf(ctx);
+      if (viewerKey) await saveViewerSessionRow(db, viewerKey, { storeId: null });
+      const row = await getDeviceSessionRow(db, args.deviceKey);
+      if (row && row.storeId && (!row.storeTokenHash || !args.token || sameHash(await hashSessionToken(args.token), row.storeTokenHash))) {
+        await saveDeviceSessionRow(db, args.deviceKey, { storeId: null, storeTokenHash: "" });
+        return { ok: true };
+      }
+      // Chave do aparelho trocou desde o login: encerra a sessão achada pelo token.
+      if (args.token) {
+        const byToken = await findDeviceSessionByStoreTokenHash(db, await hashSessionToken(args.token));
+        if (byToken) await saveDeviceSessionRow(db, byToken.deviceKey, { storeId: null, storeTokenHash: "" });
+      }
+      return { ok: true };
+    },
+  }),
+
+  rememberCourierSession: defineAction({
+    description: "Guarda a sessão do motoboy neste aparelho de forma durável: confere a senha dele, gera um token e guarda só o hash no servidor. Fechar o app não encerra a sessão dele — só o Sair dele encerra.",
+    request: z.object({ deviceKey: z.string().trim().min(8).max(80), courierId: z.number().int().positive(), password: z.string().trim().min(1).max(60) }),
+    response: z.object({ token: z.string() }),
+    async handler(ctx, args): Promise<{ token: string }> {
+      const db = ctx.db<typeof schema>();
+      await requireCourier(db, args.courierId, args.password);
+      const token = newSessionToken();
+      await saveDeviceSessionRow(db, args.deviceKey, { courierId: args.courierId, courierTokenHash: await hashSessionToken(token) });
+      // Mesma amarração à conta de quem está usando, igual à da loja.
+      const viewerKey = viewerKeyOf(ctx);
+      if (viewerKey) await saveViewerSessionRow(db, viewerKey, { courierId: args.courierId });
+      return { token };
+    },
+  }),
+
+  resumeCourierSession: defineAction({
+    description: "Reabre a sessão salva do motoboy: confere o token do aparelho e devolve uma credencial temporária para as ações de entrega dele, sem pedir a senha de novo. Token errado, sessão encerrada ou motoboy desativado devolve null.",
+    request: z.object({ deviceKey: z.string().trim().min(8).max(80), token: z.string().trim().min(16).max(128) }),
+    response: z.object({ courierId: z.number().nullable(), credential: z.string() }),
+    async handler(ctx, args): Promise<{ courierId: number | null; credential: string }> {
+      const db = ctx.db<typeof schema>();
+      const tokenHash = await hashSessionToken(args.token);
+      let row = await getDeviceSessionRow(db, args.deviceKey);
+      if (!row || !row.courierId || !row.courierTokenHash || !sameHash(tokenHash, row.courierTokenHash)) {
+        // Mesma auto-cura da sessão da loja: acha pelo token e reamarra à chave atual.
+        const byToken = await findDeviceSessionByCourierTokenHash(db, tokenHash);
+        if (!byToken || !byToken.courierId) return { courierId: null, credential: "" };
+        await rebindCourierSession(db, byToken, args.deviceKey);
+        row = byToken;
+      }
+      const courierId = row.courierId;
+      if (!courierId) return { courierId: null, credential: "" };
+      const [courier] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, courierId));
+      if (!courier || !courier.active) return { courierId: null, credential: "" };
+      const credential = `sessao-${newSessionToken()}`;
+      await db.update(schema.couriers).set({ sessionTokenHash: await hashSessionToken(credential) }).where(eq(schema.couriers.id, courier.id));
+      return { courierId: courier.id, credential };
+    },
+  }),
+
+  forgetCourierSession: defineAction({
+    description: "Encerra a sessão salva do motoboy neste aparelho (é o que o Sair da tela dele chama): limpa o vínculo no servidor e a credencial temporária dele.",
+    request: z.object({ deviceKey: z.string().trim().min(8).max(80), token: z.string().trim().max(128).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      // Sair do motoboy também desamarra a sessão da conta de quem está usando.
+      const viewerKey = viewerKeyOf(ctx);
+      if (viewerKey) await saveViewerSessionRow(db, viewerKey, { courierId: null });
+      const row = await getDeviceSessionRow(db, args.deviceKey);
+      if (row && row.courierId && (!row.courierTokenHash || !args.token || sameHash(await hashSessionToken(args.token), row.courierTokenHash))) {
+        await db.update(schema.couriers).set({ sessionTokenHash: "" }).where(eq(schema.couriers.id, row.courierId));
+        await saveDeviceSessionRow(db, args.deviceKey, { courierId: null, courierTokenHash: "" });
+        return { ok: true };
+      }
+      // Chave do aparelho trocou desde o login: encerra a sessão achada pelo token.
+      if (args.token) {
+        const byToken = await findDeviceSessionByCourierTokenHash(db, await hashSessionToken(args.token));
+        if (byToken && byToken.courierId) {
+          await db.update(schema.couriers).set({ sessionTokenHash: "" }).where(eq(schema.couriers.id, byToken.courierId));
+          await saveDeviceSessionRow(db, byToken.deviceKey, { courierId: null, courierTokenHash: "" });
+        }
+      }
+      return { ok: true };
+    },
+  }),
+
+  getViewerSession: defineAction({
+    description: "Devolve a sessão salva da CONTA de quem está abrindo o Maia Food agora (loja e/ou motoboy que essa pessoa entrou por último), para reabrir direto no painel mesmo quando o celular apagou todo o armazenamento do aparelho. A identidade vem do runtime (ctx.viewer), não de nada guardado no aparelho; sem sessão salva para esta conta, devolve tudo vazio. O Sair é a única coisa que apaga essa sessão.",
+    request: z.object({}),
+    response: z.object({ storeId: z.number().nullable(), courierId: z.number().nullable(), courierCredential: z.string() }),
+    async handler(ctx): Promise<{ storeId: number | null; courierId: number | null; courierCredential: string }> {
+      const db = ctx.db<typeof schema>();
+      const viewerKey = viewerKeyOf(ctx);
+      if (!viewerKey) return { storeId: null, courierId: null, courierCredential: "" };
+      const [row] = await db.select().from(schema.viewerSessions).where(eq(schema.viewerSessions.viewerKey, viewerKey));
+      if (!row) return { storeId: null, courierId: null, courierCredential: "" };
+      let storeId: number | null = null;
+      if (row.storeId) {
+        const [store] = await db.select().from(schema.stores).where(eq(schema.stores.id, row.storeId));
+        if (store) storeId = store.id;
+      }
+      let courierId: number | null = null;
+      let courierCredential = "";
+      if (row.courierId) {
+        const [courier] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, row.courierId));
+        if (courier && courier.active) {
+          courierId = courier.id;
+          // Mesma credencial temporária do resumeCourierSession: as ações de
+          // entrega conferem ela em requireCourier, sem pedir a senha de novo.
+          courierCredential = `sessao-${newSessionToken()}`;
+          await db.update(schema.couriers).set({ sessionTokenHash: await hashSessionToken(courierCredential) }).where(eq(schema.couriers.id, courier.id));
+        }
+      }
+      return { storeId, courierId, courierCredential };
+    },
+  }),
+
+  saveAiSupportConfig: defineAction({
+    description: "Salva a configuração do Atendimento IA da loja: ligar/desligar, mensagem de boas-vindas e regras de quando a IA deve chamar o lojista (atendimento humano).",
+    request: z.object({ storeId: z.number().int().positive(), enabled: z.boolean(), welcomeMessage: z.string().trim().max(500).default(""), handoffRules: z.string().trim().max(1000).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({ aiSupportEnabled: args.enabled, aiWelcomeMessage: args.welcomeMessage, aiHandoffRules: args.handoffRules }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getAiChat: defineAction({
+    description: "Abre (ou reabre) a conversa do Atendimento IA de um cliente com uma loja neste aparelho: cria a conversa com a mensagem de boas-vindas da loja na primeira vez e devolve as mensagens. Se a loja desligou o atendimento IA, devolve enabled=false.",
+    request: z.object({ storeId: z.number().int().positive(), deviceKey: z.string().trim().min(8).max(80), customerName: z.string().trim().max(80).default(""), customerPhone: z.string().trim().max(30).default("") }),
+    response: aiChatShape,
+    async handler(ctx, args): Promise<z.infer<typeof aiChatShape>> {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if (!(store.aiSupportEnabled ?? true)) return { enabled: false, chatId: null, needsHuman: false, orderId: null, messages: [] };
+      const chats = await db.select().from(schema.aiChats).where(eq(schema.aiChats.storeId, args.storeId)).orderBy(desc(schema.aiChats.id));
+      let chat = chats.find((c) => c.deviceKey === args.deviceKey) ?? null;
+      if (!chat) {
+        const [created] = await db.insert(schema.aiChats).values({ storeId: args.storeId, deviceKey: args.deviceKey, customerName: args.customerName, customerPhone: args.customerPhone }).returning();
+        if (!created) throw new Error("Não foi possível abrir a conversa agora.");
+        chat = created;
+        await db.insert(schema.aiChatMessages).values({ chatId: chat.id, role: "ia", text: (store.aiWelcomeMessage ?? "").trim() || aiDefaultWelcome(store.name) });
+      } else if ((args.customerName && args.customerName !== chat.customerName) || (args.customerPhone && args.customerPhone !== chat.customerPhone)) {
+        await db.update(schema.aiChats).set({ customerName: args.customerName || chat.customerName, customerPhone: args.customerPhone || chat.customerPhone, updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+        chat = { ...chat, customerName: args.customerName || chat.customerName, customerPhone: args.customerPhone || chat.customerPhone };
+      }
+      return { enabled: true, chatId: chat.id, needsHuman: chat.needsHuman ?? false, orderId: null, messages: await listAiMessages(db, chat.id) };
+    },
+  }),
+
+  sendAiChatMessage: defineAction({
+    description: "O cliente manda uma mensagem no Atendimento IA: a IA responde usando só os dados reais da loja (cardápio, preços, horários e os pedidos reais do cliente), monta o rascunho do pedido conversa a conversa e, quando o cliente confirma o resumo completo, cria o pedido de verdade no painel da loja pelos mesmos cálculos do pedido online. Qualquer falha responde com um aviso honesto, sem travar.",
+    request: z.object({ storeId: z.number().int().positive(), chatId: z.number().int().positive(), deviceKey: z.string().trim().min(8).max(80), text: z.string().trim().min(1, "Escreva sua mensagem.").max(1000) }),
+    response: aiChatShape,
+    async handler(ctx, args): Promise<z.infer<typeof aiChatShape>> {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if (!(store.aiSupportEnabled ?? true)) throw new Error("O atendimento por IA desta loja está desligado no momento. Fale com a loja pelo WhatsApp dela.");
+      let [chat] = await db.select().from(schema.aiChats).where(eq(schema.aiChats.id, args.chatId));
+      if (!chat || chat.storeId !== args.storeId || chat.deviceKey !== args.deviceKey) throw new Error("Conversa não encontrada neste aparelho.");
+      const customerText = args.text.trim();
+      await db.insert(schema.aiChatMessages).values({ chatId: chat.id, role: "cliente", text: customerText });
+      await db.update(schema.aiChats).set({ updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+
+      // Rede de segurança do telefone: se a conversa ficou sem telefone válido
+      // salvo (ex.: aberta sem o cadastro inicial), adota o número que o próprio
+      // cliente digitou nas mensagens dele. Sem isso, aiDraftMissing pediria o
+      // telefone para sempre e o pedido nunca fecharia, por mais que o cliente
+      // repetisse o número na conversa.
+      if ((chat.customerPhone ?? "").replace(/\D/g, "").length < 10) {
+        const priorMsgs = await listAiMessages(db, chat.id);
+        const foundPhone = extractPhoneFromText(priorMsgs.filter((m) => m.role === "cliente").map((m) => m.text).join(" "));
+        if (foundPhone) {
+          await db.update(schema.aiChats).set({ customerPhone: foundPhone, updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+          chat = { ...chat, customerPhone: foundPhone };
+        }
+      }
+
+      const finish = async (orderId: number | null): Promise<z.infer<typeof aiChatShape>> => {
+        const [fresh] = await db.select().from(schema.aiChats).where(eq(schema.aiChats.id, chat.id));
+        return { enabled: true, chatId: chat.id, needsHuman: fresh?.needsHuman ?? false, orderId, messages: await listAiMessages(db, chat.id) };
+      };
+      const sayAsIa = async (text: string) => { await db.insert(schema.aiChatMessages).values({ chatId: chat.id, role: "ia", text }); };
+
+      // Contexto 100% real, montado no servidor.
+      const menuContext = await buildAiMenuContext(db, store);
+      const ordersContext = await buildAiOrdersContext(db, store, chat.customerPhone);
+      const currentDraft = parseAiDraft(chat.draftJson ?? "");
+      const draftContext = await buildAiDraftContext(db, store, currentDraft);
+      const history = await listAiMessages(db, chat.id);
+      const transcript = history.slice(-14).map((m) => `${m.role === "cliente" ? "CLIENTE" : "ATENDENTE IA"}: ${m.text}`).join("\n");
+      const payMethods = (store.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim()).filter(Boolean).join(", ");
+      const system = [
+        `Você é o atendente virtual da loja "${store.name}" dentro do aplicativo MaiaFood. Responda SEMPRE em português brasileiro simples, curto e educado (no máximo 3 parágrafos curtos ou uma lista curta).`,
+        `REGRAS QUE VOCÊ NUNCA PODE QUEBRAR:`,
+        `1. Use SOMENTE os dados reais abaixo. NUNCA invente item, preço, desconto, prazo, endereço, taxa ou status. Se algo não estiver nos dados, diga que não tem essa informação e ofereça chamar o lojista.`,
+        `2. STATUS DE PEDIDO: use apenas a seção PEDIDOS DESTE CLIENTE, onde o status já vem traduzido pelo sistema (ex.: "AINDA NÃO saiu", "JÁ SAIU"). Nunca chute um status nem um tempo que não esteja lá; as únicas estimativas válidas são os tempos de preparo e entrega da loja, citados como estimativa.`,
+        `3. PEDIR PELO CHAT: entenda os itens PELO NOME no cardápio abaixo. O cliente escreve de forma simples ou com erro (ex.: "burguer", "hotdog", "salada") — associe ao item real PARECIDO e CONFIRME com o cliente o nome exato e o preço antes de incluir ("Você quis dizer X, por R$ Y?"). Se houver mais de um parecido, pergunte qual. Se NÃO houver nada parecido, diga com educação que a loja não tem esse item e sugira o mais parecido que EXISTE no cardápio, com o preço real. Nunca adivinhe em silêncio.`,
+        `4. Para item com tamanhos/sabores/adicionais/grupos de complementos, pergunte as escolhas usando SOMENTE as opções listadas no cardápio (grupos obrigatórios precisam de escolha). Confirme cada item: nome, quantidade, opções e preço. Se o cliente mudar de ideia no meio (trocar item, tirar item, mudar quantidade), atualize o rascunho e reconfirme o resumo.`,
+        `5. Pergunte SÓ o essencial para fechar: nome do cliente, telefone (já está no topo desta conversa quando informado), entrega ou retirada; se entrega, o endereço COMPLETO (rua, número, bairro e complemento se tiver) — se o endereço vier incompleto, peça o que falta, nunca invente nem complete endereço; forma de pagamento SOMENTE entre as aceitas pela loja; se for dinheiro, pergunte se precisa de troco e para quanto — se o cliente disser que NÃO precisa de troco, guarde changeForCents = 0 no rascunho (0 significa "sem troco"; deixe null só enquanto ele ainda não respondeu).`,
+        `6. RESUMO E CONFIRMAÇÃO: antes de criar, mostre o RESUMO COMPLETO (itens com quantidades e opções, endereço ou retirada, pagamento, troco, taxa de entrega e TOTAL — use os valores do RASCUNHO calculados pelo sistema) e pergunte se pode confirmar. Só marque createOrder=true quando o cliente confirmar explicitamente (ex.: "confirmo", "pode fechar", "isso mesmo", "ok"). Nunca crie pedido sem essa confirmação. Com createOrder=true, sua reply deve ser curta ("Perfeito! Fechando seu pedido agora…") — quem anuncia o número e o total final é o sistema.`,
+        `7. ATENDIMENTO HUMANO: marque needsHuman=true, com handoffReason curto, quando: o cliente pedir para falar com uma pessoa/o dono/a loja; houver reclamação ou problema com um pedido; o cliente quiser cancelar ou alterar um pedido JÁ criado; você não entender o que o cliente quer depois de tentar esclarecer; ou valer alguma regra do lojista abaixo. Nesses casos, avise na reply que chamou o lojista e que ele vai continuar o atendimento por aqui, com todo o histórico da conversa.`,
+        `8. RASCUNHO (campo draft): devolva SEMPRE o rascunho atualizado com tudo que já foi coletado (itens com itemId do cardápio, quantidades, opções pelos nomes exatos do cardápio, nome, endereço, tipo, pagamento, troco). Nunca coloque no rascunho item ou opção que não esteja no cardápio. Se o cliente desistir do pedido, devolva o rascunho vazio (linhas vazias e campos vazios).`,
+        `9. Este atendimento funciona DENTRO do MaiaFood. Não prometa contato por WhatsApp automático: se o cliente quiser, ele pode chamar a loja no WhatsApp ${store.whatsapp || "(não informado)"}.`,
+        store.aiHandoffRules?.trim() ? `REGRAS DO LOJISTA PARA CHAMAR ATENDIMENTO HUMANO (além das acima): ${store.aiHandoffRules.trim()}` : "",
+        `DADOS REAIS DA LOJA: nome=${store.name}; agora ela está ${store.isOpen ? "ABERTA" : "FECHADA"}; horário informado: ${store.hours || "(não informado)"}; endereço da loja: ${store.address || "(não informado)"}; taxa de entrega: ${fmtBRLServer(store.deliveryFeeCents)}; pedido mínimo: ${fmtBRLServer(store.minOrderCents)}; formas de pagamento aceitas: ${payMethods}; tempo de preparo estimado: ~${store.prepTimeMin} min; tempo de entrega estimado: ~${store.deliveryTimeMin} min. Cliente desta conversa: nome=${chat.customerName || "(não informado)"}, telefone=${chat.customerPhone || "(não informado)"}.`,
+        menuContext,
+        ordersContext,
+        draftContext,
+      ].filter(Boolean).join("\n\n");
+
+      let turn: z.infer<typeof aiTurnSchema>;
+      try {
+        turn = await ctx.inference.complete(
+          `Conversa até agora:\n${transcript}\n\nResponda à última mensagem do CLIENTE seguindo todas as regras, atualize o rascunho e só marque createOrder=true se o cliente tiver acabado de confirmar o resumo completo do pedido.`,
+          { system, schema: aiTurnSchema, timeout_secs: 90 },
+        );
+      } catch {
+        await sayAsIa(`Desculpe, tive um probleminha agora e não consegui responder. Pode tentar mandar de novo? Se preferir, você pode falar direto com a loja pelo WhatsApp ${store.whatsapp || ""} — ou pedir para eu chamar o lojista por aqui.`.trim());
+        return finish(null);
+      }
+
+      const reply = (turn.reply ?? "").trim() || "Desculpe, não entendi bem. Pode me explicar de outro jeito? Se preferir, peço para o lojista te atender por aqui.";
+      await sayAsIa(reply);
+
+      // Atendimento humano: o que a IA marcou OU o que o cliente pediu com todas as letras.
+      let needsHuman = turn.needsHuman;
+      let handoffReason = (turn.handoffReason ?? "").trim();
+      if (!needsHuman && AI_HUMAN_KEYWORDS.test(customerText)) { needsHuman = true; handoffReason = handoffReason || "Cliente pediu atendimento humano ou um assunto que precisa do lojista"; }
+      if (needsHuman) {
+        await db.update(schema.aiChats).set({ needsHuman: true, handoffReason: handoffReason || "Atendimento humano solicitado", updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+      }
+
+      // Rascunho limpo e conferido no servidor.
+      const cleanDraft = turn.draft ? await sanitizeAiDraft(db, args.storeId, {
+        lines: turn.draft.lines,
+        customerName: turn.draft.customerName || currentDraft.customerName,
+        address: turn.draft.address || currentDraft.address,
+        orderType: turn.draft.orderType || currentDraft.orderType,
+        paymentMethod: turn.draft.paymentMethod || currentDraft.paymentMethod,
+        changeForCents: turn.draft.changeForCents ?? currentDraft.changeForCents,
+        notes: turn.draft.notes || currentDraft.notes,
+      }) : currentDraft;
+      await db.update(schema.aiChats).set({ draftJson: JSON.stringify(cleanDraft), updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+
+      // Criação do pedido: só com confirmação da IA + tudo completo, conferido aqui.
+      let createdOrderId: number | null = null;
+      if (turn.createOrder) {
+        const missing = aiDraftMissing(store, cleanDraft, chat.customerPhone);
+        if (missing.length > 0) {
+          await sayAsIa(`Antes de fechar o pedido, só falta confirmar: ${missing.join("; ")}. Pode me passar? Assim eu crio seu pedido certinho, sem erro.`);
+        } else {
+          try {
+            if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("a loja ainda não está recebendo pedidos de clientes.");
+            if (!store.isOpen) throw new Error("a loja está fechada neste momento.");
+            const result = await createOnlineOrder(db, store, {
+              customerName: cleanDraft.customerName.trim() || chat.customerName || "Cliente",
+              customerPhone: chat.customerPhone,
+              address: cleanDraft.orderType === "delivery" ? cleanDraft.address.trim() : "",
+              notes: cleanDraft.notes,
+              paymentMethod: cleanDraft.paymentMethod.trim(),
+              changeForCents: cleanDraft.paymentMethod.toLowerCase().includes("dinheiro") ? cleanDraft.changeForCents : null,
+              couponCode: "",
+              lines: cleanDraft.lines.map((l) => ({ itemId: l.itemId, qty: l.qty, note: l.note, sizeName: l.sizeName, flavorNames: l.flavorNames, extraNames: l.extraNames, compSelections: l.compSelections })),
+            });
+            createdOrderId = result.orderId;
+            const orderLines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, result.orderId)).orderBy(asc(schema.orderItems.id));
+            const [orderRow] = await db.select().from(schema.orders).where(eq(schema.orders.id, result.orderId));
+            const itemsText = orderLines.map((l) => `${l.qty}x ${l.itemName}${l.optionsText ? ` (${l.optionsText})` : ""} — ${fmtBRLServer(l.unitPriceCents * l.qty)}`).join("\n");
+            await sayAsIa(
+              `Pedido #${result.orderId} criado e enviado para a loja!\n${itemsText}\n${orderRow && orderRow.deliveryFeeCents > 0 ? `Taxa de entrega: ${fmtBRLServer(orderRow.deliveryFeeCents)}\n` : ""}Total: ${fmtBRLServer(result.totalCents)}\n${cleanDraft.orderType === "delivery" ? `Entrega em: ${cleanDraft.address.trim()}` : "Retirada na loja"}\nPagamento: ${cleanDraft.paymentMethod.trim()}${cleanDraft.paymentMethod.toLowerCase().includes("dinheiro") && cleanDraft.changeForCents ? ` (troco para ${fmtBRLServer(cleanDraft.changeForCents)})` : ""}\nA loja já recebeu e vai confirmar. Para acompanhar, é só perguntar aqui: "meu pedido já saiu?"`,
+            );
+            await db.update(schema.aiChats).set({ draftJson: "", updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+            ctx.invalidateQueries();
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : "algo deu errado";
+            await sayAsIa(`Não consegui criar o pedido agora: ${msg} Vou chamar o lojista para te ajudar a fechar — ele vê toda a nossa conversa por aqui.`);
+            await db.update(schema.aiChats).set({ needsHuman: true, handoffReason: "Falha ao criar o pedido pelo Atendimento IA", updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+          }
+        }
+      }
+      return finish(createdOrderId);
+    },
+  }),
+
+  listAiChats: defineAction({
+    description: "Histórico das conversas do Atendimento IA de uma loja, para o lojista acompanhar: cliente, última mensagem, quantas mensagens e se a IA chamou o lojista (atendimento humano).",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ chats: z.array(z.object({ id: z.number(), customerName: z.string(), customerPhone: z.string(), needsHuman: z.boolean(), handoffReason: z.string(), messageCount: z.number(), lastMessage: z.string(), updatedAt: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.aiChats).where(eq(schema.aiChats.storeId, args.storeId)).orderBy(desc(schema.aiChats.updatedAt));
+      const chats = [];
+      for (const c of rows.slice(0, 60)) {
+        const msgs = await db.select().from(schema.aiChatMessages).where(eq(schema.aiChatMessages.chatId, c.id)).orderBy(asc(schema.aiChatMessages.id));
+        const last = msgs[msgs.length - 1];
+        chats.push({ id: c.id, customerName: c.customerName ?? "", customerPhone: c.customerPhone ?? "", needsHuman: c.needsHuman ?? false, handoffReason: c.handoffReason ?? "", messageCount: msgs.length, lastMessage: last ? last.text.slice(0, 140) : "", updatedAt: c.updatedAt.toISOString() });
+      }
+      return { chats };
+    },
+  }),
+
+  getAiChatMessages: defineAction({
+    description: "Conversa completa de um atendimento IA de uma loja, para o lojista ler tudo que o cliente e a IA falaram.",
+    request: z.object({ storeId: z.number().int().positive(), chatId: z.number().int().positive() }),
+    response: z.object({ customerName: z.string(), customerPhone: z.string(), needsHuman: z.boolean(), handoffReason: z.string(), messages: z.array(z.object({ id: z.number(), role: z.enum(["cliente", "ia"]), text: z.string(), createdAt: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [chat] = await db.select().from(schema.aiChats).where(eq(schema.aiChats.id, args.chatId));
+      if (!chat || chat.storeId !== args.storeId) throw new Error("Conversa não encontrada nesta loja.");
+      return { customerName: chat.customerName ?? "", customerPhone: chat.customerPhone ?? "", needsHuman: chat.needsHuman ?? false, handoffReason: chat.handoffReason ?? "", messages: await listAiMessages(db, chat.id) };
+    },
+  }),
+
+  runHealthCheck: defineAction({
+    description: "Saúde do Sistema: roda a verificação completa de uma loja (pedidos travados, itens sem preço/grupo, estoque, loja fechada com pedidos, totais, link, atendimento IA esperando), corrige sozinho só o que é seguro sem apagar nada, registra tudo e devolve os avisos e o histórico da loja.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ foundNow: z.number(), fixedNow: z.number(), openCount: z.number(), events: z.array(healthEventShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const { found, fixed } = await runStoreHealthChecks(db, store);
+      const events = await listHealthEventsMapped(db, args.storeId, 60);
+      ctx.invalidateQueries();
+      return { foundNow: found, fixedNow: fixed, openCount: events.filter((e) => e.status === "aberto").length, events };
+    },
+  }),
+
+  listHealthEvents: defineAction({
+    description: "Histórico da Saúde do Sistema de uma loja (ou de todas, no painel do administrador geral): erros encontrados, o que foi corrigido sozinho e o que está esperando o lojista.",
+    request: z.object({ storeId: z.number().int().positive().nullable().default(null) }),
+    response: z.object({ events: z.array(healthEventShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      if (args.storeId) await requireStore(db, args.storeId);
+      return { events: await listHealthEventsMapped(db, args.storeId, args.storeId ? 60 : 100) };
+    },
+  }),
+
+  runPlatformHealthCheck: defineAction({
+    description: "Saúde do Sistema de TODAS as lojas (administrador geral): roda a verificação em cada loja, corrige o que é seguro e devolve o resumo por loja e os avisos recentes de toda a plataforma.",
+    request: z.object({}),
+    response: z.object({ stores: z.array(z.object({ storeId: z.number(), storeName: z.string(), openCount: z.number(), criticalCount: z.number(), fixedNow: z.number() })), events: z.array(healthEventShape) }),
+    async handler(ctx) {
+      const db = ctx.db<typeof schema>();
+      const stores = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const summary = [];
+      for (const s of stores) {
+        const { fixed } = await runStoreHealthChecks(db, s);
+        const evs = await listHealthEventsMapped(db, s.id, 200);
+        summary.push({ storeId: s.id, storeName: s.name, openCount: evs.filter((e) => e.status === "aberto").length, criticalCount: evs.filter((e) => e.status === "aberto" && e.severity === "critico").length, fixedNow: fixed });
+      }
+      ctx.invalidateQueries();
+      return { stores: summary, events: await listHealthEventsMapped(db, null, 100) };
+    },
+  }),
+
+  resolveHealthEvent: defineAction({
+    description: "Marca um aviso da Saúde do Sistema como resolvido (o lojista já cuidou dele). Não apaga o histórico — o aviso continua registrado como resolvido.",
+    request: z.object({ eventId: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [ev] = await db.select().from(schema.healthEvents).where(eq(schema.healthEvents.id, args.eventId));
+      if (!ev) throw new Error("Aviso não encontrado.");
+      if (args.storeId && ev.storeId !== args.storeId) throw new Error("Este aviso não é desta loja.");
+      await db.update(schema.healthEvents).set({ status: "resolvido", resolvedAt: new Date() }).where(eq(schema.healthEvents.id, args.eventId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  markAiChatHandled: defineAction({
+    description: "O lojista marca uma conversa do Atendimento IA como atendida (depois de assumir o atendimento humano), tirando o aviso de 'chamou o lojista'.",
+    request: z.object({ storeId: z.number().int().positive(), chatId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [chat] = await db.select().from(schema.aiChats).where(eq(schema.aiChats.id, args.chatId));
+      if (!chat || chat.storeId !== args.storeId) throw new Error("Conversa não encontrada nesta loja.");
+      await db.update(schema.aiChats).set({ needsHuman: false, handoffReason: "", updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getCourierReport: defineAction({
+    description: "Relatório simples de entregas por motoboy da loja: entregas de hoje e do mês, valor entregue no mês, taxa por entrega cadastrada e total de taxas do mês, e entregas em andamento.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ couriers: z.array(z.object({ id: z.number(), name: z.string(), active: z.boolean(), feeCents: z.number(), pendingCount: z.number(), todayDeliveries: z.number(), monthDeliveries: z.number(), monthTotalCents: z.number(), monthFeesCents: z.number() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const couriers = await db.select().from(schema.couriers).where(eq(schema.couriers.storeId, args.storeId)).orderBy(asc(schema.couriers.id));
+      const orders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      const now = new Date();
+      const todayKey = now.toDateString();
+      const monthKey = `${now.getFullYear()}-${now.getMonth()}`;
+      return {
+        couriers: couriers.map((c) => {
+          const mine = orders.filter((o) => o.courierId === c.id);
+          const delivered = mine.filter((o) => o.status === "entregue" && o.deliveredAt);
+          const monthDelivered = delivered.filter((o) => { const d = o.deliveredAt!; return `${d.getFullYear()}-${d.getMonth()}` === monthKey; });
+          return {
+            id: c.id, name: c.name, active: c.active, feeCents: c.feeCents,
+            pendingCount: mine.filter((o) => o.status === "saiu").length,
+            todayDeliveries: delivered.filter((o) => o.deliveredAt!.toDateString() === todayKey).length,
+            monthDeliveries: monthDelivered.length,
+            monthTotalCents: monthDelivered.reduce((s, o) => s + o.totalCents, 0),
+            monthFeesCents: monthDelivered.length * c.feeCents,
+          };
+        }),
+      };
+    },
+  }),
+
+} satisfies ActionsModule;

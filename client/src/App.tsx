@@ -1,0 +1,6700 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { fileToBase64 } from "@hatch/space-sdk/client";
+import { actionFields } from "@hatch/space-sdk/fields" with { type: "macro" };
+import {
+ArrowRight,
+BarChart3,
+Calculator,
+Gift,
+Link2,
+Megaphone,
+Monitor,
+Printer,
+Ticket,
+Users,
+Wallet,
+Bike,
+Check,
+ChevronLeft,
+ChevronRight,
+Clock,
+Home,
+LayoutDashboard,
+MapPin,
+Minus,
+PauseCircle,
+Pencil,
+PlayCircle,
+Plus,
+Search,
+Settings,
+ShoppingBag, Trash2, X,
+ChevronDown,
+ChevronUp,
+Heart,
+Send,
+Share2,
+Star,
+Bot,
+GraduationCap,
+Lightbulb,
+QrCode,
+Copy,
+ExternalLink,
+MessageCircle,
+HeartPulse,
+Power,
+TrendingUp,
+Phone
+} from "lucide-react";
+import type { Actions } from "../../server/src/actions";
+import { api, type ApiResponse } from "./api";
+import QRCode from "qrcode";
+
+import smashImg from "./assets/smash.jpg";
+import cheeseImg from "./assets/cheese.jpg";
+import baconImg from "./assets/bacon.webp";
+import comboImg from "./assets/combo.webp";
+import fritasImg from "./assets/fritas.webp";
+import onionImg from "./assets/onion.jpg";
+import refriImg from "./assets/refri.jpg";
+import shakeImg from "./assets/shake.webp";
+
+const FIELDS = actionFields<typeof Actions>();
+
+const DEMO_IMAGES: Record<string, string> = {
+  "demo:smash": smashImg,
+  "demo:cheese": cheeseImg,
+  "demo:bacon": baconImg,
+  "demo:combo": comboImg,
+  "demo:fritas": fritasImg,
+  "demo:onion": onionImg,
+  "demo:refri": refriImg,
+  "demo:shake": shakeImg,
+};
+
+type Store = ApiResponse<typeof api, "listStores">["stores"][number];
+type Menu = ApiResponse<typeof api, "getMenu">;
+type MenuItem = Menu["categories"][number]["items"][number];
+type Order = ApiResponse<typeof api, "listOrders">["orders"][number];
+
+type View =
+  | { kind: "home" }
+  | { kind: "loja"; storeId: number }
+  | { kind: "painel"; storeId: number }
+  | { kind: "atendimento"; storeId: number }
+  | { kind: "social" }
+  | { kind: "motoboy" }
+  | { kind: "dono" };
+
+export function getDeviceKey(): string {
+  try {
+    let k = window.localStorage.getItem("maia-food:device-key");
+    // A chave do aparelho também fica num cookie: se o navegador/aplicativo
+    // apagar o armazenamento comum ao fechar, a chave é recuperada do cookie
+    // em vez de nascer outra — era isso que fazia a sessão salva "sumir".
+    if (!k) k = readCookieValue(DEVICE_KEY_COOKIE);
+    if (!k) k = `dev-${Math.random().toString(36).slice(2, 10)}${Date.now().toString(36)}`;
+    try { window.localStorage.setItem("maia-food:device-key", k); } catch { /* armazenamento comum indisponível: o cookie guarda a chave */ }
+    writeCookieValue(DEVICE_KEY_COOKIE, k);
+    return k;
+  } catch { return "dev-anon"; }
+}
+
+export function fmt(cents: number): string {
+  return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+/** Caminho interno da loja dentro do MaiaFood: o final é o slug dela (ex.: /pizzariadobairro). Usado no endereço interno (#/slug). */
+export function storeLinkPath(slug: string): string {
+  return `/${slug}`;
+}
+
+/** Endereço do MaiaFood confirmado pelo Eduardo: é o endereço público das lojas. */
+export const STORE_DOMAIN = "maiafood.com.br";
+
+/** Link completo da loja, como o cliente recebe: maiafood.com.br/<slug> (ex.: maiafood.com.br/brangus-burguer). */
+export function storeFullLink(slug: string): string {
+  return `${STORE_DOMAIN}/${slug}`;
+}
+
+/** Texto pronto do Compartilhar: convida o cliente a pedir pelo link completo da loja. */
+export function storeShareText(name: string, slug: string): string {
+  return `Peça pelo cardápio da ${name} no MaiaFood! Toque no link ${storeFullLink(slug)} para abrir direto o cardápio e fazer o seu pedido.`;
+}
+
+/**
+ * Número pronto para link do WhatsApp (wa.me): o WhatsApp EXIGE o formato
+ * internacional completo (código do país + DDD + número). Era aqui que o envio
+ * do pedido para a loja quebrava no celular: o checkout montava o link só com
+ * DDD + número (a Brangus, por exemplo, está salva como 43988238587) e o
+ * WhatsApp lia "43" como código de outro país, abrindo erro de número
+ * inválido — o cliente tocava e não conseguia mandar. Se o número já veio com
+ * o 55 do Brasil, mantém; se tem só DDD + número (10 ou 11 dígitos), coloca o
+ * 55 na frente; qualquer outro formato volta só com os dígitos.
+ */
+export function waIntlPhone(raw: string): string {
+  const d = (raw ?? "").replace(/\D/g, "");
+  if (!d) return "";
+  if (d.startsWith("55") && (d.length === 12 || d.length === 13)) return d;
+  if (d.length === 10 || d.length === 11) return `55${d}`;
+  return d;
+}
+
+/** Telefone brasileiro legível para mostrar na tela: (43) 98823-8587. */
+export function fmtPhoneBR(raw: string): string {
+  let d = (raw ?? "").replace(/\D/g, "");
+  if ((d.length === 12 || d.length === 13) && d.startsWith("55")) d = d.slice(2);
+  if (d.length === 11) return `(${d.slice(0, 2)}) ${d.slice(2, 7)}-${d.slice(7)}`;
+  if (d.length === 10) return `(${d.slice(0, 2)}) ${d.slice(2, 6)}-${d.slice(6)}`;
+  return raw;
+}
+
+/**
+ * Copia um texto de verdade: tenta a área de transferência do aparelho e, se o
+ * ambiente bloquear (acontece dentro de aplicativos), usa o método antigo de
+ * selecionar um campo temporário. Só devolve true quando a cópia aconteceu —
+ * nada de mostrar "copiado" sem ter copiado.
+ */
+/**
+ * Cópia SÍNCRONA, dentro do próprio toque: é o método que funciona dentro do
+ * aplicativo no celular. A área de transferência moderna (navigator.clipboard)
+ * costuma ser bloqueada dentro de aplicativo/quadro, e esperar ela falhar
+ * (await) consome o toque do usuário — quando o método antigo finalmente
+ * rodava, o aparelho já não aceitava mais a cópia. Por isso a ordem inverteu:
+ * primeiro este método, no mesmo instante do toque; a área moderna é só
+ * reserva. Só devolve true quando a cópia aconteceu de verdade.
+ */
+export function copyTextSync(text: string): boolean {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.left = "0";
+    ta.style.top = "0";
+    ta.style.opacity = "0.01";
+    ta.style.fontSize = "16px";
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (copyTextSync(text)) return true;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch { /* bloqueado neste ambiente também */ }
+  return false;
+}
+
+export type ShareOutcome = "shared" | "cancelled" | "unsupported" | "blocked";
+
+/** A folha de compartilhamento existe neste aparelho/ambiente? (Dentro do aplicativo no Android ela normalmente NÃO existe para a página.) */
+export function nativeShareSupported(): boolean {
+  try {
+    const nav = navigator as Navigator & { share?: unknown };
+    return typeof nav.share === "function";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Compartilha usando a folha de compartilhamento do próprio aparelho.
+ * Chama navigator.share NA HORA (sem await antes — a folha só abre dentro do
+ * toque do usuário) e distingue os desfechos, porque cada um pede um aviso
+ * diferente na tela: compartilhou, a pessoa fechou a folha (ela ABRIU),
+ * o ambiente não oferece compartilhar, ou o aplicativo bloqueou a abertura.
+ */
+export function shareTextNative(title: string, text: string): Promise<ShareOutcome> {
+  const nav = navigator as Navigator & { share?: (data: { title?: string; text?: string }) => Promise<void> };
+  if (typeof nav.share !== "function") return Promise.resolve("unsupported");
+  let p: Promise<void>;
+  try {
+    p = nav.share({ title, text });
+  } catch {
+    return Promise.resolve("blocked");
+  }
+  return p.then(
+    () => "shared" as const,
+    (e: unknown) => ((e as { name?: string } | null)?.name === "AbortError" ? "cancelled" as const : "blocked" as const),
+  );
+}
+
+/** Aviso honesto sobre o alcance do link hoje. */
+export const LINK_STATUS_NOTE =
+  "Hoje, dentro do MaiaFood, tocar no seu link abre direto o seu cardápio: o cliente monta o pedido e ele chega no seu painel. O endereço completo da sua loja é maiafood.com.br seguido do seu final — é esse endereço completo que vai nos botões Copiar Link e Compartilhar. Para qualquer cliente abrir esse endereço pelo WhatsApp fora do aplicativo, o MaiaFood precisa ser publicado no endereço maiafood.com.br — essa é a próxima etapa; até lá, fora do aplicativo ele ainda não abre.";
+
+/** "27,90" / "27.90" / "R$ 27,90" -> cents, or null when unparseable. */
+export function parseBRL(raw: string): number | null {
+  const cleaned = raw.replace(/[^\d.,]/g, "").replace(/\./g, "").replace(",", ".");
+  if (!cleaned) return null;
+  const value = Number(cleaned);
+  if (!Number.isFinite(value) || value < 0) return null;
+  return Math.round(value * 100);
+}
+
+export function itemImage(item: { imageKey: string | null; imageUrl: string | null }): string | null {
+  if (item.imageUrl) return item.imageUrl;
+  if (item.imageKey && DEMO_IMAGES[item.imageKey]) return DEMO_IMAGES[item.imageKey]!;
+  return null;
+}
+
+/**
+ * Prepara a foto escolhida (tirada na câmera ou puxada da galeria) para enviar.
+ * Era AQUI que a foto do item quebrava no celular, por dois motivos reais:
+ * (1) muita galeria/câmera de celular salva em HEIC/HEIF, formato que o
+ * servidor recusa — a foto "não ia" nunca; (2) foto de câmera moderna passa
+ * fácil de 5 MB e o servidor recusava por tamanho. A correção converte a foto
+ * no próprio aparelho, desenhando no canvas e regravando como JPEG de no
+ * máximo 1600px (qualidade 0,85): HEIC vira JPEG, foto gigante vira foto leve,
+ * e o envio passa sempre. Foto JPG/PNG/WebP já leve vai direto, sem recomprimir.
+ * Se o aparelho não conseguir nem ler a foto, o erro diz isso com todas as
+ * letras em vez de fingir que enviou.
+ */
+export async function preparePhotoUpload(file: File): Promise<{ dataBase64: string; mimeType: string }> {
+  const accepted = file.type === "image/jpeg" || file.type === "image/png" || file.type === "image/webp";
+  if (accepted && file.size <= 2_500_000) return fileToBase64(file);
+  const MAX_SIDE = 1600;
+  let bitmap: ImageBitmap | null = null;
+  let objectUrl = "";
+  try {
+    let width = 0;
+    let height = 0;
+    let draw: (c: CanvasRenderingContext2D, w: number, h: number) => void = () => undefined;
+    if (typeof createImageBitmap === "function") {
+      try { bitmap = await createImageBitmap(file); } catch { bitmap = null; }
+    }
+    if (bitmap) {
+      width = bitmap.width;
+      height = bitmap.height;
+      const b = bitmap;
+      draw = (c, w, h) => c.drawImage(b, 0, 0, w, h);
+    } else {
+      objectUrl = URL.createObjectURL(file);
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = () => reject(new Error("decode"));
+        el.src = objectUrl;
+      });
+      width = img.naturalWidth;
+      height = img.naturalHeight;
+      draw = (c, w, h) => c.drawImage(img, 0, 0, w, h);
+    }
+    if (!width || !height) throw new Error("decode");
+    const scale = Math.min(1, MAX_SIDE / Math.max(width, height));
+    const w = Math.max(1, Math.round(width * scale));
+    const h = Math.max(1, Math.round(height * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const c2d = canvas.getContext("2d");
+    if (!c2d) throw new Error("canvas");
+    c2d.fillStyle = "#ffffff";
+    c2d.fillRect(0, 0, w, h);
+    draw(c2d, w, h);
+    const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.85));
+    if (!blob) throw new Error("canvas");
+    return await fileToBase64(blob);
+  } catch {
+    // Não deu para converter: se o formato já era aceito, manda o original;
+    // se era um formato que o aparelho não leu (ex.: HEIC sem suporte), avisa
+    // de verdade em vez de deixar a foto sumir em silêncio.
+    if (accepted) return fileToBase64(file);
+    throw new Error("Não consegui ler esta foto neste aparelho. Tente outra foto da galeria, de preferência JPG ou PNG.");
+  } finally {
+    if (bitmap) bitmap.close();
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/** Item aparece no cardápio do cliente agora? Respeita exibição delivery, dias ativos e horário específico. */
+export function itemVisibleNow(item: MenuItem): boolean {
+  if (!item.showDelivery) return false;
+  if (item.activeDays.trim()) {
+    const days = item.activeDays.split(",").map((d) => Number(d.trim()));
+    if (!days.includes(new Date().getDay())) return false;
+  }
+  if (item.specificHours && item.specificStart && item.specificEnd) {
+    const now = new Date();
+    const cur = now.getHours() * 60 + now.getMinutes();
+    const [sh = 0, sm = 0] = item.specificStart.split(":").map(Number);
+    const [eh = 0, em = 0] = item.specificEnd.split(":").map(Number);
+    const start = sh * 60 + sm;
+    const end = eh * 60 + em;
+    const inside = end >= start ? cur >= start && cur <= end : cur >= start || cur <= end;
+    if (!inside) return false;
+  }
+  return true;
+}
+
+const inputCls =
+  "w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-base text-[var(--text)] outline-none focus:border-[var(--accent)]";
+const labelCls = "block text-sm font-semibold text-[var(--text)] mb-1";
+const btnPrimary =
+  "inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display font-bold text-[var(--on-accent)] disabled:opacity-50";
+const btnGhost =
+  "inline-flex items-center justify-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 font-semibold text-[var(--text)] disabled:opacity-50";
+
+export const LS_STORE_KEY = "maia-food:current-store-id";
+export function readSavedStoreId(): number | null {
+  try { const v = window.localStorage.getItem(LS_STORE_KEY); const n = v ? Number(v) : NaN; if (Number.isFinite(n) && n > 0) return n; } catch { /* tenta o cookie abaixo */ }
+  // Espelho em cookie: se o armazenamento comum foi apagado ao fechar o app,
+  // o id da loja conectada ainda é recuperado daqui.
+  const c = readCookieValue(LS_STORE_ID_COOKIE);
+  const n = c ? Number(c) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+export function saveCurrentStoreId(id: number | null) {
+  try { if (id) window.localStorage.setItem(LS_STORE_KEY, String(id)); else window.localStorage.removeItem(LS_STORE_KEY); } catch { /* armazenamento indisponível */ }
+  writeCookieValue(LS_STORE_ID_COOKIE, id ? String(id) : "");
+}
+
+/* -------- Sessão durável: fechar o app NÃO desloga --------
+   A sessão principal NÃO mora no aparelho: ela fica no servidor amarrada à
+   CONTA de quem está usando o Muse (o runtime identifica a pessoa em toda
+   chamada — ver getViewerSession no servidor e o passo 1 da restauração no
+   App). Isso porque localStorage, cookie e IndexedDB moram na MESMA partição
+   de armazenamento do navegador/WebView: quando o celular limpa essa partição
+   ao fechar o app, as três cópias somem juntas — foi o que derrubou as duas
+   correções anteriores no aparelho do Eduardo, mesmo com o token conferindo
+   certo no servidor. A conta não some: entrou uma vez, reabrir cai direto no
+   painel; só o botão Sair desamarra.
+   Como reserva (contextos sem identificação, ex.: link compartilhado), segue
+   o token do aparelho guardado em TRÊS lugares (localStorage, cookie e
+   IndexedDB) e conferido no servidor, que guarda só o resumo (hash) dele.
+   Três cuidados fazem a reserva sobreviver o melhor possível:
+   (1) o servidor procura a sessão PELO TOKEN, não só pela chave do aparelho —
+   se o aparelho perde a chave antiga, a sessão é reamarrada à chave nova;
+   (2) a chave do aparelho e o id da loja também ficam espelhados em cookie;
+   (3) o nome do cookie não tem ":" (nome com ":" o navegador recusa em
+   silêncio) e, ao ler o token de qualquer lugar, ele é regravado em todos.
+   A sessão só acaba quando a pessoa toca em Sair. */
+const LS_STORE_TOKEN_KEY = "maia-food:store-session-token";
+const LS_COURIER_TOKEN_KEY = "maia-food:courier-session-token";
+const LS_STORE_ID_COOKIE = "maia-food-current-store-id";
+const DEVICE_KEY_COOKIE = "maia-food-device-key";
+const SESSION_COOKIE_MS = 400 * 24 * 60 * 60 * 1000;
+
+/** Nome de cookie válido para uma chave de armazenamento: nome de cookie NÃO
+    pode ter ":" (é caractere separador) — com ":" o navegador recusa o cookie
+    em silêncio e aquela cópia da sessão nunca era salva de verdade. */
+function cookieNameFor(key: string): string {
+  return key.replace(/:/g, "-");
+}
+
+function readLocalValue(key: string): string {
+  try { return window.localStorage.getItem(key) ?? ""; } catch { return ""; }
+}
+function writeLocalValue(key: string, value: string) {
+  try { if (value) window.localStorage.setItem(key, value); else window.localStorage.removeItem(key); } catch { /* armazenamento indisponível neste aparelho */ }
+}
+function readCookieValue(name: string): string {
+  try {
+    const prefix = `${name}=`;
+    for (const part of document.cookie.split(";")) {
+      const p = part.trim();
+      if (p.startsWith(prefix)) return decodeURIComponent(p.slice(prefix.length));
+    }
+  } catch { /* cookies indisponíveis neste aparelho */ }
+  return "";
+}
+function writeCookieValue(name: string, value: string) {
+  try {
+    if (value) {
+      const exp = new Date(Date.now() + SESSION_COOKIE_MS).toUTCString();
+      document.cookie = `${name}=${encodeURIComponent(value)}; expires=${exp}; path=/; SameSite=Lax`;
+    } else {
+      document.cookie = `${name}=; expires=Thu, 01 Jan 1970 00:00:00 GMT; path=/; SameSite=Lax`;
+    }
+  } catch { /* cookies indisponíveis neste aparelho */ }
+}
+function idbOpen(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    try {
+      if (!("indexedDB" in window)) { resolve(null); return; }
+      const req = window.indexedDB.open("maia-food", 1);
+      req.onupgradeneeded = () => { try { req.result.createObjectStore("kv"); } catch { /* o banco já existia */ } };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+      req.onblocked = () => resolve(null);
+    } catch { resolve(null); }
+  });
+}
+async function idbGetValue(key: string): Promise<string> {
+  const db = await idbOpen();
+  if (!db) return "";
+  return new Promise((resolve) => {
+    try {
+      const req = db.transaction("kv", "readonly").objectStore("kv").get(key);
+      req.onsuccess = () => resolve(typeof req.result === "string" ? req.result : "");
+      req.onerror = () => resolve("");
+    } catch { resolve(""); }
+  });
+}
+async function idbSetValue(key: string, value: string): Promise<void> {
+  const db = await idbOpen();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction("kv", "readwrite");
+      const store = tx.objectStore("kv");
+      if (value) store.put(value, key); else store.delete(key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch { resolve(); }
+  });
+}
+
+/** Lê o token da sessão (da loja ou do motoboy) de qualquer um dos guardados do aparelho; achando em qualquer lugar, regrava em TODOS — a redundância se conserta sozinha em vez de ir se perdendo. */
+export async function readSessionToken(kind: "store" | "courier"): Promise<string> {
+  const key = kind === "store" ? LS_STORE_TOKEN_KEY : LS_COURIER_TOKEN_KEY;
+  const token = readLocalValue(key) || readCookieValue(cookieNameFor(key)) || (await idbGetValue(key));
+  if (token) {
+    writeLocalValue(key, token);
+    writeCookieValue(cookieNameFor(key), token);
+    void idbSetValue(key, token);
+  }
+  return token;
+}
+
+/** Guarda o token da sessão nos três lugares do aparelho (ou apaga de todos, com token vazio). */
+export function saveSessionToken(kind: "store" | "courier", token: string) {
+  const key = kind === "store" ? LS_STORE_TOKEN_KEY : LS_COURIER_TOKEN_KEY;
+  writeLocalValue(key, token);
+  writeCookieValue(cookieNameFor(key), token);
+  void idbSetValue(key, token);
+}
+
+/** Entrou na loja (login, cadastro ou toque em Entrar): salva a sessão durável neste aparelho. */
+export async function persistStoreSession(storeId: number) {
+  saveCurrentStoreId(storeId);
+  try {
+    const r = await api.rememberStoreSession({ deviceKey: getDeviceKey(), storeId });
+    saveSessionToken("store", r.token);
+  } catch { /* sem rede agora: o id salvo no aparelho continua valendo para entrar desta vez */ }
+}
+
+/** Saiu da loja (botão Sair): encerra a sessão salva em todos os lugares, aparelho e servidor. */
+export async function clearStoreSession() {
+  const token = await readSessionToken("store");
+  saveCurrentStoreId(null);
+  saveSessionToken("store", "");
+  try { await api.forgetStoreSession({ deviceKey: getDeviceKey(), token }); } catch { /* o aparelho já esqueceu a sessão; o servidor limpa quando der */ }
+}
+
+export function App() {
+  const [view, setView] = useState<View>({ kind: "home" });
+  const [restored, setRestored] = useState(false);
+  const stores = useQuery({ queryKey: ["stores"], queryFn: () => api.listStores({}) });
+
+  const goLoja = (storeId: number) => {
+    // Abrir a loja coloca o final do link dela no endereço (#/slug), igual ao link que o lojista divulga.
+    const st = stores.data?.stores.find((s) => s.id === storeId);
+    if (st) { try { window.location.hash = storeLinkPath(st.slug); } catch { /* endereço não editável neste ambiente */ } }
+    setView({ kind: "loja", storeId });
+    window.scrollTo({ top: 0 });
+  };
+  const clearLinkHash = () => {
+    try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch { /* endereço não editável neste ambiente */ }
+  };
+  const goPainel = (storeId: number) => {
+    clearLinkHash();
+    // Entrar salva a sessão durável: fechar o app e reabrir volta direto para cá.
+    void persistStoreSession(storeId);
+    setView({ kind: "painel", storeId });
+    window.scrollTo({ top: 0 });
+  };
+  const exitToHome = () => {
+    clearLinkHash();
+    // Sair é a ÚNICA coisa que encerra a sessão: apaga o token do aparelho e do servidor.
+    void clearStoreSession();
+    setView({ kind: "home" });
+    window.scrollTo({ top: 0 });
+  };
+
+  // Ao reabrir o Maia Food: se o endereço traz o link de uma loja (#/slug), cai direto no
+  // cardápio dela; senão, volta direto para o painel da loja conectada neste aparelho —
+  // fechar o aplicativo NÃO desloga; a sessão só acaba no botão Sair.
+  useEffect(() => {
+    if (restored) return;
+    if (!stores.data) return;
+    const storeList = stores.data.stores;
+    let cancelled = false;
+    void (async () => {
+      const hashSlug = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase();
+      if (hashSlug) {
+        const linked = storeList.find((s) => s.slug === hashSlug);
+        if (linked) {
+          if (!cancelled) { setRestored(true); setView({ kind: "loja", storeId: linked.id }); }
+          return;
+        }
+      }
+      // 1) Sessão amarrada à CONTA de quem está usando: o servidor identifica a
+      //    pessoa pelo próprio Muse a cada abertura, sem depender de NADA
+      //    guardado no aparelho. É ela que resolve o "fecha o app e cai no
+      //    login de novo" de verdade: localStorage, cookie e IndexedDB moram
+      //    na mesma partição do navegador/WebView e somem JUNTOS quando o
+      //    celular limpa o armazenamento — a conta, não. Só o Sair desamarra.
+      try {
+        const v = await api.getViewerSession({});
+        if (cancelled) return;
+        if (v.storeId && storeList.some((s) => s.id === v.storeId)) {
+          // Regrava também as cópias do aparelho (token/id), para elas voltarem
+          // a acompanhar a sessão da conta.
+          void persistStoreSession(v.storeId);
+          saveCurrentStoreId(v.storeId);
+          setRestored(true);
+          setView({ kind: "painel", storeId: v.storeId });
+          return;
+        }
+        if (v.courierId) { setRestored(true); setView({ kind: "motoboy" }); return; }
+      } catch { /* sem rede agora: tenta as cópias guardadas no aparelho */ }
+      if (cancelled) return;
+      // 2) Sessão durável do aparelho (token conferido no servidor): reserva da
+      //    sessão da conta, para contextos em que o servidor não identifica a
+      //    pessoa (ex.: cópia aberta por link compartilhado).
+      const token = await readSessionToken("store");
+      if (token) {
+        try {
+          const r = await api.resumeStoreSession({ deviceKey: getDeviceKey(), token });
+          if (r.storeId && storeList.some((s) => s.id === r.storeId)) {
+            if (!cancelled) { saveCurrentStoreId(r.storeId); setRestored(true); setView({ kind: "painel", storeId: r.storeId }); }
+            return;
+          }
+        } catch { /* sem rede agora: tenta o que está salvo só no aparelho */ }
+      }
+      if (cancelled) return;
+      // 3) Loja salva só neste aparelho (aparelhos de antes desta correção): entra
+      //    nela e já deixa a sessão durável gravada para as próximas aberturas.
+      const savedId = readSavedStoreId();
+      if (savedId && storeList.some((s) => s.id === savedId)) {
+        void persistStoreSession(savedId);
+        setRestored(true);
+        setView({ kind: "painel", storeId: savedId });
+        return;
+      }
+      if (savedId) saveCurrentStoreId(null);
+      setRestored(true);
+      // 4) Sem loja conectada, mas com motoboy conectado neste aparelho: reabre no painel dele.
+      if (readCourierSession()) { setView({ kind: "motoboy" }); return; }
+      const courierToken = await readSessionToken("courier");
+      if (!cancelled && courierToken) setView({ kind: "motoboy" });
+    })();
+    return () => { cancelled = true; };
+  }, [restored, stores.data]);
+
+  const savedStore = (() => {
+    const id = view.kind === "painel" ? view.storeId : readSavedStoreId();
+    return id ? (stores.data?.stores.find((s) => s.id === id) ?? null) : null;
+  })();
+
+  return (
+    <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
+      {view.kind === "painel" ? (
+        /* Dentro do painel da loja o topo fica limpo: só a marca MaiaFood, sem a
+           barra Início/Rede social/Painel do dono e sem o nome da loja repetido.
+           Rede social e Painel do dono continuam na tela inicial (fora do painel). */
+        <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
+          <div className="mx-auto flex max-w-5xl items-center px-4 py-2.5">
+            <span className="font-display text-lg font-black tracking-tight text-[var(--text)]">Maia<span className="text-[var(--accent)]">Food</span></span>
+          </div>
+        </header>
+      ) : (
+      <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
+        <nav className="mx-auto flex max-w-5xl flex-wrap items-center gap-2 px-4 py-2" aria-label="Navegação principal">
+          <button
+            type="button"
+            onClick={() => setView({ kind: "home" })}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 font-display text-sm font-bold ${view.kind === "home" ? "bg-[var(--ink)] text-[var(--on-ink)]" : "text-[var(--dim)]"}`}
+          >
+            <Home size={16} /> Início
+          </button>
+          <button
+            type="button"
+            onClick={() => setView({ kind: "social" })}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 font-display text-sm font-bold ${view.kind === "social" ? "bg-[var(--ink)] text-[var(--on-ink)]" : "text-[var(--dim)]"}`}
+          >
+            <Megaphone size={16} /> Rede social
+          </button>
+          <button
+            type="button"
+            onClick={() => setView({ kind: "dono" })}
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 font-display text-sm font-bold ${view.kind === "dono" ? "bg-[var(--ink)] text-[var(--on-ink)]" : "text-[var(--dim)]"}`}
+          >
+            <LayoutDashboard size={16} /> Painel do dono
+          </button>
+          {view.kind === "loja" && (
+            <span className="ml-auto truncate text-sm font-semibold text-[var(--dim)]">
+              {stores.data?.stores.find((s) => s.id === view.storeId)?.name ?? ""}
+            </span>
+          )}
+        </nav>
+      </header>
+      )}
+
+      <main className="mx-auto max-w-5xl px-4 pb-10">
+        {view.kind === "home" && (
+          <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={savedStore} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} />
+        )}
+        {view.kind === "loja" && <LojaView storeId={view.storeId} onPainel={() => goPainel(view.storeId)} onAtendimento={() => { setView({ kind: "atendimento", storeId: view.storeId }); window.scrollTo({ top: 0 }); }} />}
+        {view.kind === "atendimento" && <AiChatView storeId={view.storeId} onBack={() => goLoja(view.storeId)} />}
+        {view.kind === "painel" && (
+          <PainelView
+            storeId={view.storeId}
+            stores={stores.data?.stores ?? []}
+            onSelectStore={goPainel}
+            onLoja={() => goLoja(view.storeId)}
+            onExit={exitToHome}
+          />
+        )}
+        {view.kind === "social" && <SocialFeedView onLoja={goLoja} />}
+        {view.kind === "motoboy" && <CourierView />}
+        {view.kind === "dono" && <DonoView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} />}
+      </main>
+    </div>
+  );
+}
+
+/* ---------------------------------- Home ---------------------------------- */
+
+const MODULES_NOW = ["Cardápio online com fotos", "Sacola e pedido pelo WhatsApp", "Painel de pedidos + PDV para criar pedido manual", "Mesas, caixa e relatórios da loja", "Cupons, fidelidade/cashback e disparos WhatsApp", "Configurações completas + área de integração iFood", "Várias lojas, cada uma com seu link"];
+const MODULES_SOON = ["Conexão real com iFood (requer conta parceiro/API)", "App na Play Store e publicação no Google"];
+
+export const PLAN_TIERS = [
+  { key: "gratis" as const, label: "Grátis", rangeLabel: "Até R$ 2.000/mês de faturamento", feeCents: 0 as number | null, features: ["Cardápio online com link próprio", "Sacola e pedido pelo WhatsApp", "Painel de pedidos e pausar itens"] },
+  { key: "essencial" as const, label: "Essencial", rangeLabel: "Acima de R$ 2.000 até R$ 5.000/mês de faturamento", feeCents: 6000 as number | null, features: ["Tudo do Grátis", "PDV, mesas e caixa", "Cupons e relatórios da loja"] },
+  { key: "profissional" as const, label: "Profissional", rangeLabel: "Acima de R$ 5.000 até R$ 100.000/mês de faturamento", feeCents: 10000 as number | null, features: ["Tudo do Essencial", "Fidelidade/cashback e disparos WhatsApp", "Contas, DRE e gestão completa"] },
+  { key: "sob_consulta" as const, label: "Sob consulta", rangeLabel: "Acima de R$ 100.000/mês de faturamento", feeCents: null as number | null, features: ["Tudo do Profissional", "Valor a combinar com o Maia Food", "Condições definidas pelo dono da plataforma"] },
+];
+
+export function planForSalesClient(monthSalesCents: number) {
+  if (monthSalesCents <= 200000) return PLAN_TIERS[0]!;
+  if (monthSalesCents <= 500000) return PLAN_TIERS[1]!;
+  if (monthSalesCents <= 10000000) return PLAN_TIERS[2]!;
+  return PLAN_TIERS[3]!;
+}
+
+export function planLabel(key: string): string {
+  if (key === "basico") return "Grátis";
+  if (key === "completo") return "Profissional";
+  return PLAN_TIERS.find((t) => t.key === key)?.label ?? "Grátis";
+}
+
+/** Entrar numa loja que já existe: só e-mail, WhatsApp ou CPF/CNPJ cadastrado — sem senha. */
+export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [found, setFound] = useState<{ id: number; name: string }[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [showRecovery, setShowRecovery] = useState(false);
+  const [recoveryMsg, setRecoveryMsg] = useState("");
+  const [recoveryStore, setRecoveryStore] = useState<{ id: number; name: string } | null>(null);
+  const [newPassword, setNewPassword] = useState("");
+  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const search = async () => {
+    setError(""); setFound([]);
+    const idf = identifier.trim();
+    if (idf.length < 3) { setError("Digite o e-mail, o WhatsApp ou o CPF/CNPJ que você usou no cadastro da loja."); return; }
+    setSearching(true);
+    try {
+      const r = await api.loginStore({ identifier: idf, password });
+      if (r.stores.length === 1) { onEnter(r.stores[0]!.id); return; }
+      setFound(r.stores.map((s) => ({ id: s.id, name: s.name })));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível entrar agora. Tente de novo.");
+    } finally { setSearching(false); }
+  };
+  const startRecovery = async () => {
+    setRecoveryMsg(""); setRecoveryStore(null);
+    const idf = identifier.trim();
+    if (idf.length < 3) { setRecoveryMsg("Digite acima o e-mail, WhatsApp ou CPF/CNPJ da loja e toque de novo em Esqueci minha senha."); return; }
+    setRecoveryBusy(true);
+    try {
+      const r = await api.requestPasswordReset({ identifier: idf });
+      if (!r.found || !r.storeId) { setRecoveryMsg("Nenhuma loja encontrada com esse dado. Confira e tente de novo."); return; }
+      setRecoveryStore({ id: r.storeId, name: r.storeName });
+      const savedId = readSavedStoreId();
+      if (savedId === r.storeId) {
+        setRecoveryMsg(`Loja encontrada: ${r.storeName}. O envio de e-mail de recuperação ainda não está conectado ao Maia Food — mas esta loja está salva neste aparelho, então você pode criar uma senha nova agora, aqui embaixo.`);
+      } else {
+        setRecoveryMsg(`Loja encontrada: ${r.storeName}. O envio de e-mail de recuperação ainda não está conectado ao Maia Food, então nenhum e-mail foi enviado. Para não ficar travado: entre neste aparelho onde a loja está salva e troque a senha no Perfil, ou fale com o suporte do Maia Food.`);
+      }
+    } catch {
+      setRecoveryMsg("Não foi possível buscar sua loja agora. Tente de novo.");
+    } finally { setRecoveryBusy(false); }
+  };
+  const resetHere = async () => {
+    if (!recoveryStore) return;
+    if (newPassword.length < 4) { setRecoveryMsg("A senha nova precisa de pelo menos 4 caracteres."); return; }
+    setRecoveryBusy(true);
+    try {
+      await api.setStorePassword({ storeId: recoveryStore.id, password: newPassword });
+      onEnter(recoveryStore.id);
+    } catch (e) {
+      setRecoveryMsg(e instanceof Error ? e.message : "Não foi possível salvar a senha nova.");
+    } finally { setRecoveryBusy(false); }
+  };
+  return (
+    <div className="grid gap-3">
+      <div>
+        <label htmlFor="enter-id" className={labelCls}>E-mail, WhatsApp ou CPF/CNPJ da loja</label>
+        <input id="enter-id" {...FIELDS.loginStore.identifier} className={inputCls} value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="Ex.: voce@sualoja.com.br ou (00) 00000-0000" autoComplete="email" />
+      </div>
+      <div>
+        <label htmlFor="enter-pass" className={labelCls}>Senha da loja</label>
+        <input id="enter-pass" {...FIELDS.loginStore.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="A senha que você criou no cadastro" autoComplete="current-password" />
+        <p className="mt-1 text-xs text-[var(--dim)]">Loja antiga, criada antes da senha? Deixe em branco para entrar e crie sua senha depois, no Perfil.</p>
+      </div>
+      {error && <p role="alert" className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+      <button type="button" disabled={searching} onClick={() => void search()} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3.5 font-display text-base font-black text-[var(--on-accent)] disabled:opacity-50">
+        {searching ? "Entrando…" : "Entrar na minha loja"}
+      </button>
+      {found.length > 1 && (
+        <div className="grid gap-2">
+          <p className="text-sm font-semibold">Achamos mais de uma loja com esse dado. Toque na sua para entrar:</p>
+          {found.map((s) => (
+            <button key={s.id} type="button" onClick={() => onEnter(s.id)} className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left font-display font-bold">
+              {s.name} <ChevronRight size={18} className="text-[var(--dim)]" />
+            </button>
+          ))}
+        </div>
+      )}
+      <button type="button" className="text-sm font-semibold text-[var(--accent)] underline underline-offset-2" onClick={() => setShowRecovery(!showRecovery)} aria-expanded={showRecovery}>Esqueci minha senha</button>
+      {showRecovery && (
+        <div className="grid gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-4">
+          <p className="text-sm font-semibold">Recuperar senha</p>
+          <p className="text-sm text-[var(--dim)]">Confira o e-mail, WhatsApp ou CPF/CNPJ no campo acima e toque no botão abaixo. Sem fingimento: se o envio de e-mail não estiver conectado, a gente te fala na hora.</p>
+          <button type="button" disabled={recoveryBusy} onClick={() => void startRecovery()} className={btnGhost}>{recoveryBusy ? "Buscando…" : "Buscar minha loja para recuperar"}</button>
+          {recoveryMsg && <p role="status" className="text-sm font-semibold">{recoveryMsg}</p>}
+          {recoveryStore && readSavedStoreId() === recoveryStore.id && (
+            <div className="grid gap-2">
+              <label htmlFor="rec-new-pass" className={labelCls}>Senha nova</label>
+              <input id="rec-new-pass" {...FIELDS.setStorePassword.password} type="password" className={inputCls} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" />
+              <button type="button" disabled={recoveryBusy} onClick={() => void resetHere()} className={btnPrimary}>Salvar senha nova e entrar</button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Cadastro de loja bem simples: só nome, e-mail, CPF ou CNPJ e WhatsApp da loja. Ao criar, cai direto no painel da loja. */
+export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (id: number) => void; compact?: boolean; byOwner?: boolean }) {
+  const queryClient = useQueryClient();
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [taxId, setTaxId] = useState("");
+  const [whatsapp, setWhatsapp] = useState("");
+  const [password, setPassword] = useState("");
+  const [password2, setPassword2] = useState("");
+  const [error, setError] = useState("");
+  const [duplicate, setDuplicate] = useState<{ id: number; name: string } | null>(null);
+  const [checking, setChecking] = useState(false);
+  const create = useMutation({
+    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), password, createdByOwner: Boolean(byOwner) }),
+    onSuccess: (result) => {
+      queryClient.invalidateQueries({ queryKey: ["stores"] });
+      queryClient.invalidateQueries({ queryKey: ["owner-overview"] });
+      onCreated(result.id);
+    },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível criar a loja. Tente de novo."),
+  });
+  const checkDuplicateThenCreate = async () => {
+    setChecking(true); setDuplicate(null);
+    try {
+      for (const idf of [email.trim(), whatsapp.trim(), taxId.trim()]) {
+        if (idf.trim().length < 3) continue;
+        const r = await api.findStoresForLogin({ identifier: idf.trim() });
+        if (r.stores.length > 0) {
+          setDuplicate({ id: r.stores[0]!.id, name: r.stores[0]!.name });
+          setError(`Esta loja já existe: ${r.stores[0]!.name}. Você não precisa criar de novo — entre nela pelo botão abaixo.`);
+          return;
+        }
+      }
+      create.mutate();
+    } catch {
+      create.mutate();
+    } finally { setChecking(false); }
+  };
+  return (
+    <form
+      onSubmit={(e) => {
+        e.preventDefault();
+        setError("");
+        if (!name.trim()) { setError("Digite o nome da sua loja."); return; }
+        if (!email.trim() || !email.includes("@")) { setError("Digite um e-mail válido — é com ele que você acessa a loja."); return; }
+        const taxDigits = taxId.replace(/\D/g, "");
+        if (taxDigits.length !== 11 && taxDigits.length !== 14) { setError("Digite o CPF (11 números) ou o CNPJ (14 números) da loja."); return; }
+        if (whatsapp.replace(/\D/g, "").length < 10) { setError("Digite o WhatsApp da loja com DDD — é o telefone que recebe os pedidos."); return; }
+        if (password.length < 4) { setError("Crie uma senha com pelo menos 4 caracteres — é com ela que você entra na sua loja depois."); return; }
+        if (password !== password2) { setError("As senhas não são iguais. Digite a mesma senha nos dois campos."); return; }
+        void checkDuplicateThenCreate();
+      }}
+      className="grid gap-3"
+    >
+      <div>
+        <label htmlFor="cs-name" className={labelCls}>Nome da loja *</label>
+        <input id="cs-name" {...FIELDS.createStore.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pizzaria do Bairro" autoComplete="organization" />
+      </div>
+      <div>
+        <label htmlFor="cs-email" className={labelCls}>E-mail *</label>
+        <input id="cs-email" {...FIELDS.createStore.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@sualoja.com.br" autoComplete="email" />
+      </div>
+      <div className={compact ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
+        <div>
+          <label htmlFor="cs-pass" className={labelCls}>Senha para entrar na loja *</label>
+          <input id="cs-pass" {...FIELDS.createStore.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" />
+        </div>
+        <div>
+          <label htmlFor="cs-pass2" className={labelCls}>Repita a senha *</label>
+          <input id="cs-pass2" type="password" className={inputCls} value={password2} onChange={(e) => setPassword2(e.target.value)} placeholder="A mesma senha de novo" autoComplete="new-password" />
+        </div>
+      </div>
+      <div className={compact ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
+        <div>
+          <label htmlFor="cs-tax" className={labelCls}>CPF ou CNPJ *</label>
+          <input id="cs-tax" {...FIELDS.createStore.taxId} className={inputCls} value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="Só números" inputMode="numeric" />
+        </div>
+        <div>
+          <label htmlFor="cs-wa" className={labelCls}>WhatsApp / telefone da loja *</label>
+          <input id="cs-wa" {...FIELDS.createStore.whatsapp} className={inputCls} value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="(00) 00000-0000" inputMode="tel" autoComplete="tel" />
+        </div>
+      </div>
+      {error && <p role="alert" className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+      {duplicate && (
+        <button type="button" onClick={() => onCreated(duplicate.id)} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3.5 font-display text-base font-black text-[var(--on-accent)]">
+          Entrar na minha loja: {duplicate.name}
+        </button>
+      )}
+      <button type="submit" disabled={create.isPending || checking} className={`${btnPrimary} w-full py-3.5 text-base`}>
+        {create.isPending || checking ? "Criando sua loja…" : "Criar minha loja — é grátis"}
+      </button>
+      <p className="text-center text-xs text-[var(--dim)]">Sem foto da loja, sem complicação. A loja nova entra em análise rápida do Maia Food (aprovação): você já monta o cardápio e ela aparece no marketplace e recebe pedidos depois de aprovada. O plano começa Grátis.</p>
+    </form>
+  );
+}
+
+function HomeView({
+  stores,
+  loading,
+  onLoja,
+  onPainel,
+  onStoreCreated,
+  savedStore,
+  onExit,
+  onMotoboy,
+}: {
+  stores: Store[];
+  loading: boolean;
+  onLoja: (id: number) => void;
+  onPainel: (id: number) => void;
+  onStoreCreated: (id: number) => void;
+  savedStore?: Store | null;
+  onExit?: () => void;
+  onMotoboy?: () => void;
+}) {
+  const demo = stores.find((s) => s.approvalStatus === "aprovada") ?? stores[0];
+  const [storeSearch, setStoreSearch] = useState("");
+  return (
+    <div>
+      {savedStore && (
+        <section className="mt-4 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-5">
+          <p className="text-sm font-semibold text-[var(--dim)]">Sua loja está conectada neste aparelho: pode fechar o aplicativo e voltar quando quiser, que você cai direto no painel — sem digitar e-mail e senha de novo. A sessão só acaba se você tocar em Sair.</p>
+          <button type="button" onClick={() => onPainel(savedStore.id)} className="mt-3 flex w-full items-center justify-between rounded-2xl bg-[var(--accent)] px-5 py-4 text-left font-display text-xl font-black text-[var(--on-accent)]">
+            Entrar na minha loja: {savedStore.name} <ArrowRight size={22} />
+          </button>
+          {onExit && <button type="button" onClick={onExit} className="mt-2 text-sm font-semibold text-[var(--dim)] underline underline-offset-2">Sair desta loja neste aparelho</button>}
+        </section>
+      )}
+      <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
+        <h2 className="font-display text-2xl font-black">Já tenho loja — entrar</h2>
+        <p className="mt-1 max-w-xl text-[var(--dim)]">Já criou sua loja uma vez? Entre com o e-mail, o WhatsApp ou o CPF/CNPJ do cadastro e a sua senha — você volta direto para o painel dela. E depois de entrar uma vez, você fica conectado neste aparelho: pode fechar o aplicativo e abrir quando quiser, que cai direto no painel, sem digitar tudo de novo. Só pede o login outra vez se você tocar em Sair.</p>
+        <div className="mt-4 max-w-xl">
+          <EnterStoreForm onEnter={onPainel} />
+        </div>
+      </section>
+      {onMotoboy && (
+        <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--gold)] text-[var(--ink)]"><Bike size={26} /></span>
+            <div className="min-w-0 flex-1">
+              <h2 className="font-display text-xl font-black">Você é motoboy?</h2>
+              <p className="text-sm text-[var(--dim)]">Entre com o seu e-mail e a sua senha e caia direto no seu painel, só com as suas entregas.</p>
+            </div>
+          </div>
+          <button type="button" onClick={onMotoboy} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--ink)] px-5 py-4 font-display text-lg font-black text-[var(--on-ink)]">
+            <Bike size={22} /> Sou motoboy — entrar
+          </button>
+        </section>
+      )}
+      <section className="mt-4 overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)]">
+        <div className="grid gap-0 md:grid-cols-2">
+          <div className="p-6 sm:p-8">
+            <p className="font-display text-sm font-bold uppercase tracking-widest text-[var(--accent)]">Maia Food</p>
+            <h1 className="mt-3 font-display text-4xl font-black leading-[1.05] sm:text-5xl">
+              O delivery da sua loja, com a sua cara — e sem taxa por pedido.
+            </h1>
+            <p className="mt-4 text-base leading-relaxed text-[var(--dim)]">
+              Cardápio online com fotos, sacola, pedido direto no seu WhatsApp e um painel completo para cuidar da
+              loja. Você paga só a mensalidade e vende pelo seu próprio link.
+            </p>
+            <div className="mt-6 flex flex-wrap gap-3">
+              {demo && (
+                <button type="button" onClick={() => onLoja(demo.id)} className={btnPrimary}>
+                  Ver a loja de demonstração <ArrowRight size={18} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" })}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--gold)] px-5 py-3 font-display text-base font-black text-[var(--ink)]"
+              >
+                Criar minha loja
+              </button>
+            </div>
+            <div className="mt-6 flex flex-wrap gap-2 text-sm font-semibold">
+              <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5">Grátis até {fmt(200000)} de vendas/mês</span>
+              <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5">{fmt(6000)}/mês até {fmt(500000)}</span>
+              <span className="rounded-full bg-[var(--gold)] px-3 py-1.5 text-[var(--ink)]">{fmt(10000)}/mês até {fmt(10000000)}</span>
+            </div>
+            <p className="mt-2 text-xs text-[var(--dim)]">A mensalidade acompanha o faturamento do mês da sua loja no Maia Food. Acima de R$ 100.000/mês, valor a combinar.</p>
+          </div>
+          {demo && (
+            <button type="button" onClick={() => onLoja(demo.id)} className="relative block min-h-56 text-left" aria-label="Abrir a loja de demonstração">
+              <img src={smashImg} alt="Lanche da loja de demonstração" className="absolute inset-0 h-full w-full object-cover" />
+              <span className="absolute bottom-3 left-3 rounded-full bg-[var(--ink)]/85 px-3 py-1.5 text-sm font-bold text-[var(--on-ink)]">
+                Toque para abrir o cardápio de exemplo
+              </span>
+            </button>
+          )}
+        </div>
+      </section>
+
+      <section id="criar-loja" className="mt-8 scroll-mt-24 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-6 sm:p-8">
+        <h2 className="font-display text-2xl font-black sm:text-3xl">Criar minha loja</h2>
+        <p className="mt-1 max-w-xl text-[var(--dim)]">
+          Preencha os campos abaixo — nome, e-mail, CPF ou CNPJ, WhatsApp e uma senha — e pronto: sua loja nasce no plano Grátis e você cai direto no painel dela para montar o cardápio.
+        </p>
+        <div className="mt-5 max-w-xl">
+          <CreateStoreForm onCreated={onStoreCreated} />
+        </div>
+      </section>
+
+      <section className="mt-10">
+        <h2 className="font-display text-2xl font-black">Como funciona</h2>
+        <ol className="mt-4 grid gap-4 sm:grid-cols-3">
+          {[
+            ["1", "Cadastre sua loja", "Nome da loja, e-mail, CPF ou CNPJ, WhatsApp da loja e uma senha. Nada além disso para criar."],
+            ["2", "Monte o cardápio", "Categorias, fotos, preços e descrições. Pausou um item? Ele some das vendas na hora, sem excluir."],
+            ["3", "Receba pedidos", "O cliente monta a sacola e o pedido chega no seu WhatsApp e no painel de pedidos da loja."],
+          ].map(([n, title, text]) => (
+            <li key={n} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+              <span className="font-display text-3xl font-black text-[var(--accent)]">{n}</span>
+              <h3 className="mt-2 font-display text-lg font-bold">{title}</h3>
+              <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{text}</p>
+            </li>
+          ))}
+        </ol>
+      </section>
+
+      <section className="mt-10">
+        <h2 className="font-display text-2xl font-black">Marketplace — lojas no MaiaFood</h2>
+        <p className="mt-1 text-[var(--dim)]">Restaurantes aprovados e com loja própria no MaiaFood. Toque em uma loja para ver o cardápio e pedir. Loja nova só aparece aqui depois da aprovação do administrador.</p>
+        <div className="mt-3 max-w-md">
+          <label htmlFor="market-search" className={labelCls}>Buscar restaurante ou tipo de comida</label>
+          <input id="market-search" className={inputCls} value={storeSearch} onChange={(e) => setStoreSearch(e.target.value)} placeholder="Ex.: burger, pizza, nome da loja…" />
+        </div>
+        {loading && <p className="mt-4 text-[var(--dim)]">Carregando lojas…</p>}
+        {!loading && stores.filter((s) => s.approvalStatus === "aprovada").length === 0 && <p className="mt-4 text-[var(--dim)]">Nenhuma loja aprovada ainda. Crie a sua acima — ela aparece aqui assim que for aprovada.</p>}
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {stores.filter((s) => s.approvalStatus === "aprovada").filter((s) => { const q = storeSearch.trim().toLowerCase(); return !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q); }).map((store) => (
+            <article key={store.id} className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
+              <div className="flex items-start justify-between gap-2">
+                <h3 className="font-display text-lg font-black">{store.name}</h3>
+                <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"}`}>{store.isOpen ? "Aberta" : "Fechada"}</span>
+              </div>
+              <p className="mt-1 line-clamp-2 flex-1 text-sm text-[var(--dim)]">{store.description || "Cardápio digital desta loja no MaiaFood."}</p>
+              <p className="mt-2 text-sm text-[var(--dim)]">{store.itemCount} {store.itemCount === 1 ? "item" : "itens"} no cardápio · Entrega {store.deliveryFeeCents === 0 ? "grátis" : fmt(store.deliveryFeeCents)}</p>
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                <button type="button" onClick={() => onLoja(store.id)} className="rounded-xl bg-[var(--accent)] px-3 py-2.5 font-display text-sm font-bold text-[var(--on-accent)]">Ver cardápio</button>
+                <button type="button" onClick={() => onPainel(store.id)} className="rounded-xl border border-[var(--border)] px-3 py-2.5 font-display text-sm font-bold">Painel da loja</button>
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+
+      <section className="mt-10 grid gap-4 md:grid-cols-2">
+        <div className="rounded-2xl bg-[var(--surface-alt)] p-6">
+          <h2 className="font-display text-xl font-black">Já funciona hoje</h2>
+          <ul className="mt-3 space-y-2 text-sm">
+            {MODULES_NOW.map((m) => (
+              <li key={m} className="flex gap-2"><Check size={16} className="mt-0.5 shrink-0 text-[var(--accent)]" /> {m}</li>
+            ))}
+          </ul>
+        </div>
+        <div className="rounded-2xl border border-dashed border-[var(--border)] p-6">
+          <h2 className="font-display text-xl font-black">No roteiro do sistema</h2>
+          <p className="mt-1 text-sm text-[var(--dim)]">Os próximos módulos, na ordem em que serão construídos:</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {MODULES_SOON.map((m) => (
+              <span key={m} className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm font-semibold text-[var(--dim)]">{m}</span>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      <section className="mt-10">
+        <h2 className="font-display text-2xl font-black">Planos por faturamento</h2>
+        <p className="mt-1 max-w-2xl text-sm text-[var(--dim)]">Você só paga conforme vende. A faixa é calculada pelas vendas do mês da loja no Maia Food (pedidos não cancelados). Se passar de R$ 100.000/mês, o valor é combinado com você.</p>
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {PLAN_TIERS.map((tier) => (
+            <div key={tier.key} className={`rounded-2xl p-6 ${tier.key === "profissional" ? "bg-[var(--ink)] text-[var(--on-ink)]" : "border border-[var(--border)] bg-[var(--surface)]"}`}>
+              <h3 className="font-display text-lg font-bold">{tier.label}</h3>
+              <p className={`mt-0.5 text-xs font-semibold ${tier.key === "profissional" ? "opacity-80" : "text-[var(--dim)]"}`}>{tier.rangeLabel}</p>
+              {tier.feeCents === null ? (
+                <p className="mt-2 font-display text-2xl font-black leading-tight">A combinar<span className="block text-sm font-bold opacity-70">valor definido pelo dono</span></p>
+              ) : tier.feeCents === 0 ? (
+                <p className="mt-2 font-display text-3xl font-black">Grátis</p>
+              ) : (
+                <p className="mt-2 font-display text-3xl font-black">{fmt(tier.feeCents)}<span className={`text-base font-bold ${tier.key === "profissional" ? "opacity-70" : "text-[var(--dim)]"}`}>/mês</span></p>
+              )}
+              <ul className={`mt-3 space-y-1.5 text-sm ${tier.key === "profissional" ? "opacity-85" : "text-[var(--dim)]"}`}>
+                {tier.features.map((f) => <li key={f}>{f}</li>)}
+              </ul>
+            </div>
+          ))}
+        </div>
+        <p className="mt-3 text-xs text-[var(--dim)]">Exemplo: vendeu R$ 1.800 no mês → Grátis. Vendeu R$ 3.400 → R$ 60/mês. Vendeu R$ 12.000 → R$ 100/mês.</p>
+      </section>
+    </div>
+  );
+}
+
+/* -------------------------------- Store menu ------------------------------- */
+
+type CartLine = { key: string; item: MenuItem; qty: number; note: string; unitPriceCents: number; optionsText: string; selections: ItemSelections };
+const EMPTY_SEL: ItemSelections = { sizeName: "", flavorNames: [], extraNames: [], compSelections: [] };
+
+function LojaView({ storeId, onPainel, onAtendimento }: { storeId: number; onPainel: () => void; onAtendimento: () => void }) {
+  const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
+  const queryClient = useQueryClient();
+  const [cart, setCart] = useState<Record<string, CartLine>>({});
+  const [cartOpen, setCartOpen] = useState(false);
+  const [placed, setPlaced] = useState<{ orderId: number; waText: string; phone: string } | null>(null);
+  const [waCopied, setWaCopied] = useState(false);
+  const [waShowMsg, setWaShowMsg] = useState(false);
+  const [placedNotice, setPlacedNotice] = useState("");
+  const [optItem, setOptItem] = useState<MenuItem | null>(null);
+
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [pickup, setPickup] = useState(false);
+  const [street, setStreet] = useState("");
+  const [addrNumber, setAddrNumber] = useState("");
+  const [neighborhood, setNeighborhood] = useState("");
+  const [addrComplement, setAddrComplement] = useState("");
+  const [notes, setNotes] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("Pix");
+  const [changeFor, setChangeFor] = useState("");
+  const [formError, setFormError] = useState("");
+  const [couponInput, setCouponInput] = useState("");
+  const [couponApplied, setCouponApplied] = useState<{ code: string; discountCents: number; freeDelivery: boolean; message: string } | null>(null);
+  const [couponMsg, setCouponMsg] = useState("");
+  const [trackId, setTrackId] = useState("");
+  const [trackPhone, setTrackPhone] = useState("");
+  const [tracking, setTracking] = useState<{ orderId: number; phone: string } | null>(null);
+  const [menuSearch, setMenuSearch] = useState("");
+  const [loyalty, setLoyalty] = useState<ApiResponse<typeof api, "getCustomerLoyalty"> | null>(null);
+  const [loyaltyMsg, setLoyaltyMsg] = useState("");
+
+  const lines = useMemo(() => Object.values(cart), [cart]);
+  const itemCount = lines.reduce((sum, l) => sum + l.qty, 0);
+  const subtotal = lines.reduce((sum, l) => sum + l.qty * l.unitPriceCents, 0);
+  const store = menu.data?.store;
+  const finalAddress = pickup ? "" : [street.trim() ? `${street.trim()}${addrNumber.trim() ? `, ${addrNumber.trim()}` : ""}` : "", neighborhood.trim(), addrComplement.trim()].filter(Boolean).join(" — ");
+  const deliveryFee = finalAddress && store ? store.deliveryFeeCents : 0;
+  const couponDiscount = couponApplied ? Math.min(couponApplied.discountCents, subtotal) : 0;
+  const effectiveFee = couponApplied?.freeDelivery ? 0 : deliveryFee;
+  const total = subtotal - couponDiscount + effectiveFee;
+  const payMethods = (store?.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim()).filter(Boolean);
+  const deviceKey = useMemo(() => getDeviceKey(), []);
+  const social = useQuery({ queryKey: ["social-feed", deviceKey], queryFn: () => api.listSocialFeed({ deviceKey }) });
+  const storePosts = (social.data?.posts ?? []).filter((p) => p.storeId === storeId);
+
+  const simpleKey = (item: MenuItem) => `${item.id}:`;
+  const addSimple = (item: MenuItem, delta: number) => {
+    setCart((prev) => {
+      const k = simpleKey(item);
+      const cur = prev[k];
+      const qty = (cur?.qty ?? 0) + delta;
+      const next = { ...prev };
+      if (qty <= 0) delete next[k];
+      else next[k] = { key: k, item, qty, note: cur?.note ?? "", unitPriceCents: item.priceCents, optionsText: "", selections: EMPTY_SEL };
+      return next;
+    });
+  };
+  const addWithOptions = (item: MenuItem, sel: ItemSelections, qty: number, note: string) => {
+    const text = selectionsText(sel);
+    const k = `${item.id}:${text}`;
+    setCart((prev) => {
+      const cur = prev[k];
+      return { ...prev, [k]: { key: k, item, qty: (cur?.qty ?? 0) + qty, note: note || (cur?.note ?? ""), unitPriceCents: selectionsUnitPrice(item, sel), optionsText: text, selections: sel } };
+    });
+    setOptItem(null);
+    setCartOpen(true);
+  };
+  const setLineQty = (line: CartLine, qty: number) => {
+    setCart((prev) => {
+      const next = { ...prev };
+      if (qty <= 0) delete next[line.key];
+      else next[line.key] = { ...line, qty };
+      return next;
+    });
+  };
+  const setNote = (key: string, note: string) => {
+    setCart((prev) => (prev[key] ? { ...prev, [key]: { ...prev[key]!, note } } : prev));
+  };
+  const applyCoupon = async (code: string) => {
+    const c = code.trim().toUpperCase();
+    if (!c) { setCouponMsg("Digite o código do cupom."); return; }
+    try {
+      const r = await api.validateCoupon({ storeId, code: c, subtotalCents: subtotal });
+      setCouponMsg(r.message);
+      setCouponApplied(r.valid ? { code: c, discountCents: r.discountCents, freeDelivery: r.freeDelivery, message: r.message } : null);
+    } catch (e) { setCouponMsg(e instanceof Error ? e.message : "Não foi possível validar o cupom."); }
+  };
+  const loadLoyalty = async () => {
+    if (customerPhone.replace(/\D/g, "").length < 8) { setLoyaltyMsg("Digite seu WhatsApp acima para ver seus pontos nesta loja."); return; }
+    try { const r = await api.getCustomerLoyalty({ storeId, phone: customerPhone.trim() }); setLoyalty(r); setLoyaltyMsg(r.found ? `Você tem ${r.points} pontos nesta loja.` : "Você ainda não tem pontos nesta loja — eles chegam quando um pedido seu é entregue."); }
+    catch (e) { setLoyaltyMsg(e instanceof Error ? e.message : "Não foi possível consultar seus pontos."); }
+  };
+  const redeem = async (rewardId: number) => {
+    try {
+      const r = await api.redeemReward({ storeId, phone: customerPhone.trim(), rewardId });
+      setLoyaltyMsg(`Troca feita! Use o cupom ${r.couponCode} neste pedido. Saldo agora: ${r.pointsRestantes} pontos.`);
+      setCouponInput(r.couponCode);
+      await applyCoupon(r.couponCode);
+      await loadLoyalty();
+    } catch (e) { setLoyaltyMsg(e instanceof Error ? e.message : "Não foi possível trocar os pontos."); }
+  };
+
+  const placeOrder = useMutation({
+    mutationFn: async () =>
+      api.placeOrder({
+        storeId,
+        customerName: customerName.trim(),
+        customerPhone: customerPhone.trim(),
+        address: finalAddress,
+        notes: notes.trim(),
+        paymentMethod,
+        changeForCents: paymentMethod.toLowerCase().includes("dinheiro") ? parseBRL(changeFor) : null,
+        couponCode: couponApplied?.code ?? "",
+        lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })),
+      }),
+    onSuccess: (result) => {
+      const textLines = [
+        `*Novo pedido — ${store?.name ?? ""}*`,
+        `Pedido #${result.orderId}`,
+        "",
+        ...lines.map(
+          (l) => `${l.qty}x ${l.item.name} — ${fmt(l.qty * l.unitPriceCents)}${l.optionsText ? `\n   ${l.optionsText}` : ""}${l.note ? `\n   Obs: ${l.note}` : ""}`,
+        ),
+        "",
+        `Subtotal: ${fmt(subtotal)}`,
+        couponDiscount > 0 ? `Desconto (cupom ${couponApplied?.code}): -${fmt(couponDiscount)}` : "",
+        effectiveFee > 0 ? `Entrega: ${fmt(effectiveFee)}` : finalAddress ? "Entrega grátis" : "Retirada no balcão",
+        `*Total: ${fmt(result.totalCents)}*`,
+        "",
+        `Nome: ${customerName.trim()}`,
+        customerPhone.trim() ? `Telefone: ${customerPhone.trim()}` : "",
+        finalAddress ? `Endereço: ${finalAddress}` : "",
+        `Pagamento: ${paymentMethod}${paymentMethod === "Dinheiro" && changeFor.trim() ? ` (troco para ${changeFor.trim()})` : ""}`,
+        notes.trim() ? `Observações: ${notes.trim()}` : "",
+      ].filter(Boolean);
+      setPlaced({ orderId: result.orderId, waText: textLines.join("\n"), phone: customerPhone.trim() });
+      setWaCopied(false);
+      setWaShowMsg(false);
+      setCart({});
+      queryClient.invalidateQueries({ queryKey: ["orders", storeId] });
+      queryClient.invalidateQueries({ queryKey: ["stores"] });
+    },
+    onError: (error) => setFormError(error instanceof Error ? error.message : "Não foi possível enviar o pedido."),
+  });
+
+  const submitOrder = (event: FormEvent) => {
+    event.preventDefault();
+    setFormError("");
+    if (store && store.approvalStatus !== "aprovada") {
+      setFormError("Esta loja ainda não está recebendo pedidos pelo Maia Food (aguardando aprovação, recusada ou suspensa).");
+      return;
+    }
+    if (!customerName.trim()) {
+      setFormError("Digite seu nome para a loja identificar o pedido.");
+      return;
+    }
+    if (store && subtotal < store.minOrderCents) {
+      setFormError(`O pedido mínimo desta loja é ${fmt(store.minOrderCents)}.`);
+      return;
+    }
+    placeOrder.mutate();
+  };
+
+  if (menu.isPending) return <p className="py-10 text-[var(--dim)]">Carregando cardápio…</p>;
+  if (menu.error || !menu.data) return <p className="py-10 text-[var(--dim)]">Não foi possível carregar o cardápio desta loja.</p>;
+
+  const waNumber = waIntlPhone(store!.whatsapp);
+  const waLink = placed && waNumber ? `https://wa.me/${waNumber}?text=${encodeURIComponent(placed.waText)}` : null;
+
+  return (
+    <div className="pt-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="font-display text-3xl font-black">{store!.name}</h1>
+          {store!.description && <p className="mt-1 max-w-xl text-[var(--dim)]">{store!.description}</p>}
+          <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--dim)]">
+            {store!.address && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {store!.address}</span>}
+            {store!.hours && <span className="inline-flex items-center gap-1"><Clock size={14} /> {store!.hours}</span>}
+            <span className="inline-flex items-center gap-1"><Bike size={14} /> Entrega {store!.deliveryFeeCents === 0 ? "grátis" : fmt(store!.deliveryFeeCents)}</span>
+            {store!.ratingCount > 0 && store!.ratingAvg !== null && (
+              <span className="inline-flex items-center gap-1 font-bold text-amber-600"><Star size={14} fill="currentColor" /> {store!.ratingAvg.toLocaleString("pt-BR", { minimumFractionDigits: 1 })} ({store!.ratingCount} {store!.ratingCount === 1 ? "avaliação" : "avaliações"})</span>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-col items-end gap-2">
+          <span className={`rounded-full px-3 py-1.5 text-sm font-bold ${store!.isOpen ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100" : "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-100"}`}>
+            {store!.isOpen ? "Aberta agora" : "Fechada no momento"}
+          </span>
+          <button type="button" onClick={onPainel} className="text-sm font-semibold text-[var(--accent)] underline underline-offset-2">
+            Sou a loja: abrir o painel
+          </button>
+        </div>
+      </div>
+
+      {store!.approvalStatus !== "aprovada" && (
+        <div role="status" className="mt-4 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100">
+          {store!.approvalStatus === "aguardando" && <p>Você chegou pelo link desta loja, mas ela está <strong>aguardando aprovação do Maia Food</strong>. Dá para ver o cardápio, mas ela ainda não recebe pedidos — volte depois da aprovação.</p>}
+          {store!.approvalStatus === "suspensa" && <p>Você chegou pelo link desta loja, mas ela está <strong>suspensa no Maia Food</strong> e não está recebendo pedidos no momento.</p>}
+          {store!.approvalStatus === "recusada" && <p>Você chegou pelo link desta loja, mas ela <strong>não foi aprovada no Maia Food</strong> e não recebe pedidos.</p>}
+        </div>
+      )}
+
+      {!store!.isOpen && store!.approvalStatus === "aprovada" && (
+        <p className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-800 dark:bg-red-950 dark:text-red-200">
+          Esta loja não está recebendo pedidos agora. Volte no horário de funcionamento.
+        </p>
+      )}
+
+      <div className="mt-5">
+        <label htmlFor="menu-search" className={labelCls}>Buscar no cardápio</label>
+        <input id="menu-search" className={inputCls} value={menuSearch} onChange={(e) => setMenuSearch(e.target.value)} placeholder="Ex.: bacon, refrigerante, sobremesa…" />
+        {menuSearch.trim() && (
+          <p role="status" className="mt-1.5 text-sm font-semibold text-[var(--dim)]">
+            {menu.data.categories.reduce((n, c) => n + c.items.filter((ci) => !ci.deleted && itemVisibleNow(ci) && (ci.name + " " + ci.description + " " + c.name).toLowerCase().includes(menuSearch.trim().toLowerCase())).length, 0)} item(ns) encontrado(s) para “{menuSearch.trim()}”.
+            <button type="button" onClick={() => setMenuSearch("")} className="ml-2 font-bold text-[var(--accent)] underline underline-offset-2">Limpar busca</button>
+          </p>
+        )}
+      </div>
+
+      {menu.data.categories.map((cat) => {
+        const q = menuSearch.trim().toLowerCase();
+        const visibleItems = cat.items.filter((ci) => !ci.deleted && itemVisibleNow(ci) && (!q || (ci.name + " " + ci.description + " " + cat.name).toLowerCase().includes(q)));
+        if (q && visibleItems.length === 0) return null;
+        return (
+        <section key={cat.id} className="mt-8">
+          <h2 className="font-display text-xl font-black">{cat.name}</h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {visibleItems.map((item) => {
+              const img = itemImage(item);
+              const outOfStock = item.stockControlled && item.stock !== null && item.stock <= 0;
+              const blocked = !store!.isOpen || !item.available || outOfStock || store!.approvalStatus !== "aprovada";
+              return (
+                <article key={item.id} className={`flex gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 ${!item.available ? "opacity-60" : ""}`}>
+                  {img ? (
+                    <img src={img} alt={item.name} className="h-24 w-24 shrink-0 rounded-xl object-cover" loading="lazy" />
+                  ) : (
+                    <div className="flex h-24 w-24 shrink-0 items-center justify-center rounded-xl bg-[var(--surface-alt)] text-[var(--dim)]">
+                      <ShoppingBag size={28} />
+                    </div>
+                  )}
+                  <div className="flex min-w-0 flex-1 flex-col">
+                    <h3 className="font-display font-bold leading-tight">{item.name}</h3>
+                    {(() => {
+                      const tags = [
+                        item.tagPromo ? "Promoção" : "",
+                        item.tagBestSeller ? "Mais vendido" : "",
+                        item.tagNew ? "Novidade!" : "",
+                        item.isAlcoholic ? "+18" : "",
+                        item.freeShipping ? "Frete grátis" : "",
+                        item.customTag1, item.customTag2, item.customTag3, item.tag,
+                      ].filter(Boolean);
+                      return tags.length > 0 ? (<p className="mt-1 flex flex-wrap gap-1">{tags.map((t) => (<span key={t} className="rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-black">{t}</span>))}</p>) : null;
+                    })()}
+                    {item.description && <p className="mt-0.5 line-clamp-2 text-sm text-[var(--dim)]">{item.description}</p>}
+                    {(item.imageUrl2 || item.imageUrl3 || item.imageUrl4) && (
+                      <span className="mt-1.5 flex gap-1.5">
+                        {[item.imageUrl2, item.imageUrl3, item.imageUrl4].filter(Boolean).map((u, i) => (<img key={i} src={u!} alt={`Foto extra de ${item.name}`} className="h-9 w-9 rounded-lg object-cover" loading="lazy" />))}
+                      </span>
+                    )}
+                    <div className="mt-auto flex items-center justify-between pt-2">
+                      <span className="flex flex-col leading-tight">
+                        {item.strikePriceCents ? <span className="text-xs font-semibold text-[var(--dim)] line-through">{fmt(item.strikePriceCents)}</span> : null}
+                        <span className="font-display text-lg font-black text-[var(--accent)]">{item.priceFromCents ? `a partir de ${fmt(item.priceFromCents)}` : fmt(item.priceCents)}{item.priceByKg ? <span className="text-xs font-bold"> /kg</span> : null}</span>
+                      </span>
+                      {!item.available || outOfStock ? (
+                        <span className="text-sm font-bold text-[var(--dim)]">{outOfStock ? "Esgotado" : "Indisponível"}</span>
+                      ) : cart[simpleKey(item)] ? (
+                        <span className="inline-flex items-center gap-1">
+                          <button type="button" aria-label={`Diminuir ${item.name}`} onClick={() => addSimple(item, -1)} className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)]" disabled={blocked}>
+                            <Minus size={16} />
+                          </button>
+                          <span className="min-w-6 text-center font-display font-black" aria-label={`Quantidade de ${item.name}`}>{cart[simpleKey(item)]!.qty}</span>
+                          <button type="button" aria-label={`Aumentar ${item.name}`} onClick={() => addSimple(item, 1)} className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]" disabled={blocked}>
+                            <Plus size={16} />
+                          </button>
+                        </span>
+                      ) : itemHasOptions(item) ? (
+                        <button type="button" onClick={() => setOptItem(item)} disabled={blocked} className="rounded-full bg-[var(--accent)] px-4 py-2 font-display text-sm font-bold text-[var(--on-accent)] disabled:opacity-40">
+                          Escolher opções
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => addSimple(item, 1)} disabled={blocked} className="rounded-full bg-[var(--accent)] px-4 py-2 font-display text-sm font-bold text-[var(--on-accent)] disabled:opacity-40">
+                          Adicionar
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+            {visibleItems.length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum item nesta categoria ainda.</p>}
+          </div>
+        </section>
+        );
+      })}
+
+      <section className="mt-8 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-black">Acompanhar meu pedido</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">Digite o número do pedido e o telefone usado na compra. O status atualiza sozinho.</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <input aria-label="Número do pedido para acompanhar" className={inputCls + " max-w-40"} value={trackId} onChange={(e) => setTrackId(e.target.value)} placeholder="Nº do pedido" inputMode="numeric" />
+          <input aria-label="Telefone usado no pedido" className={inputCls + " max-w-52"} value={trackPhone} onChange={(e) => setTrackPhone(e.target.value)} placeholder="Seu telefone" inputMode="tel" />
+          <button type="button" className={btnPrimary} onClick={() => { const id = Number(trackId); if (id > 0) setTracking({ orderId: id, phone: trackPhone.trim() }); }}>Acompanhar</button>
+        </div>
+        {tracking && <OrderTracking orderId={tracking.orderId} phone={tracking.phone} />}
+      </section>
+
+      {store && store.aiSupportEnabled && (
+        <section className="mt-8 rounded-3xl border-2 border-[#7c3aed] bg-[var(--surface)] p-5">
+          <h2 className="flex items-center gap-2 font-display text-xl font-black"><Bot size={22} className="text-[#7c3aed]" /> Atendimento da loja</h2>
+          <p className="mt-1 text-sm text-[var(--dim)]">Converse com o atendimento virtual desta loja aqui dentro do MaiaFood: ele conhece o cardápio e os preços de verdade, monta seu pedido pela conversa e acompanha o status do seu pedido. Se precisar, ele chama o lojista para te atender.</p>
+          <button type="button" onClick={onAtendimento} className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#7c3aed] px-4 py-3.5 font-display text-base font-black text-white">
+            <MessageCircle size={20} /> Conversar com a loja
+          </button>
+        </section>
+      )}
+
+      {storePosts.length > 0 && (
+        <section className="mt-8">
+          <h2 className="font-display text-xl font-black">Novidades desta loja</h2>
+          <div className="mt-3 grid gap-4 lg:grid-cols-2">
+            {storePosts.map((p) => (<SocialPostCard key={p.id} post={p} deviceKey={deviceKey} />))}
+          </div>
+        </section>
+      )}
+
+      {optItem && <OptionsSheet item={optItem} onClose={() => setOptItem(null)} onAdd={(sel, qty, note) => addWithOptions(optItem, sel, qty, note)} />}
+
+      {itemCount > 0 && !cartOpen && (
+        <div className="fixed inset-x-0 bottom-0 z-40 px-4 pb-safe">
+          <button
+            type="button"
+            onClick={() => setCartOpen(true)}
+            className="mx-auto flex w-full max-w-5xl items-center justify-between rounded-2xl bg-[var(--accent)] px-5 py-4 font-display font-black text-[var(--on-accent)] shadow-lg"
+          >
+            <span className="inline-flex items-center gap-2"><ShoppingBag size={20} /> Ver sacola · {itemCount} {itemCount === 1 ? "item" : "itens"}</span>
+            <span>{fmt(subtotal)}</span>
+          </button>
+        </div>
+      )}
+
+      {cartOpen && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-label="Sua sacola">
+          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-[var(--surface)] p-5 pb-safe sm:rounded-3xl">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-xl font-black">Sua sacola</h2>
+              <button type="button" aria-label="Fechar sacola" onClick={() => setCartOpen(false)} className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)]">
+                <X size={18} />
+              </button>
+            </div>
+
+            {placed ? (
+              <div className="py-4 text-center">
+                <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-100">
+                  <Check size={28} />
+                </span>
+                <h3 className="mt-3 font-display text-lg font-black">Pedido #{placed.orderId} registrado!</h3>
+                <p className="mt-1 text-sm text-[var(--dim)]">
+                  {waLink
+                    ? "Seu pedido já está salvo no painel da loja — ele vale mesmo sem o WhatsApp. Para avisar a loja na hora, envie o pedido também no WhatsApp dela:"
+                    : "A loja já recebeu seu pedido no painel dela. Esta loja ainda não configurou um WhatsApp válido para o envio direto."}
+                </p>
+                {waLink && (
+                  <>
+                    <a href={waLink} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-4 w-full`}>
+                      Enviar pedido no WhatsApp da loja
+                    </a>
+                    <p className="mt-2 text-xs text-[var(--dim)]">
+                      Abre a conversa com <strong>{store!.name}</strong> no número <strong>{fmtPhoneBR(store!.whatsapp)}</strong>, com a mensagem do pedido já pronta — é só apertar enviar lá.
+                    </p>
+                  </>
+                )}
+                <div className="mt-4 border-t border-[var(--border)] pt-3">
+                  {placedNotice && <p role="status" className="mb-2 rounded-xl bg-emerald-50 px-3 py-2 text-left text-sm font-semibold text-emerald-900">{placedNotice}</p>}
+                  <button
+                    type="button"
+                    className={`${btnGhost} w-full`}
+                    onClick={() => {
+                      if (!nativeShareSupported()) {
+                        const copied = copyTextSync(placed.waText);
+                        setWaCopied(copied);
+                        if (!copied) setWaShowMsg(true);
+                        setPlacedNotice(copied
+                          ? "A folha de compartilhar não abre dentro deste aplicativo — já copiei a mensagem do pedido. Abra o WhatsApp da loja, cole e envie."
+                          : "A folha de compartilhar não abre dentro deste aplicativo e a cópia automática foi bloqueada. Copie a mensagem no campo aqui embaixo.");
+                        return;
+                      }
+                      void shareTextNative(`Pedido #${placed.orderId}`, placed.waText).then((r) => {
+                        if (r === "shared") setPlacedNotice("Pronto — você compartilhou a mensagem do pedido.");
+                        else if (r === "cancelled") setPlacedNotice("Você fechou a folha de compartilhar sem enviar — o pedido continua registrado no painel da loja.");
+                        else {
+                          const copied = copyTextSync(placed.waText);
+                          setWaCopied(copied);
+                          if (!copied) setWaShowMsg(true);
+                          setPlacedNotice(copied
+                            ? "O aplicativo bloqueou a folha de compartilhar — já copiei a mensagem do pedido. Abra o WhatsApp da loja, cole e envie."
+                            : "O aplicativo bloqueou a folha de compartilhar e a cópia automática. Copie a mensagem no campo aqui embaixo.");
+                        }
+                      });
+                    }}
+                  >
+                    Compartilhar a mensagem do pedido
+                  </button>
+                  <button
+                    type="button"
+                    className={`${btnGhost} mt-2 w-full`}
+                    onClick={() => { if (copyTextSync(placed.waText)) { setWaCopied(true); setPlacedNotice("Mensagem do pedido copiada! Abra o WhatsApp da loja, cole e envie."); } else { void copyTextToClipboard(placed.waText).then((ok) => { setWaCopied(ok); if (!ok) setWaShowMsg(true); setPlacedNotice(ok ? "Mensagem do pedido copiada! Abra o WhatsApp da loja, cole e envie." : "A cópia automática foi bloqueada neste aparelho. Copie a mensagem no campo aqui embaixo."); }); } }}
+                  >
+                    {waCopied ? "Mensagem do pedido copiada!" : "Copiar a mensagem do pedido"}
+                  </button>
+                  <p className="mt-1.5 text-xs text-[var(--dim)]">Se o WhatsApp não abrir, copie a mensagem e cole na conversa da loja — o pedido continua registrado no painel dela do mesmo jeito.</p>
+                  {waShowMsg && (
+                    <textarea
+                      readOnly
+                      aria-label="Mensagem do pedido para copiar"
+                      value={placed.waText}
+                      rows={8}
+                      onFocus={(e) => e.target.select()}
+                      className="mt-2 w-full rounded-xl border border-[var(--border)] bg-[var(--bg)] p-3 text-left text-sm"
+                    />
+                  )}
+                </div>
+                <button type="button" className={`${btnGhost} mt-3 w-full`} onClick={() => { setPlaced(null); setCartOpen(false); }}>
+                  Voltar ao cardápio
+                </button>
+                <OrderTracking orderId={placed.orderId} phone={placed.phone} />
+              </div>
+            ) : lines.length === 0 ? (
+              <p className="py-6 text-center text-[var(--dim)]">Sua sacola está vazia.</p>
+            ) : (
+              <form onSubmit={submitOrder} className="mt-3">
+                <ul className="divide-y divide-[var(--border)]">
+                  {lines.map((line) => (
+                    <li key={line.key} className="py-3">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="font-semibold leading-tight">{line.item.name}</p>
+                          {line.optionsText && <p className="text-xs font-semibold text-[var(--accent)]">{line.optionsText}</p>}
+                          <p className="text-sm text-[var(--dim)]">{fmt(line.unitPriceCents)} cada</p>
+                        </div>
+                        <span className="inline-flex items-center gap-1">
+                          <button type="button" aria-label={`Diminuir ${line.item.name} na sacola`} onClick={() => setLineQty(line, line.qty - 1)} className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)]">
+                            <Minus size={16} />
+                          </button>
+                          <span className="min-w-6 text-center font-display font-black">{line.qty}</span>
+                          <button type="button" aria-label={`Aumentar ${line.item.name} na sacola`} onClick={() => setLineQty(line, line.qty + 1)} className="flex h-9 w-9 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]">
+                            <Plus size={16} />
+                          </button>
+                        </span>
+                        <span className="min-w-20 text-right font-display font-bold">{fmt(line.unitPriceCents * line.qty)}</span>
+                      </div>
+                      <input
+                        aria-label={`Observação para ${line.item.name}`}
+                        className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-sm"
+                        placeholder="Observação (ex.: sem cebola)"
+                        value={line.note}
+                        {...FIELDS.placeOrder.lines.note}
+                        onChange={(e) => setNote(line.key, e.target.value)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+
+                <div className="mt-4 space-y-3">
+                  <div>
+                    <label htmlFor="cust-name" className={labelCls}>Seu nome *</label>
+                    <input id="cust-name" {...FIELDS.placeOrder.customerName} className={inputCls} value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Como a loja te chama?" />
+                  </div>
+                  <div>
+                    <label htmlFor="cust-phone" className={labelCls}>Seu telefone / WhatsApp</label>
+                    <input id="cust-phone" {...FIELDS.placeOrder.customerPhone} className={inputCls} value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="(00) 00000-0000" />
+                  </div>
+                  <label className="flex cursor-pointer items-center gap-2 font-display text-sm font-bold">
+                    <input type="checkbox" checked={pickup} onChange={(e) => setPickup(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Vou retirar na loja (sem taxa de entrega)
+                  </label>
+                  {!pickup && (
+                    <div className="grid gap-3">
+                      <div>
+                        <label htmlFor="cust-street" className={labelCls}>Rua</label>
+                        <input id="cust-street" className={inputCls} value={street} onChange={(e) => setStreet(e.target.value)} placeholder="Nome da rua" maxLength={120} />
+                      </div>
+                      <div className="grid grid-cols-2 gap-3">
+                        <div>
+                          <label htmlFor="cust-number" className={labelCls}>Número</label>
+                          <input id="cust-number" className={inputCls} value={addrNumber} onChange={(e) => setAddrNumber(e.target.value)} placeholder="123" maxLength={20} />
+                        </div>
+                        <div>
+                          <label htmlFor="cust-neighborhood" className={labelCls}>Bairro</label>
+                          <input id="cust-neighborhood" className={inputCls} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} placeholder="Seu bairro" maxLength={80} />
+                        </div>
+                      </div>
+                      <div>
+                        <label htmlFor="cust-complement" className={labelCls}>Complemento / referência</label>
+                        <input id="cust-complement" className={inputCls} value={addrComplement} onChange={(e) => setAddrComplement(e.target.value)} placeholder="Apto, bloco, ponto de referência" maxLength={120} />
+                      </div>
+                    </div>
+                  )}
+                  <div>
+                    <label htmlFor="cust-notes" className={labelCls}>Observações do pedido</label>
+                    <input id="cust-notes" {...FIELDS.placeOrder.notes} className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ponto de referência, etc." />
+                  </div>
+                  <div>
+                    <label htmlFor="cust-payment" className={labelCls}>Pagamento</label>
+                    <select id="cust-payment" className={inputCls} value={payMethods.includes(paymentMethod) ? paymentMethod : (payMethods[0] ?? "Pix")} onChange={(e) => setPaymentMethod(e.target.value)}>
+                      {payMethods.map((m) => (<option key={m} value={m}>{m}</option>))}
+                    </select>
+                  </div>
+                  {paymentMethod.toLowerCase().includes("dinheiro") && (
+                    <div>
+                      <label htmlFor="cust-change" className={labelCls}>Troco para quanto?</label>
+                      <input id="cust-change" aria-label="Troco para quanto, em reais" className={inputCls} value={changeFor} onChange={(e) => setChangeFor(e.target.value)} placeholder="Ex.: 50,00" inputMode="decimal" />
+                    </div>
+                  )}
+                </div>
+
+                <div className="mt-4 rounded-xl border border-[var(--border)] p-4">
+                  <p className="font-display font-black">Cupom de desconto</p>
+                  <div className="mt-2 flex gap-2">
+                    <input aria-label="Código do cupom" {...FIELDS.validateCoupon.code} className={inputCls} value={couponInput} onChange={(e) => setCouponInput(e.target.value)} placeholder="Ex.: BEMVINDO10" />
+                    <button type="button" className={btnGhost} onClick={() => void applyCoupon(couponInput)}>Aplicar</button>
+                  </div>
+                  {couponMsg && <p role="status" className="mt-2 text-sm font-semibold">{couponMsg}</p>}
+                  <p className="mt-3 font-display font-black">Fidelidade — seus pontos nesta loja</p>
+                  <button type="button" className={`${btnGhost} mt-2`} onClick={() => void loadLoyalty()}>Ver meus pontos e recompensas</button>
+                  {loyaltyMsg && <p role="status" className="mt-2 text-sm font-semibold">{loyaltyMsg}</p>}
+                  {loyalty && loyalty.rewards.length > 0 && (
+                    <ul className="mt-2 space-y-2">
+                      {loyalty.rewards.map((r) => (
+                        <li key={r.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[var(--surface-alt)] px-3 py-2 text-sm">
+                          <span><strong>{r.name}</strong> · {r.pointsCost} pontos</span>
+                          <button type="button" disabled={!loyalty.found || loyalty.points < r.pointsCost} onClick={() => void redeem(r.id)} className="rounded-lg bg-[var(--accent)] px-3 py-1.5 font-display text-xs font-black text-[var(--on-accent)] disabled:opacity-40">Trocar pontos</button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {loyalty && loyalty.history.length > 0 && (
+                    <ul className="mt-2 space-y-1 text-xs text-[var(--dim)]">
+                      {loyalty.history.slice(0, 5).map((h, i) => (<li key={i} className="flex justify-between gap-2"><span>{new Date(h.createdAt).toLocaleDateString("pt-BR")} · {h.reason || h.kind}</span><strong>{h.pointsDelta >= 0 ? "+" : ""}{h.pointsDelta}</strong></li>))}
+                    </ul>
+                  )}
+                </div>
+
+                <dl className="mt-4 space-y-1 rounded-xl bg-[var(--surface-alt)] p-4 text-sm">
+                  <div className="flex justify-between"><dt>Subtotal</dt><dd className="font-semibold">{fmt(subtotal)}</dd></div>
+                  {couponDiscount > 0 && <div className="flex justify-between text-emerald-600"><dt>Desconto (cupom {couponApplied?.code})</dt><dd className="font-semibold">-{fmt(couponDiscount)}</dd></div>}
+                  <div className="flex justify-between"><dt>{finalAddress ? "Entrega" : "Retirada"}</dt><dd className="font-semibold">{effectiveFee > 0 ? fmt(effectiveFee) : "Grátis"}</dd></div>
+                  {store!.minOrderCents > 0 && <div className="flex justify-between text-[var(--dim)]"><dt>Pedido mínimo</dt><dd>{fmt(store!.minOrderCents)}</dd></div>}
+                  <div className="flex justify-between border-t border-[var(--border)] pt-2 font-display text-base font-black"><dt>Total</dt><dd>{fmt(total)}</dd></div>
+                </dl>
+
+                {formError && <p role="alert" className="mt-3 text-sm font-semibold text-red-600 dark:text-red-400">{formError}</p>}
+                {/* formNoValidate de propósito: as conferências de verdade deste formulário (nome, pedido mínimo, loja aprovada) são feitas no submitOrder, com o erro escrito em português na própria tela. A validação nativa do navegador bloqueava o envio por causa do campo OPCIONAL de cupom (obrigatório/mínimo no esquema do validateCoupon) — todo cliente sem cupom ficava travado numa dica genérica em inglês, sem conseguir pedir. Era um dos bloqueios do fluxo de pedido. */}
+                <button type="submit" formNoValidate disabled={placeOrder.isPending || !store!.isOpen} className={`${btnPrimary} mt-4 w-full py-3.5 text-base`}>
+                  {placeOrder.isPending ? "Enviando…" : "Fazer pedido"}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* -------------------------------- Store panel ------------------------------ */
+
+type PanelScreen = "inicio" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
+
+export const PANEL_TITLES: Record<PanelScreen, string> = {
+  inicio: "Início",
+  pedidos: "Pedidos",
+  pdv: "PDV — novo pedido",
+  mesas: "Mesas / Comandas",
+  caixa: "Caixa",
+  cardapio: "Editar Cardápio",
+  pausar: "Pausar Itens",
+  disparos: "Disparos WhatsApp",
+  cupons: "Cupons",
+  fidelidade: "Fidelidade / Cashback",
+  marketing: "Marketing",
+  relatorios: "Relatórios",
+  contas: "Contas a Pagar e Receber",
+  mensalidade: "Pagamento Mensalidade",
+  config: "Configurações",
+  impressoras: "Impressoras",
+  integracoes: "Integrações / iFood",
+  suporte: "Suporte",
+  parceiros: "Parceiros",
+  indicacoes: "Indicações",
+  perfil: "Perfil do lojista",
+  social: "Publicações / Rede social",
+  consultor: "Consultor IA",
+  meulink: "Meu Link",
+  fechar: "Fechar Temporariamente",
+  treinamento: "Treinamento",
+  sugestoes: "Sugestões e Atualizações",
+  atendimento: "Atendimento IA",
+  saude: "Saúde do Sistema",
+};
+
+/** Linha limpa de lista: ícone, nome e seta — um item por linha, igual aos prints. */
+export function ListRow({ label, desc, onClick, icon }: { label: string; desc?: string; onClick: () => void; icon?: ReactNode }) {
+  return (
+    <button type="button" onClick={onClick} className="flex w-full items-center gap-3 bg-white px-4 py-4 text-left text-[#14201b]">
+      <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#f3f3f0] text-[#14201b]">{icon ?? <Settings size={19} />}</span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-display text-base font-bold leading-tight">{label}</span>
+        {desc && <span className="block text-sm text-[#5c6b62]">{desc}</span>}
+      </span>
+      <ChevronRight size={20} className="shrink-0 text-[#5c6b62]" />
+    </button>
+  );
+}
+
+const ORDER_STATUS: { key: Order["status"]; label: string; next?: Order["status"]; nextLabel?: string }[] = [
+  { key: "novo", label: "Recebido", next: "preparando", nextLabel: "Aceitar e preparar" },
+  { key: "preparando", label: "Em preparação", next: "pronto", nextLabel: "Marcar pronto" },
+  { key: "pronto", label: "Pronto", next: "saiu", nextLabel: "Saiu para entrega" },
+  { key: "saiu", label: "Saiu para entrega", next: "entregue", nextLabel: "Marcar entregue" },
+  { key: "entregue", label: "Entregue" },
+  { key: "cancelado", label: "Cancelado" },
+  { key: "recusado", label: "Recusado" },
+];
+
+function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Menu | undefined; onNavigate: (k: PanelScreen) => void; onLoja: () => void }) {
+  const onTab = onNavigate;
+  const aiChats = useQuery({ queryKey: ["ai-chats", store.id], queryFn: () => api.listAiChats({ storeId: store.id }) });
+  const aiWaiting = (aiChats.data?.chats ?? []).filter((c) => c.needsHuman).length;
+  const health = useQuery({ queryKey: ["health-events", store.id], queryFn: () => api.listHealthEvents({ storeId: store.id }) });
+  const healthOpen = (health.data?.events ?? []).filter((e) => e.status === "aberto").length;
+  const qc = useQueryClient();
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedMsg, setCopiedMsg] = useState(false);
+  const [copyMsg, setCopyMsg] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busca, setBusca] = useState("");
+  const [showQr, setShowQr] = useState(false);
+  const [qrUrl, setQrUrl] = useState("");
+  const link = storeFullLink(store.slug);
+  useEffect(() => {
+    if (!showQr) return;
+    let alive = true;
+    QRCode.toDataURL(link, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
+    return () => { alive = false; };
+  }, [showQr, link]);
+  const channels = useMutation({
+    mutationFn: async (a: { isOpen: boolean; deliveryOpen: boolean }) => api.setStoreChannels({ storeId: store.id, isOpen: a.isOpen, deliveryOpen: a.deliveryOpen, scheduledPause: store.scheduledPause }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
+  });
+  const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
+  const checklist: { label: string; done: boolean; action: () => void; cta: string }[] = [
+    { label: "Nome e WhatsApp da loja confirmados", done: Boolean(store.name.trim() && store.whatsapp.trim()), action: () => onTab("config"), cta: "Conferir" },
+    { label: "Horário de funcionamento", done: Boolean(store.hours.trim()), action: () => onTab("config"), cta: "Preencher" },
+    { label: "Taxa de entrega definida (ou grátis, se você não cobra)", done: store.deliveryFeeCents > 0 || Boolean(store.hours.trim()) || store.minOrderCents > 0, action: () => onTab("config"), cta: "Definir" },
+    { label: "Formas de pagamento", done: Boolean(store.paymentMethods.trim()), action: () => onTab("config"), cta: "Conferir" },
+    { label: "Primeiro item do cardápio criado", done: itemCount > 0, action: () => onTab("cardapio"), cta: "Criar item" },
+  ];
+  const doneCount = checklist.filter((c) => c.done).length;
+  const allDone = doneCount === checklist.length;
+
+  type ColorBtn = { key: PanelScreen; label: string; icon: ReactNode; bg: string; text?: string; badge?: string };
+  const groups: { title: string; buttons: ColorBtn[] }[] = [
+    { title: "Pedidos", buttons: [
+      { key: "pedidos", label: "Pedidos", icon: <ShoppingBag size={22} />, bg: "#25b2be", badge: store.pendingOrders > 0 ? String(store.pendingOrders) : undefined },
+      { key: "pdv", label: "PDV", icon: <Plus size={22} />, bg: "#dd3b3b" },
+      { key: "mesas", label: "Mesas", icon: <LayoutDashboard size={22} />, bg: "#f59e0b" },
+      { key: "caixa", label: "Caixa", icon: <Wallet size={22} />, bg: "#2c3e50" },
+    ]},
+    { title: "Marketing", buttons: [
+      { key: "fidelidade", label: "Fidelidade/ Cashback", icon: <Gift size={22} />, bg: "#14b8a6" },
+      { key: "cupons", label: "Cupons de Desconto", icon: <Ticket size={22} />, bg: "#9333a6" },
+      { key: "disparos", label: "Disparos WhatsApp", icon: <MessageCircle size={22} />, bg: "#22c55e" },
+      { key: "atendimento", label: "Atendimento IA", icon: <Bot size={22} />, bg: "#7c3aed", badge: aiWaiting > 0 ? String(aiWaiting) : undefined },
+      { key: "marketing", label: "Marketing - Outros", icon: <Megaphone size={22} />, bg: "#2c3e50" },
+    ]},
+    { title: "Gestão", buttons: [
+      { key: "cardapio", label: "Editar Cardápio", icon: <Pencil size={22} />, bg: "#333333" },
+      { key: "pausar", label: "Pausar Itens", icon: <PauseCircle size={22} />, bg: "#333333" },
+      { key: "config", label: "Configurações", icon: <Settings size={22} />, bg: "#3b9eff" },
+      { key: "relatorios", label: "Relatórios", icon: <TrendingUp size={22} />, bg: "#808080" },
+      { key: "consultor", label: "Consultor IA", icon: <Bot size={22} />, bg: "#14b8a6" },
+      { key: "saude", label: "Saúde do Sistema", icon: <HeartPulse size={22} />, bg: "#0e7490", badge: healthOpen > 0 ? String(healthOpen) : undefined },
+      { key: "contas", label: "Contas a Pagar e Receber", icon: <Calculator size={22} />, bg: "#f59e0b" },
+      { key: "fechar", label: "Fechar Temporariamente", icon: <Power size={22} />, bg: "#dd3b3b" },
+    ]},
+    { title: "Suporte", buttons: [
+      { key: "mensalidade", label: "Pagamento Mensalidade", icon: <Wallet size={22} />, bg: "#f59e0b" },
+      { key: "suporte", label: "Suporte", icon: <MessageCircle size={22} />, bg: "#22c55e" },
+      { key: "impressoras", label: "Impressoras", icon: <Printer size={22} />, bg: "#808080" },
+      { key: "indicacoes", label: "Indique e ganhe", icon: <Gift size={22} />, bg: "#fde047", text: "#14201b" },
+      { key: "treinamento", label: "Treinamento", icon: <GraduationCap size={22} />, bg: "#9333a6" },
+      { key: "sugestoes", label: "Sugestões e Atualizações", icon: <Lightbulb size={22} />, bg: "#808080" },
+      { key: "parceiros", label: "Parceiros", icon: <Users size={22} />, bg: "#14b8a6" },
+    ]},
+  ];
+  const q = busca.trim().toLowerCase();
+  const visibleGroups = groups.map((g) => ({ ...g, buttons: g.buttons.filter((b) => !q || b.label.toLowerCase().includes(q)) })).filter((g) => g.buttons.length > 0);
+  const totalVisible = visibleGroups.reduce((s, g) => s + g.buttons.length, 0);
+
+  const shareText = storeShareText(store.name, store.slug);
+  const waShareHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+  const doCopyLink = async () => {
+    const ok = await copyTextToClipboard(link);
+    setCopiedLink(ok);
+    setCopyMsg(ok ? "" : "A cópia automática foi bloqueada neste aparelho. A mensagem pronta está logo abaixo: toque nela, selecione tudo e copie — ou use o botão Compartilhar.");
+  };
+  const doCopyMessage = async () => {
+    const ok = await copyTextToClipboard(shareText);
+    setCopiedMsg(ok);
+    setCopyMsg(ok ? "" : "A cópia automática foi bloqueada neste aparelho. Toque na mensagem, selecione tudo e copie na mão.");
+  };
+  const doShare = () => {
+    void shareTextNative(`Cardápio da ${store.name} no MaiaFood`, shareText).then((r) => {
+      if (r === "shared" || r === "cancelled") { setCopyMsg(""); return; }
+      const copied = copyTextSync(shareText);
+      setCopiedMsg(copied);
+      setCopyMsg(copied
+        ? "A folha de compartilhar não abre dentro deste aplicativo — já copiei a mensagem pronta da sua loja. Abra o WhatsApp, escolha a conversa e cole."
+        : "A folha de compartilhar não abre dentro deste aplicativo e a cópia automática também foi bloqueada. Toque na mensagem pronta abaixo, selecione tudo e copie na mão.");
+    });
+  };
+
+  return (
+    <section className="mt-4 space-y-4">
+      {/* Topo da loja */}
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="font-display text-xl font-black leading-tight">{store.name}</h2>
+        <span className={`rounded-full px-3 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{store.isOpen ? "Loja aberta" : "Loja fechada"}</span>
+        <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : true })} className={`ml-auto rounded-xl px-4 py-2.5 font-display text-sm font-black text-white ${store.isOpen ? "bg-red-600" : "bg-emerald-600"}`}>{store.isOpen ? "Fechar loja" : "Abrir loja"}</button>
+      </div>
+      {msg && <p role="alert" className="text-sm font-semibold text-red-600">{msg}</p>}
+
+      {/* Copiar Link / Compartilhar / QR — igual ao print */}
+      <div className="flex items-stretch gap-2">
+        <button type="button" onClick={() => { void doCopyLink(); }} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display text-base font-bold text-white">
+          <Copy size={19} /> {copiedLink ? "Link copiado!" : "Copiar Link"}
+        </button>
+        <button type="button" onClick={() => { void doShare(); }} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1faa55] px-3 py-3 font-display text-base font-bold text-white">
+          <Share2 size={19} /> Compartilhar
+        </button>
+        <button type="button" onClick={() => setShowQr(true)} aria-label="Ver QR Code da loja" className="flex w-12 items-center justify-center rounded-xl bg-[#1a1a1a] text-white">
+          <QrCode size={22} />
+        </button>
+      </div>
+      {copyMsg && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{copyMsg}</p>}
+      {/* O link completo da loja bem visível, numa caixa própria — tocar nela ENTRA direto no cardápio */}
+      <button type="button" onClick={onLoja} aria-label={`Abrir o cardápio da loja ${store.name} pelo link ${link}`} className="block w-full rounded-2xl border-2 border-[#14201b] bg-white px-4 py-3.5 text-left">
+        <span className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-[#5c6b62]"><Link2 size={14} /> Link da sua loja — toque para entrar no cardápio</span>
+        <span className="mt-0.5 flex items-center gap-2 break-all font-display text-2xl font-black leading-tight text-[#14201b]"><span className="min-w-0 break-all">{link}</span><ExternalLink size={22} className="shrink-0 text-[#d92323]" /></span>
+        <span className="mt-0.5 block text-xs font-semibold text-[#d92323]">Toque no link para abrir seu cardápio agora →</span>
+      </button>
+      <p className="text-xs text-[#5c6b62]">Tocou no link, entrou direto no seu cardápio — igual ao que o cliente vê. Para copiar o link, use o botão Copiar Link aqui em cima. Na tela <button type="button" onClick={() => onNavigate("meulink")} className="font-bold text-[#d92323] underline underline-offset-2">Meu Link</button> você vê o QR Code e pode trocar o final do link.</p>
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3">
+        <label htmlFor="inicio-msg-compartilhar" className="text-xs font-black uppercase tracking-wide text-[#5c6b62]">Mensagem pronta para mandar aos clientes</label>
+        <textarea id="inicio-msg-compartilhar" readOnly rows={3} value={shareText} onFocus={(e) => e.target.select()} className="mt-1.5 w-full rounded-xl border border-[#d8d8d2] bg-[#f6f6f3] px-3 py-2.5 text-sm text-[#14201b] outline-none" />
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" onClick={() => { void doCopyMessage(); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-2.5 font-display text-sm font-bold text-white">
+            <Copy size={16} /> {copiedMsg ? "Mensagem copiada!" : "Copiar mensagem"}
+          </button>
+          <a href={waShareHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-3 py-2.5 font-display text-sm font-bold text-white">
+            <MessageCircle size={16} /> Mandar no WhatsApp
+          </a>
+        </div>
+      </div>
+
+      {showQr && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="QR Code da loja">
+          <div className="w-full max-w-xs rounded-3xl bg-white p-5 text-center text-[#14201b]">
+            <h3 className="font-display text-lg font-black">QR Code da sua loja</h3>
+            <p className="mt-1 text-sm text-[#5c6b62]">Este QR Code guarda o link da sua loja. Dentro do MaiaFood, quem abrir cai direto no seu cardápio.</p>
+            {qrUrl
+              ? <img src={qrUrl} alt={`QR Code do cardápio de ${store.name}`} className="mx-auto mt-3 h-56 w-56" />
+              : <p className="mt-3 py-10 text-sm text-[#5c6b62]">Gerando o QR Code…</p>}
+            <p className="mt-2 break-all text-sm font-bold">{link}</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => { void doCopyLink(); }} className="flex-1 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">{copiedLink ? "Link copiado!" : "Copiar Link"}</button>
+              <button type="button" onClick={() => setShowQr(false)} className="flex-1 rounded-xl border border-[#d8d8d2] px-3 py-3 font-display font-bold">Fechar</button>
+            </div>
+            {copyMsg && <p role="status" className="mt-2 text-left text-sm font-semibold text-amber-700">{copyMsg}</p>}
+          </div>
+        </div>
+      )}
+
+      {/* Buscar Funcionalidade */}
+      <form className="flex items-stretch gap-2" onSubmit={(e) => e.preventDefault()}>
+        <label htmlFor="home-busca" className="sr-only">Buscar Funcionalidade</label>
+        <input id="home-busca" className="min-w-0 flex-1 rounded-xl border border-[#d8d8d2] bg-white px-4 py-3 text-base text-[#14201b] placeholder:text-[#8a968e]" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar Funcionalidade" />
+        <button type="submit" aria-label="Buscar" className="flex w-12 items-center justify-center rounded-xl bg-[#2c3e50] text-white"><Search size={21} /></button>
+      </form>
+
+      {/* Resumo rápido da loja */}
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3">
+          <p className="font-display text-lg font-black leading-tight">{fmt(store.todaySalesCents)}</p>
+          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Hoje · {store.todayOrdersCount} pedidos</p>
+        </div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3">
+          <p className="font-display text-lg font-black leading-tight">{fmt(store.monthSalesCents)}</p>
+          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Mês ({store.billingMonthLabel}) · {store.monthOrdersCount} pedidos</p>
+        </div>
+        <div className="rounded-2xl bg-[#14201b] p-3 text-white">
+          <p className="font-display text-lg font-black leading-tight">{store.monthOrdersCount > 0 ? fmt(Math.round(store.monthSalesCents / store.monthOrdersCount)) : "—"}</p>
+          <p className="mt-0.5 text-[11px] leading-tight opacity-85">Ticket médio do mês</p>
+        </div>
+      </div>
+
+      {!allDone && (
+        <details className="rounded-2xl border-2 border-[#d92323] bg-white p-4">
+          <summary className="cursor-pointer font-display font-black">Primeiros passos — deixe sua loja pronta ({doneCount} de {checklist.length})</summary>
+          <ul className="mt-3 space-y-2">
+            {checklist.map((c) => (
+              <li key={c.label} className="flex items-center gap-3 rounded-xl bg-[#f6f6f3] px-3 py-2.5">
+                <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${c.done ? "bg-emerald-600 text-white" : "border-2 border-[#d8d8d2] text-transparent"}`}><Check size={15} /></span>
+                <span className={`flex-1 text-sm font-semibold ${c.done ? "text-[#5c6b62] line-through" : ""}`}>{c.label}</span>
+                {!c.done && <button type="button" onClick={c.action} className="rounded-lg bg-[#d92323] px-3 py-2 text-sm font-bold text-white">{c.cta}</button>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+      {/* Grade colorida — cada grupo no seu cantinho, igual ao print */}
+      {totalVisible === 0 && <p className="rounded-2xl border border-dashed border-[#d8d8d2] p-5 text-center text-[#5c6b62]">Nenhuma funcionalidade encontrada para “{busca}”. Limpe a busca para ver tudo de novo.</p>}
+      <div className="grid grid-cols-2 items-start gap-3">
+        {visibleGroups.map((group) => (
+          <div key={group.title} className="rounded-2xl border border-[#e7e7e0] bg-white p-2.5">
+            <h3 className="px-1 pb-2 font-display text-lg font-black leading-tight text-[#14201b]">{group.title}</h3>
+            <div className="flex flex-col gap-2">
+              {group.buttons.map((b) => (
+                <button key={b.key + b.label} type="button" onClick={() => onNavigate(b.key)} style={{ backgroundColor: b.bg, color: b.text ?? "#ffffff" }} className="relative flex min-h-[64px] w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left shadow-sm">
+                  <span className="shrink-0">{b.icon}</span>
+                  <span className="min-w-0 flex-1 text-center font-display text-[15px] font-bold leading-tight">{b.label}</span>
+                  {b.badge && <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-[#d92323] px-1.5 text-xs font-black text-white ring-2 ring-white">{b.badge}</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      {/* Mais da sua loja — funções que não estão na grade do print */}
+      {!q && (
+        <div>
+          <h3 className="mb-2 font-display text-sm font-black uppercase tracking-wide text-[#5c6b62]">Mais da sua loja</h3>
+          <div className="divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[#e7e7e0] bg-white">
+            <ListRow label="Meu Link" desc={`Seu link: ${storeFullLink(store.slug)} — copiar, compartilhar, QR Code e trocar o final`} icon={<Link2 size={19} />} onClick={() => onNavigate("meulink")} />
+            <ListRow label="Integrações / iFood" desc="Configurar a integração com o iFood" icon={<Link2 size={19} />} onClick={() => onNavigate("integracoes")} />
+            <ListRow label="Publicações / Rede social" desc="Publique fotos, promoções e novidades para seus clientes" icon={<Megaphone size={19} />} onClick={() => onNavigate("social")} />
+            <ListRow label="Perfil do lojista" desc="Seus dados, senha e status da loja" icon={<Users size={19} />} onClick={() => onNavigate("perfil")} />
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MeuLinkTab({ store, stores, onLoja }: { store: Store; stores: Store[]; onLoja: () => void }) {
+  const qc = useQueryClient();
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedMsg, setCopiedMsg] = useState(false);
+  const [copyMsg, setCopyMsg] = useState("");
+  const [qrUrl, setQrUrl] = useState("");
+  const [draft, setDraft] = useState(store.slug);
+  const [msg, setMsg] = useState("");
+  const [ok, setOk] = useState("");
+  const link = storeFullLink(store.slug);
+
+  useEffect(() => { setDraft(store.slug); }, [store.slug]);
+  useEffect(() => {
+    let alive = true;
+    QRCode.toDataURL(link, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
+    return () => { alive = false; };
+  }, [link]);
+
+  const normalized = draft.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim().replace(/\s+/g, "").replace(/[^a-z0-9-]+/g, "").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+  const conflict = normalized && normalized !== store.slug ? stores.find((s) => s.id !== store.id && s.slug === normalized) : undefined;
+  const tooShort = normalized.length > 0 && normalized.length < 3;
+  const tooLong = normalized.length > 40;
+  const changed = normalized !== store.slug;
+
+  const save = useMutation({
+    mutationFn: async () => api.updateStoreSlug({ storeId: store.id, slug: draft }),
+    onSuccess: (r) => { setOk(`Pronto! Seu link agora é ${storeFullLink(r.slug)}.`); setMsg(""); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => { setOk(""); setMsg(e instanceof Error ? e.message : "Não foi possível salvar o link."); },
+  });
+
+  const shareText = storeShareText(store.name, store.slug);
+  const waShareHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+  const doCopy = async (text: string, which: "link" | "msg") => {
+    const ok = await copyTextToClipboard(text);
+    if (which === "link") setCopiedLink(ok); else setCopiedMsg(ok);
+    setCopyMsg(ok ? "" : "A cópia automática foi bloqueada neste aparelho. Toque no campo da mensagem pronta abaixo, selecione tudo e copie na mão — ou use o Compartilhar.");
+  };
+  const doShare = () => {
+    void shareTextNative(`Cardápio da ${store.name} no MaiaFood`, shareText).then((r) => {
+      if (r === "shared" || r === "cancelled") { setCopyMsg(""); return; }
+      const copied = copyTextSync(shareText);
+      setCopiedMsg(copied);
+      setCopyMsg(copied
+        ? "A folha de compartilhar não abre dentro deste aplicativo — já copiei a mensagem pronta da sua loja. Abra o WhatsApp, escolha a conversa e cole."
+        : "A folha de compartilhar não abre dentro deste aplicativo e a cópia automática também foi bloqueada. Toque na mensagem pronta abaixo, selecione tudo e copie na mão.");
+    });
+  };
+
+  return (
+    <section className="mt-5 max-w-2xl space-y-4">
+      <p className="text-sm text-[#5c6b62]">Este é o link da sua loja no MaiaFood, criado automaticamente do nome dela quando ela foi cadastrada. É ele que você manda para os seus clientes pedirem.</p>
+
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <p className="text-xs font-black uppercase tracking-wide text-[#5c6b62]">Seu link — toque para entrar no cardápio</p>
+        <button type="button" onClick={onLoja} aria-label={`Abrir o cardápio da loja ${store.name} pelo link ${link}`} className="mt-1 flex w-full items-center gap-2 text-left">
+          <span className="min-w-0 break-all font-display text-2xl font-black text-[#14201b] underline decoration-[#d92323] decoration-2 underline-offset-4">{link}</span>
+          <ExternalLink size={22} className="shrink-0 text-[#d92323]" />
+        </button>
+        <p className="mt-1 text-xs font-semibold text-[#d92323]">Toque no link para abrir seu cardápio agora →</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" onClick={() => { void doCopy(link, "link"); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1a1a1a] px-4 py-3 font-display font-bold text-white">
+            <Copy size={17} /> {copiedLink ? "Link copiado!" : "Copiar Link"}
+          </button>
+          <button type="button" onClick={() => { void doShare(); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-4 py-3 font-display font-bold text-white">
+            <Share2 size={17} /> Compartilhar
+          </button>
+          <a href={waShareHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-4 py-3 font-display font-bold text-white">
+            <MessageCircle size={17} /> WhatsApp
+          </a>
+          <button type="button" onClick={onLoja} className="inline-flex items-center gap-2 rounded-xl border border-[#d8d8d2] bg-white px-4 py-3 font-display font-bold text-[#14201b]">
+            <ExternalLink size={17} /> Abrir meu cardápio
+          </button>
+        </div>
+        {copyMsg && <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">{copyMsg}</p>}
+        <div className="mt-4 border-t border-[#eeeeea] pt-4">
+          <label htmlFor="meulink-msg-pronta" className="text-xs font-black uppercase tracking-wide text-[#5c6b62]">Mensagem pronta que vai para o cliente</label>
+          <textarea id="meulink-msg-pronta" readOnly rows={3} value={shareText} onFocus={(e) => e.target.select()} className="mt-1.5 w-full rounded-xl border border-[#d8d8d2] bg-[#f6f6f3] px-3 py-2.5 text-sm text-[#14201b] outline-none" />
+          <button type="button" onClick={() => { void doCopy(shareText, "msg"); }} className="mt-2 inline-flex items-center gap-2 rounded-xl border border-[#d8d8d2] bg-white px-3 py-2.5 font-display text-sm font-bold text-[#14201b]">
+            <Copy size={16} /> {copiedMsg ? "Mensagem copiada!" : "Copiar a mensagem inteira"}
+          </button>
+          <p className="mt-2 text-xs text-[#5c6b62]">Se a cópia automática não funcionar no seu aparelho, toque na mensagem, selecione tudo e copie na mão — ela já vai com o seu link dentro.</p>
+        </div>
+        <div className="mt-4 flex flex-col items-center gap-2 border-t border-[#eeeeea] pt-4 text-center">
+          {qrUrl
+            ? <img src={qrUrl} alt={`QR Code do link da loja ${store.name}`} className="h-48 w-48" />
+            : <p className="py-8 text-sm text-[#5c6b62]">Gerando o QR Code…</p>}
+          <p className="text-sm text-[#5c6b62]">QR Code do seu link — dentro do MaiaFood, ele abre direto o seu cardápio.</p>
+        </div>
+      </div>
+
+      {store.approvalStatus !== "aprovada" && (
+        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4" role="status">
+          <p className="font-display font-black">Seu link já existe, mas a loja ainda não recebe pedidos por ele</p>
+          <p className="mt-1 text-sm text-[#5c6b62]">{store.approvalStatus === "aguardando" ? "Sua loja está aguardando a aprovação do Maia Food. Quem abrir o link vê o aviso de aguardando aprovação; os pedidos começam depois que o administrador aprovar." : store.approvalStatus === "recusada" ? "Sua loja foi recusada pelo Maia Food. Quem abrir o link vê o aviso e não consegue pedir." : "Sua loja está suspensa no Maia Food. Quem abrir o link vê o aviso e não consegue pedir."}</p>
+        </div>
+      )}
+
+      <form className="rounded-2xl border border-[#e7e7e0] bg-white p-4" onSubmit={(e) => { e.preventDefault(); if (changed && !conflict && !tooShort && !tooLong) save.mutate(); }}>
+        <h3 className="font-display text-lg font-black">Trocar o final do meu link</h3>
+        <p className="mt-1 text-sm text-[#5c6b62]">Use o nome da sua loja, tudo junto, sem espaços nem acentos — por exemplo: <strong>pizzariadobairro</strong>. Cada loja tem um final só seu: se outra loja já usar o final que você quer, aparece o aviso aqui.</p>
+        <label htmlFor="meu-link-final" className="mt-3 block text-sm font-semibold">Final do link</label>
+        <div className="mt-1 flex items-stretch overflow-hidden rounded-xl border border-[#d8d8d2] bg-white focus-within:border-[#d92323]">
+          <span className="flex items-center bg-[#f6f6f3] px-3 font-display text-base font-black text-[#5c6b62]">maiafood.com.br/</span>
+          <input id="meu-link-final" {...FIELDS.updateStoreSlug.slug} className="min-w-0 flex-1 px-3 py-3 text-base text-[#14201b] outline-none" value={draft} onChange={(e) => { setDraft(e.target.value); setOk(""); }} placeholder="nomedasualoja" autoCapitalize="none" autoCorrect="off" />
+        </div>
+        {normalized && normalized !== draft.trim().toLowerCase() && <p className="mt-1 text-xs text-[#5c6b62]">Vai ficar assim: <strong>{storeFullLink(normalized)}</strong> (espaços e acentos são retirados automaticamente).</p>}
+        {conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">Este final já está em uso pela loja {conflict.name}. Escolha outro final para o seu link.</p>}
+        {tooShort && !conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">O final precisa de pelo menos 3 letras ou números.</p>}
+        {tooLong && !conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">O final pode ter no máximo 40 caracteres.</p>}
+        {changed && !conflict && !tooShort && !tooLong && <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">Final disponível! Seu link vai ficar {storeFullLink(normalized)}.</p>}
+        {!changed && <p className="mt-2 text-sm text-[#5c6b62]">Este já é o final atual do seu link.</p>}
+        {msg && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{msg}</p>}
+        {ok && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{ok}</p>}
+        <button type="submit" disabled={!changed || Boolean(conflict) || tooShort || tooLong || save.isPending} className="mt-3 w-full rounded-xl bg-[#d92323] px-4 py-3.5 font-display font-black text-white disabled:opacity-40">
+          {save.isPending ? "Salvando…" : "Salvar novo final do link"}
+        </button>
+        <p className="mt-2 text-xs text-[#5c6b62]">Atenção: se trocar o final, o link antigo para de abrir a sua loja. Avise seus clientes e passe a usar o link novo.</p>
+      </form>
+
+      <div className="rounded-2xl border border-[#e7e7e0] bg-[#f6f6f3] p-4">
+        <p className="font-display font-black">Como o link funciona hoje</p>
+        <p className="mt-1 text-sm text-[#5c6b62]">{LINK_STATUS_NOTE}</p>
+      </div>
+    </section>
+  );
+}
+
+function ConsultorTab({ store, menu, onNavigate }: { store: Store; menu: Menu | undefined; onNavigate: (k: PanelScreen) => void }) {
+  const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
+  const pausedCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted && !i.available).length, 0) ?? 0;
+  const ticket = store.monthOrdersCount > 0 ? Math.round(store.monthSalesCents / store.monthOrdersCount) : 0;
+  const tips: { text: string; cta: string; go: PanelScreen }[] = [];
+  if (itemCount === 0) tips.push({ text: "Sua loja ainda não tem itens no cardápio. Crie o primeiro item para começar a vender.", cta: "Criar item", go: "cardapio" });
+  if (pausedCount > 0) tips.push({ text: `Você tem ${pausedCount} ${pausedCount === 1 ? "item pausado" : "itens pausados"}. Confira se algum já pode voltar a vender.`, cta: "Ver itens pausados", go: "pausar" });
+  if (store.pendingOrders > 0) tips.push({ text: `Há ${store.pendingOrders} ${store.pendingOrders === 1 ? "pedido novo esperando" : "pedidos novos esperando"} aceitação. Responder rápido aumenta a chance do cliente voltar.`, cta: "Ver pedidos", go: "pedidos" });
+  if (!store.loyaltyEnabled && store.loyaltyMode === "desativado") tips.push({ text: "Fidelidade/Cashback está desligado. Ativar faz o cliente voltar para gastar os pontos.", cta: "Ativar fidelidade", go: "fidelidade" });
+  if (store.todayOrdersCount === 0) tips.push({ text: "Nenhum pedido hoje ainda. Um disparo de WhatsApp no horário de pico costuma movimentar a loja.", cta: "Fazer um disparo", go: "disparos" });
+  tips.push({ text: "Descrições de item geradas com IA já estão no formulário do item (Editar Cardápio → item → Gerar com IA).", cta: "Abrir cardápio", go: "cardapio" });
+  return (
+    <section className="mt-5 max-w-2xl space-y-3">
+      <p className="text-sm text-[#5c6b62]">Dicas do Consultor IA a partir dos números reais da sua loja — sem inventar vendas nem clientes.</p>
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{fmt(store.monthSalesCents)}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Vendas do mês</p></div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{ticket > 0 ? fmt(ticket) : "—"}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Ticket médio do mês</p></div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{itemCount}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Itens no cardápio</p></div>
+      </div>
+      {tips.map((t) => (
+        <div key={t.text} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#e7e7e0] bg-white p-4">
+          <Bot size={22} className="shrink-0 text-[#14b8a6]" />
+          <p className="min-w-0 flex-1 text-sm font-semibold">{t.text}</p>
+          <button type="button" onClick={() => onNavigate(t.go)} className="rounded-lg bg-[#14b8a6] px-3 py-2 text-sm font-bold text-white">{t.cta}</button>
+        </div>
+      ))}
+      <p className="text-xs text-[#5c6b62]">O consultor completo com conversa por IA entra num próximo módulo. Por enquanto, os relatórios completos estão na tela Relatórios.</p>
+      <button type="button" onClick={() => onNavigate("relatorios")} className={btnGhost}>Abrir Relatórios</button>
+    </section>
+  );
+}
+
+function FecharTab({ store }: { store: Store }) {
+  const qc = useQueryClient();
+  const [msg, setMsg] = useState("");
+  const [ok, setOk] = useState("");
+  const channels = useMutation({
+    mutationFn: async (a: { isOpen: boolean; deliveryOpen: boolean }) => api.setStoreChannels({ storeId: store.id, isOpen: a.isOpen, deliveryOpen: a.deliveryOpen, scheduledPause: store.scheduledPause }),
+    onSuccess: () => { setOk("Pronto — o status da loja foi atualizado."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
+  });
+  return (
+    <section className="mt-5 max-w-2xl space-y-3">
+      <p className="text-sm text-[#5c6b62]">Só fechar e reabrir aqui: feche a loja inteira, só o delivery, ou agende um fechamento (férias, feriado).</p>
+      <div className={`rounded-2xl border-2 p-4 ${store.isOpen ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50"}`}>
+        <p className="font-display font-black">{store.isOpen ? "Sua loja está aberta agora" : "Sua loja está fechada agora"}</p>
+        <p className="mt-1 text-sm text-[#5c6b62]">Delivery: {store.deliveryOpen ? "aberto" : "fechado"}{store.scheduledPause ? ` · Fechamento agendado: ${store.scheduledPause}` : ""}</p>
+      </div>
+      {msg && <p role="alert" className="text-sm font-semibold text-red-600">{msg}</p>}
+      {ok && <p role="status" className="text-sm font-semibold text-emerald-600">{ok}</p>}
+      <div className="grid gap-2">
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: false, deliveryOpen: false }); }} className="rounded-xl bg-[#dd3b3b] px-4 py-3.5 text-left font-display font-bold text-white">Fechar a loja temporariamente<span className="block text-xs font-semibold opacity-90">para tudo: delivery, mesa e retirada</span></button>
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: false }); }} className="rounded-xl bg-amber-500 px-4 py-3.5 text-left font-display font-bold text-white">Fechar só o delivery<span className="block text-xs font-semibold opacity-90">mesa e retirada continuam funcionando</span></button>
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: true }); }} className="rounded-xl bg-emerald-600 px-4 py-3.5 text-left font-display font-bold text-white">Reabrir tudo</button>
+      </div>
+      <p className="text-sm text-[#5c6b62]">Para agendar um fechamento com data (férias, feriado), abra Configurações → Horários de Funcionamento.</p>
+    </section>
+  );
+}
+
+/* --------------------- Atendimento IA (tela do lojista) --------------------- */
+
+export function AtendimentoIaTab({ store, onLoja }: { store: Store; onLoja: () => void }) {
+  const qc = useQueryClient();
+  const [enabled, setEnabled] = useState(store.aiSupportEnabled);
+  const [welcome, setWelcome] = useState(store.aiWelcomeMessage);
+  const [rules, setRules] = useState(store.aiHandoffRules);
+  const [msg, setMsg] = useState("");
+  const [selectedChat, setSelectedChat] = useState<number | null>(null);
+  const chats = useQuery({ queryKey: ["ai-chats", store.id], queryFn: () => api.listAiChats({ storeId: store.id }), refetchInterval: 10000 });
+  const detail = useQuery({ queryKey: ["ai-chat-detail", store.id, selectedChat], queryFn: () => api.getAiChatMessages({ storeId: store.id, chatId: selectedChat ?? 0 }), enabled: selectedChat !== null });
+  const save = useMutation({
+    mutationFn: async () => api.saveAiSupportConfig({ storeId: store.id, enabled, welcomeMessage: welcome.trim(), handoffRules: rules.trim() }),
+    onSuccess: () => { setMsg("Configuração do Atendimento IA salva."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível salvar agora."),
+  });
+  const handled = useMutation({
+    mutationFn: async (chatId: number) => api.markAiChatHandled({ storeId: store.id, chatId }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["ai-chats", store.id] }); qc.invalidateQueries({ queryKey: ["ai-chat-detail", store.id, selectedChat] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível marcar como atendido."),
+  });
+  const waiting = (chats.data?.chats ?? []).filter((c) => c.needsHuman).length;
+
+  return (
+    <section className="mt-4 space-y-4">
+      <div>
+        <h2 className="flex items-center gap-2 font-display text-2xl font-black"><Bot size={26} className="text-[#7c3aed]" /> Atendimento IA</h2>
+        <p className="mt-1 text-sm text-[#5c6b62]">O atendimento virtual da sua loja, dentro do MaiaFood: responde o cliente com o seu cardápio, seus preços e o status real dos pedidos dele, monta o pedido pela conversa e cria o pedido de verdade no seu painel. Quando não souber — ou o cliente pedir uma pessoa — ele chama você e mostra a conversa inteira aqui.</p>
+        <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">Por enquanto ele atende só dentro do MaiaFood. Responder direto no WhatsApp do cliente depende da integração oficial do WhatsApp Business, que ainda não está conectada — nada é fingido como enviado.</p>
+      </div>
+
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h3 className="font-display text-lg font-black">Configuração</h3>
+        <label className="mt-3 flex cursor-pointer items-center gap-3 rounded-xl border border-[#e7e7e0] px-4 py-3">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-6 w-6 shrink-0 accent-[#7c3aed]" aria-label="Ligar o Atendimento IA da loja" />
+          <span><strong className="block font-display">Atendimento IA ligado</strong><span className="text-sm text-[#5c6b62]">Desligado, o botão de conversa some da página da sua loja.</span></span>
+        </label>
+        <div className="mt-3">
+          <label htmlFor="ai-welcome" className={labelCls}>Mensagem de boas-vindas</label>
+          <textarea id="ai-welcome" {...FIELDS.saveAiSupportConfig.welcomeMessage} rows={3} className={inputCls} value={welcome} onChange={(e) => setWelcome(e.target.value)} placeholder={`Ex.: Olá! Sou o atendimento virtual da ${store.name}. Posso mostrar o cardápio, montar seu pedido e acompanhar seu pedido. Como posso ajudar?`} />
+          <p className="mt-1 text-xs text-[#5c6b62]">Se deixar vazio, o MaiaFood usa uma mensagem padrão com o nome da sua loja.</p>
+        </div>
+        <div className="mt-3">
+          <label htmlFor="ai-rules" className={labelCls}>Quando a IA deve chamar você (atendimento humano)</label>
+          <textarea id="ai-rules" {...FIELDS.saveAiSupportConfig.handoffRules} rows={3} className={inputCls} value={rules} onChange={(e) => setRules(e.target.value)} placeholder="Ex.: pedidos acima de R$ 200; encomendas para festa; qualquer reclamação; cliente pedindo desconto fora de cupom." />
+          <p className="mt-1 text-xs text-[#5c6b62]">Além das suas regras, a IA sempre chama você quando: o cliente pede para falar com uma pessoa, reclama de um pedido, quer cancelar ou alterar um pedido já feito, ou ela não entende o que o cliente quer.</p>
+        </div>
+        {msg && <p role="status" className="mt-2 text-sm font-semibold">{msg}</p>}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" disabled={save.isPending} onClick={() => { setMsg(""); save.mutate(); }} className="rounded-xl bg-[#7c3aed] px-4 py-3 font-display font-bold text-white disabled:opacity-50">{save.isPending ? "Salvando…" : "Salvar configuração"}</button>
+          <button type="button" onClick={onLoja} className={btnGhost}>Ver como o cliente vê (abrir minha loja)</button>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h3 className="font-display text-lg font-black">Conversas dos clientes {waiting > 0 && <span className="ml-1 rounded-full bg-[#d92323] px-2.5 py-0.5 text-sm font-black text-white">{waiting} chamando você</span>}</h3>
+        {chats.isPending && <p className="mt-2 text-sm text-[#5c6b62]">Carregando conversas…</p>}
+        {chats.data && chats.data.chats.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">Nenhuma conversa ainda. Quando um cliente falar com o atendimento na página da sua loja, a conversa aparece aqui.</p>}
+        <ul className="mt-2 divide-y divide-[#eeeeea]">
+          {(chats.data?.chats ?? []).map((c) => (
+            <li key={c.id}>
+              <button type="button" onClick={() => setSelectedChat(selectedChat === c.id ? null : c.id)} className="flex w-full items-start gap-3 px-1 py-3 text-left" aria-expanded={selectedChat === c.id}>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <strong className="font-display">{c.customerName || "Cliente"}</strong>
+                    {c.customerPhone && <span className="text-xs font-semibold text-[#5c6b62]">{c.customerPhone}</span>}
+                    {c.needsHuman && <span className="rounded-full bg-[#d92323] px-2 py-0.5 text-[11px] font-black text-white">CHAMOU VOCÊ</span>}
+                  </span>
+                  <span className="mt-0.5 block truncate text-sm text-[#5c6b62]">{c.lastMessage || "—"}</span>
+                  {c.needsHuman && c.handoffReason && <span className="mt-0.5 block text-xs font-bold text-[#d92323]">Motivo: {c.handoffReason}</span>}
+                  <span className="mt-0.5 block text-xs text-[#5c6b62]">{c.messageCount} mensagens · última em {new Date(c.updatedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                </span>
+                <ChevronDown size={18} className={`mt-1 shrink-0 text-[#5c6b62] ${selectedChat === c.id ? "rotate-180" : ""}`} />
+              </button>
+              {selectedChat === c.id && (
+                <div className="pb-4 pl-1 pr-1">
+                  {detail.isPending && <p className="text-sm text-[#5c6b62]">Carregando a conversa…</p>}
+                  {detail.data && (
+                    <>
+                      <div className="grid max-h-80 gap-2 overflow-y-auto rounded-2xl bg-[#f6f6f3] p-3">
+                        {detail.data.messages.map((m) => (
+                          <div key={m.id} className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm leading-snug ${m.role === "cliente" ? "justify-self-end bg-[#7c3aed] text-white" : "justify-self-start bg-white text-[#14201b] border border-[#e7e7e0]"}`}>
+                            <span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide opacity-70">{m.role === "cliente" ? (detail.data.customerName || "Cliente") : "Atendimento IA"}</span>
+                            {m.text}
+                          </div>
+                        ))}
+                      </div>
+                      {detail.data.needsHuman && (
+                        <button type="button" disabled={handled.isPending} onClick={() => handled.mutate(c.id)} className="mt-2 rounded-xl bg-emerald-600 px-4 py-2.5 font-display text-sm font-bold text-white disabled:opacity-50">
+                          <Check size={16} className="mr-1 inline" /> Já atendi — marcar como atendido
+                        </button>
+                      )}
+                      <p className="mt-2 text-xs text-[#5c6b62]">Os pedidos que a IA cria aparecem em Pedidos, como qualquer pedido — lá você aceita, corrige ou cancela normalmente.</p>
+                    </>
+                  )}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+/* --------------------- Saúde do Sistema (tela do lojista) --------------------- */
+
+type HealthEvent = ApiResponse<typeof api, "listHealthEvents">["events"][number];
+
+export function HealthEventCard({ ev, onResolve, onOpenRef, showStore }: { ev: HealthEvent; onResolve?: () => void; onOpenRef?: () => void; showStore?: boolean }) {
+  const sev = ev.severity === "critico"
+    ? { label: "Importante", cls: "bg-red-100 text-red-800" }
+    : ev.severity === "alerta"
+      ? { label: "Atenção", cls: "bg-amber-100 text-amber-900" }
+      : { label: "Informação", cls: "bg-sky-100 text-sky-900" };
+  const status = ev.status === "corrigido"
+    ? { label: "Corrigido sozinho", cls: "bg-emerald-100 text-emerald-800" }
+    : ev.status === "resolvido"
+      ? { label: "Resolvido", cls: "bg-emerald-100 text-emerald-800" }
+      : { label: "Esperando você", cls: "bg-[#14201b] text-white" };
+  return (
+    <article className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${sev.cls}`}>{sev.label}</span>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${status.cls}`}>{status.label}</span>
+        {showStore && ev.storeName && <span className="text-xs font-bold text-[#5c6b62]">{ev.storeName}</span>}
+        <span className="ml-auto text-xs text-[#5c6b62]">{new Date(ev.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+      </div>
+      <h4 className="mt-2 font-display font-black leading-tight">{ev.title}</h4>
+      {ev.detail && <p className="mt-1 text-sm text-[#5c6b62]">{ev.detail}</p>}
+      {ev.actionTaken && <p className="mt-2 rounded-xl bg-[#f6f6f3] px-3 py-2 text-sm"><strong>{ev.status === "corrigido" ? "O que foi feito: " : "O que fazer: "}</strong>{ev.actionTaken}</p>}
+      {(onResolve || onOpenRef) && ev.status === "aberto" && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {onOpenRef && <button type="button" onClick={onOpenRef} className="rounded-xl bg-[#0e7490] px-3.5 py-2.5 font-display text-sm font-bold text-white">Abrir onde resolve</button>}
+          {onResolve && <button type="button" onClick={onResolve} className="rounded-xl border border-[#d8d8d2] px-3.5 py-2.5 font-display text-sm font-bold">Marcar como resolvido</button>}
+        </div>
+      )}
+    </article>
+  );
+}
+
+export function SaudeTab({ store, onNavigate }: { store: Store; onNavigate: (k: PanelScreen) => void }) {
+  const qc = useQueryClient();
+  const check = useQuery({ queryKey: ["health-check", store.id], queryFn: () => api.runHealthCheck({ storeId: store.id }) });
+  const resolve = useMutation({
+    mutationFn: async (eventId: number) => api.resolveHealthEvent({ eventId, storeId: store.id }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["health-check", store.id] }); qc.invalidateQueries({ queryKey: ["health-events", store.id] }); },
+  });
+  const openRef = (ev: HealthEvent) => {
+    if (ev.refType === "item") onNavigate("cardapio");
+    else if (ev.refType === "pedido") onNavigate("pedidos");
+    else if (ev.refType === "chat") onNavigate("atendimento");
+    else onNavigate("config");
+  };
+  const events = check.data?.events ?? [];
+  const open = events.filter((e) => e.status === "aberto");
+  const fixedTotal = events.filter((e) => e.status === "corrigido").length;
+  return (
+    <section className="mt-4 space-y-4">
+      <div>
+        <h2 className="flex items-center gap-2 font-display text-2xl font-black"><HeartPulse size={26} className="text-[#0e7490]" /> Saúde do Sistema</h2>
+        <p className="mt-1 text-sm text-[#5c6b62]">A IA de monitoramento confere sua loja por dentro: pedidos travados, item sem preço, item sem grupo, estoque errado, loja fechada com pedido andando, total que não confere e cliente esperando no Atendimento IA. O que é seguro, ela corrige sozinha e registra aqui — <strong>sem nunca apagar pedido, cliente, item ou configuração</strong>. O que precisa da sua decisão, ela só avisa e sugere o caminho.</p>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
+          <p className="font-display text-2xl font-black">{check.isPending ? "…" : open.length}</p>
+          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Avisos esperando você</p>
+        </div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
+          <p className="font-display text-2xl font-black">{check.isPending ? "…" : fixedTotal}</p>
+          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Corrigidos sozinhos (histórico)</p>
+        </div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
+          <p className="font-display text-2xl font-black">{check.data ? check.data.fixedNow : "…"}</p>
+          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Corrigidos nesta verificação</p>
+        </div>
+      </div>
+      <button type="button" disabled={check.isFetching} onClick={() => { void check.refetch(); }} className="w-full rounded-xl bg-[#0e7490] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
+        {check.isFetching ? "Verificando sua loja…" : "Verificar agora"}
+      </button>
+      {check.isError && <p role="alert" className="text-sm font-semibold text-red-600">Não foi possível verificar agora. Toque em "Verificar agora" para tentar de novo.</p>}
+      {check.data && open.length === 0 && (
+        <p className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 font-display font-bold text-emerald-900">Tudo certo por aqui: nenhum problema aberto na sua loja nesta verificação.</p>
+      )}
+      {open.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="font-display text-lg font-black">Precisa da sua atenção</h3>
+          {open.map((ev) => (<HealthEventCard key={ev.id} ev={ev} onResolve={() => resolve.mutate(ev.id)} onOpenRef={() => openRef(ev)} />))}
+        </div>
+      )}
+      {events.filter((e) => e.status !== "aberto").length > 0 && (
+        <div className="space-y-3">
+          <h3 className="font-display text-lg font-black">Histórico — corrigidos e resolvidos</h3>
+          {events.filter((e) => e.status !== "aberto").map((ev) => (<HealthEventCard key={ev.id} ev={ev} />))}
+        </div>
+      )}
+      <p className="text-xs text-[#5c6b62]">A verificação roda quando você abre esta tela e quando toca em "Verificar agora". Nenhuma correção automática apaga dados: as únicas correções sozinhas são pausar um item quebrado (sem preço ou sem grupo) e zerar um estoque negativo — tudo registrado acima, e você desfaz quando quiser no cardápio.</p>
+    </section>
+  );
+}
+
+/* --------------- Saúde do Sistema (administrador geral) --------------- */
+
+export function SaudeGeralSection() {
+  const qc = useQueryClient();
+  const [ran, setRan] = useState(false);
+  const check = useQuery({ queryKey: ["health-platform"], queryFn: () => api.runPlatformHealthCheck({}), enabled: ran });
+  const events = useQuery({ queryKey: ["health-events-all"], queryFn: () => api.listHealthEvents({ storeId: null }) });
+  const resolve = useMutation({
+    mutationFn: async (eventId: number) => api.resolveHealthEvent({ eventId, storeId: null }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["health-events-all"] }); qc.invalidateQueries({ queryKey: ["health-platform"] }); },
+  });
+  const shown = (ran && check.data ? check.data.events : events.data?.events) ?? [];
+  const open = shown.filter((e) => e.status === "aberto");
+  return (
+    <section className="mt-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="flex items-center gap-2 font-display text-xl font-black"><HeartPulse size={21} className="text-[#0e7490]" /> Saúde do Sistema — todas as lojas</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">A IA de monitoramento confere todas as lojas: pedidos travados, itens sem preço, loja fechada com pedidos e o resto. Ela corrige sozinha só o que é seguro (sem apagar nada) e registra tudo aqui e no painel de cada lojista.</p>
+      <button type="button" disabled={check.isFetching} onClick={() => { setRan(true); void check.refetch(); }} className="mt-3 rounded-xl bg-[#0e7490] px-4 py-3 font-display font-bold text-white disabled:opacity-50">
+        {check.isFetching ? "Verificando todas as lojas…" : "Verificar todas as lojas agora"}
+      </button>
+      {ran && check.data && (
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {check.data.stores.map((s) => (
+            <li key={s.storeId} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+              <strong className="font-display">{s.storeName}</strong>
+              <span className={s.openCount === 0 ? "font-semibold text-emerald-700" : "font-semibold text-amber-700"}>{s.openCount === 0 ? "Tudo certo" : `${s.openCount} ${s.openCount === 1 ? "aviso aberto" : "avisos abertos"}${s.criticalCount > 0 ? ` (${s.criticalCount} importante${s.criticalCount > 1 ? "s" : ""})` : ""}`}</span>
+              {s.fixedNow > 0 && <span className="font-semibold text-emerald-700">· {s.fixedNow} corrigido(s) agora</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {open.length > 0 && (
+        <div className="mt-4 space-y-3">
+          <h3 className="font-display font-black">Avisos abertos em todas as lojas ({open.length})</h3>
+          {open.slice(0, 20).map((ev) => (<HealthEventCard key={ev.id} ev={ev} showStore onResolve={() => resolve.mutate(ev.id)} />))}
+        </div>
+      )}
+      {!check.isFetching && open.length === 0 && (
+        <p className="mt-3 text-sm font-semibold text-emerald-700">Nenhum aviso aberto no momento.</p>
+      )}
+    </section>
+  );
+}
+
+function PainelView({
+  storeId,
+  stores,
+  onSelectStore,
+  onLoja,
+  onExit,
+}: {
+  storeId: number;
+  stores: Store[];
+  onSelectStore: (id: number) => void;
+  onLoja: () => void;
+  onExit?: () => void;
+}) {
+  const [screen, setScreen] = useState<PanelScreen>("inicio");
+  useEffect(() => { window.scrollTo({ top: 0 }); }, [screen, storeId]);
+  const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
+  const store = menu.data?.store ?? stores.find((s) => s.id === storeId);
+  const go = (s: PanelScreen) => setScreen(s);
+
+  const quickNav: { key: PanelScreen; label: string; icon: ReactNode }[] = [
+    { key: "inicio", label: "Início", icon: <Home size={20} /> },
+    { key: "pedidos", label: "Pedidos", icon: <ShoppingBag size={20} /> },
+    { key: "cardapio", label: "Cardápio", icon: <LayoutDashboard size={20} /> },
+    { key: "disparos", label: "Disparos", icon: <Megaphone size={20} /> },
+    { key: "perfil", label: "Perfil", icon: <Users size={20} /> },
+  ];
+  const isQuick = quickNav.some((q) => q.key === screen);
+
+  return (
+    <div className="mx-[-1rem] min-h-screen bg-white px-4 pb-28 pt-4 text-[#14201b] [--bg:#ffffff] [--border:#e7e7e0] [--dim:#5c6b62] [--ink:#ffffff] [--on-ink:#14201b] [--surface:#ffffff] [--surface-alt:#f6f6f3] [--text:#14201b]">
+      <div className="mx-auto max-w-5xl">
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" onClick={onLoja} className="inline-flex items-center gap-1 text-sm font-semibold text-[var(--dim)]">
+          <ChevronLeft size={16} /> Ver meu cardápio
+        </button>
+        <label className="sr-only" htmlFor="panel-store">Trocar de loja</label>
+        <select id="panel-store" aria-label="Trocar de loja" className="rounded-xl border border-[var(--border)] bg-white px-3 py-2 font-display font-bold" value={storeId} onChange={(e) => { onSelectStore(Number(e.target.value)); setScreen("inicio"); }}>
+          {stores.map((s) => (
+            <option key={s.id} value={s.id}>{s.name}</option>
+          ))}
+        </select>
+        <span className="text-xs font-semibold text-[var(--dim)]">Trocar de loja</span>
+        {store && (
+          <span className={`rounded-full px-3 py-1.5 text-sm font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>
+            {store.isOpen ? "Loja aberta" : "Loja fechada"}
+          </span>
+        )}
+        {onExit && (
+          <button type="button" onClick={onExit} className="ml-auto text-sm font-semibold text-[var(--dim)] underline underline-offset-2">Sair</button>
+        )}
+      </div>
+
+      {store && store.approvalStatus !== "aprovada" && (
+        <div className={`mt-4 rounded-2xl border-2 p-4 ${store.approvalStatus === "aguardando" ? "border-amber-300 bg-amber-50" : "border-red-300 bg-red-50"}`} role="status">
+          <p className="font-display font-black">{store.approvalStatus === "aguardando" ? "Sua loja está aguardando aprovação do Maia Food" : store.approvalStatus === "recusada" ? "Sua loja foi recusada pelo Maia Food" : "Sua loja está suspensa no marketplace"}</p>
+          <p className="mt-1 text-sm text-[#5c6b62]">Você já pode montar o cardápio e as configurações aqui no painel. A loja só aparece no marketplace e recebe pedidos de clientes depois de aprovada pelo administrador.{store.approvalReason ? ` Motivo: ${store.approvalReason}` : ""}</p>
+        </div>
+      )}
+
+      <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-[#e7e7e0] bg-white pb-safe" aria-label="Navegação inferior do painel">
+        <div className="mx-auto grid max-w-5xl grid-cols-5">
+          {quickNav.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              aria-current={screen === t.key ? "page" : undefined}
+              onClick={() => go(t.key)}
+              className={`relative flex flex-col items-center gap-0.5 px-1 py-2.5 font-display text-[11px] font-bold sm:text-xs ${screen === t.key ? "text-[var(--accent)]" : "text-[#5c6b62]"}`}
+            >
+              {t.icon}
+              {t.label}
+              {t.key === "pedidos" && store && store.pendingOrders > 0 && (
+                <span className="absolute right-[18%] top-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-[var(--accent)] px-1 text-[10px] font-black text-white">{store.pendingOrders}</span>
+              )}
+            </button>
+          ))}
+        </div>
+      </nav>
+
+      {!isQuick && (
+        <div className="mt-5 flex items-center gap-3">
+          <button type="button" onClick={() => go("inicio")} className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-bold">
+            <ChevronLeft size={16} /> Voltar
+          </button>
+          <h2 className="font-display text-2xl font-black">{PANEL_TITLES[screen]}</h2>
+        </div>
+      )}
+
+      {screen === "inicio" && store && <InicioTab store={store} menu={menu.data} onNavigate={go} onLoja={onLoja} />}
+      {screen === "inicio" && !store && <p className="mt-5 text-[var(--dim)]">Carregando sua loja…</p>}
+      {screen === "pedidos" && store && <OrdersTab store={store} onGo={go} />}
+      {screen === "pedidos" && !store && <p className="mt-5 text-[var(--dim)]">Carregando pedidos…</p>}
+      {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
+      {screen === "mesas" && <MesasTab storeId={storeId} onVerPedidos={() => go("pedidos")} onNovo={() => go("pdv")} />}
+      {screen === "caixa" && <CaixaTab storeId={storeId} />}
+      {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
+      {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
+      {screen === "disparos" && store && <DisparosTab storeId={storeId} store={store} />}
+      {screen === "cupons" && store && <CuponsTab key={store.id} storeId={storeId} store={store} />}
+      {screen === "fidelidade" && store && <FidelidadeTab key={store.id} storeId={storeId} store={store} />}
+      {screen === "marketing" && store && <MarketingTab storeId={storeId} store={store} />}
+      {screen === "relatorios" && <RelatoriosTab storeId={storeId} />}
+      {screen === "contas" && <ContasTab storeId={storeId} />}
+      {screen === "mensalidade" && store && <MensalidadeTab storeId={storeId} store={store} />}
+      {screen === "config" && store && <SettingsTab key={store.id} store={store} onNavigate={go} />}
+      {screen === "config" && !store && <p className="mt-5 text-[var(--dim)]">Carregando configurações…</p>}
+      {screen === "impressoras" && store && <ImpressorasTab key={store.id} store={store} />}
+      {screen === "integracoes" && store && <IntegracoesTab key={store.id} store={store} />}
+      {screen === "suporte" && store && <MaisTab storeId={storeId} store={store} only="suporte" />}
+      {screen === "treinamento" && store && <MaisTab storeId={storeId} store={store} only="treinamento" />}
+      {screen === "sugestoes" && store && <MaisTab storeId={storeId} store={store} only="sugestoes" />}
+      {screen === "parceiros" && store && <MaisTab storeId={storeId} store={store} only="parceiros" />}
+      {screen === "indicacoes" && store && <MaisTab storeId={storeId} store={store} only="indicacoes" />}
+      {screen === "consultor" && store && <ConsultorTab store={store} menu={menu.data} onNavigate={go} />}
+      {screen === "fechar" && store && <FecharTab key={store.id} store={store} />}
+      {screen === "perfil" && store && <PerfilTab key={store.id} store={store} onExit={onExit} onConfig={() => go("config")} />}
+      {screen === "social" && store && <SocialStoreTab key={store.id} storeId={storeId} store={store} menu={menu.data} />}
+      {screen === "meulink" && store && <MeuLinkTab key={store.id} store={store} stores={stores} onLoja={onLoja} />}
+      {screen === "atendimento" && store && <AtendimentoIaTab key={store.id} store={store} onLoja={onLoja} />}
+      {screen === "saude" && store && <SaudeTab key={store.id} store={store} onNavigate={go} />}
+      </div>
+    </div>
+  );
+}
+
+function ImpressorasTab({ store }: { store: Store }) {
+  const queryClient = useQueryClient();
+  const [autoPrint, setAutoPrint] = useState(store.autoPrint);
+  const [printerName, setPrinterName] = useState(store.printerName);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+  const save = useMutation({
+    mutationFn: async () => api.updateStoreSettingsFull({
+      storeId: store.id, name: store.name, description: store.description, whatsapp: store.whatsapp, email: store.email, taxId: store.taxId, address: store.address, hours: store.hours,
+      deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
+      prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
+      autoPrint, printerName: printerName.trim(), openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
+      loyaltyEnabled: store.loyaltyEnabled, cashbackPercent: store.cashbackPercent,
+    }),
+    onSuccess: () => { setSaved(true); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+  return (
+    <section className="mt-5 max-w-2xl">
+      <p className="text-sm text-[var(--dim)]">Só impressoras aqui: qual impressora a loja usa e se a comanda imprime sozinha quando chega pedido.</p>
+      <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setSaved(false); setError(""); save.mutate(); }}>
+        <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={autoPrint} onChange={(e) => setAutoPrint(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Imprimir comanda automaticamente ao chegar pedido</span></label>
+        <div><label htmlFor="imp-name" className={labelCls}>Nome da impressora</label><input id="imp-name" {...FIELDS.updateStoreSettingsFull.printerName} className={inputCls} value={printerName} onChange={(e) => setPrinterName(e.target.value)} placeholder="Ex.: Térmica cozinha — USB" /><p className="mt-1 text-xs text-[var(--dim)]">A impressão usa a janela de impressão do navegador. Confira em Pedidos → Imprimir.</p></div>
+        {error && <p role="alert" className="text-sm font-semibold text-red-600">{error}</p>}
+        {saved && <p role="status" className="text-sm font-semibold text-emerald-600">Impressora salva.</p>}
+        <button type="submit" disabled={save.isPending} className={`${btnPrimary} w-full py-3`}>{save.isPending ? "Salvando…" : "Salvar impressora"}</button>
+      </form>
+    </section>
+  );
+}
+
+function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => void }) {
+  const storeId = store.id;
+  const queryClient = useQueryClient();
+  const orders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 100 }), refetchInterval: 5000 });
+  const customers = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
+  const [dayFilter, setDayFilter] = useState<"hoje" | "ontem" | "agendados" | "todos">("hoje");
+  const [view, setView] = useState<"quadro" | "saiu" | "entregue" | "cancelados" | "cozinha">("quadro");
+  const [typeFilter, setTypeFilter] = useState<string>("todos");
+  const [textSearch, setTextSearch] = useState("");
+  const [dispatchDraft, setDispatchDraft] = useState<Record<number, string>>({});
+  const couriersQ = useQuery({ queryKey: ["couriers", storeId], queryFn: () => api.listCouriers({ storeId }) });
+  const activeCouriers = (couriersQ.data?.couriers ?? []).filter((c) => c.active);
+  const [refusalDraft, setRefusalDraft] = useState<Record<number, string>>({});
+  const [soundOn, setSoundOn] = useState(true);
+  const [newAlert, setNewAlert] = useState(false);
+  const [error, setError] = useState("");
+  const [showQr, setShowQr] = useState(false);
+  const [qrUrl, setQrUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [printView, setPrintView] = useState<Order | null>(null);
+  const [printCopied, setPrintCopied] = useState(false);
+  const [printTried, setPrintTried] = useState(false);
+  const [waSheet, setWaSheet] = useState<Order | null>(null);
+  const [waSheetCopied, setWaSheetCopied] = useState(false);
+  const [waSheetShowMsg, setWaSheetShowMsg] = useState(false);
+  const [waSheetBlocked, setWaSheetBlocked] = useState(false);
+  const [waSheetLinkCopied, setWaSheetLinkCopied] = useState(false);
+  const [waTrying, setWaTrying] = useState(false);
+  const [waNotice, setWaNotice] = useState<{ kind: "ok" | "warn"; text: string } | null>(null);
+  const waOpenTimerRef = useRef<number | null>(null);
+  const waLeftRef = useRef(false);
+  const [waPhoneDraft, setWaPhoneDraft] = useState<Record<number, string>>({});
+  const [waPhoneError, setWaPhoneError] = useState<Record<number, string>>({});
+  const link = storeFullLink(store.slug);
+  useEffect(() => {
+    if (!showQr) return;
+    let alive = true;
+    QRCode.toDataURL(link, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
+    return () => { alive = false; };
+  }, [showQr, link]);
+
+  /**
+   * Vigia da abertura do WhatsApp na tela de envio: quando o WhatsApp (ou o
+   * navegador) abre de verdade, esta página sai de vista/perde o foco — o
+   * `markWaLeft` registra isso. Se o lojista toca num botão de abrir e o
+   * prazo passa com a página continua visível, a abertura foi bloqueada pelo
+   * aplicativo: aí a tela mostra o aviso de bloqueio com o link para copiar,
+   * em vez de o toque "não acontecer nada" (era a queixa do Eduardo: os dois
+   * botões de abrir não abriam e nenhum erro aparecia).
+   */
+  useEffect(() => {
+    const markWaLeft = () => { waLeftRef.current = true; };
+    const onVis = () => { if (document.visibilityState === "hidden") markWaLeft(); };
+    window.addEventListener("blur", markWaLeft);
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      window.removeEventListener("blur", markWaLeft);
+      document.removeEventListener("visibilitychange", onVis);
+      if (waOpenTimerRef.current !== null) window.clearTimeout(waOpenTimerRef.current);
+    };
+  }, []);
+
+  const armWaOpenCheck = (onBlocked: () => void, ms = 2000) => {
+    waLeftRef.current = false;
+    if (waOpenTimerRef.current !== null) window.clearTimeout(waOpenTimerRef.current);
+    waOpenTimerRef.current = window.setTimeout(() => {
+      waOpenTimerRef.current = null;
+      setWaTrying(false);
+      if (!waLeftRef.current && document.visibilityState === "visible") onBlocked();
+    }, ms);
+  };
+
+  /**
+   * Botão verde "Abrir o WhatsApp do cliente" — a abertura ESCALONADA.
+   *
+   * Causa real das falhas anteriores, confirmada pelo Eduardo no aparelho
+   * dele (print da tela de envio: NENHUM botão de link abria nada): o
+   * MaiaFood roda dentro de um quadro (iframe) do aplicativo do Muse, e
+   * esse quadro bloqueia em silêncio TODA abertura por link — janela nova
+   * (target=_blank), janela principal (target=_top) e a navegação do próprio
+   * quadro. Não é o número (o +55 está certo) nem a mensagem: é o quadro que
+   * não entrega link nenhum para fora. Por isso este botão NÃO é mais um
+   * link: ele chama o aplicativo do WhatsApp DIRETO pelo endereço interno
+   * dele (whatsapp://send), que não passa pelo wa.me nem por janela nenhuma;
+   * se o aparelho recusar também esse chamado (o vigia percebe: a página
+   * continua visível), ele tenta em seguida o link wa.me em janela nova; e
+   * se esse também for bloqueado, a tela mostra NA HORA o aviso de bloqueio
+   * com o link para copiar — nunca mais "toquei e não aconteceu nada". A
+   * tela dá retorno imediato ("Abrindo o WhatsApp…") desde o primeiro toque.
+   */
+  const openCustomerWhatsApp = (num: string, msg: string) => {
+    setWaSheetBlocked(false);
+    setWaTrying(true);
+    const waHref = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+    const appHref = `whatsapp://send?phone=${num}&text=${encodeURIComponent(msg)}`;
+    const tryWebLink = () => {
+      try {
+        const a = document.createElement("a");
+        a.href = waHref;
+        a.target = "_blank";
+        a.rel = "noreferrer";
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+      } catch { /* o vigia abaixo mostra o aviso de bloqueio */ }
+      armWaOpenCheck(() => setWaSheetBlocked(true));
+    };
+    try {
+      const a = document.createElement("a");
+      a.href = appHref;
+      a.style.display = "none";
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } catch { /* aparelho sem o chamado direto — o vigia tenta o link */ }
+    armWaOpenCheck(tryWebLink, 1600);
+  };
+
+  /**
+   * Compartilhar a mensagem do pedido — o conserto do "nem compartilhando vai".
+   *
+   * Causa real, confirmada no celular do Eduardo: dentro do aplicativo, a
+   * página NÃO tem folha de compartilhamento (o Android só oferece isso para
+   * o navegador, não para a página dentro de aplicativo) e também não abre
+   * link para fora. O botão antigo chamava um compartilhar que não existe
+   * neste ambiente e o aviso de falha nascia embaixo de um bloco enorme,
+   * fora da tela — o toque parecia não fazer nada.
+   *
+   * Agora o toque SEMPRE faz algo de verdade, na hora, com o aviso bem no
+   * topo da tela: se a folha existe neste aparelho, ela abre; se não existe
+   * ou o aplicativo bloqueia, a mensagem do pedido é COPIADA no mesmo toque
+   * e a tela diz para abrir o WhatsApp e colar na conversa do cliente. Se
+   * nem a cópia automática passar, a mensagem aparece em campo selecionável
+   * para copiar na mão. Nada fica em silêncio.
+   */
+  const shareWaSheetMessage = (order: Order, msg: string) => {
+    const firstName = order.customerName.split(" ")[0];
+    const copyAndTell = (why: string) => {
+      if (copyTextSync(msg)) {
+        setWaSheetCopied(true);
+        setWaNotice({ kind: "ok", text: `${why} Já copiei a mensagem do pedido para você: abra o WhatsApp, entre na conversa de ${firstName}, cole e envie.` });
+      } else {
+        setWaSheetShowMsg(true);
+        setWaNotice({ kind: "warn", text: `${why} A cópia automática também foi bloqueada: a mensagem está no campo aqui embaixo — toque nela, selecione tudo, copie e cole na conversa de ${firstName} no WhatsApp.` });
+      }
+    };
+    if (!nativeShareSupported()) {
+      copyAndTell("A folha de compartilhar não abre dentro deste aplicativo.");
+      return;
+    }
+    setWaNotice({ kind: "ok", text: "Abrindo a folha de compartilhar do celular…" });
+    let done = false;
+    const timer = window.setTimeout(() => {
+      if (done) return;
+      done = true;
+      if (document.visibilityState === "visible") copyAndTell("A folha de compartilhar não abriu neste aparelho.");
+    }, 3000);
+    void shareTextNative(`Pedido #${order.id} — ${store.name}`, msg).then((r) => {
+      if (done) return;
+      done = true;
+      window.clearTimeout(timer);
+      if (r === "shared") setWaNotice({ kind: "ok", text: "Pronto — você compartilhou a mensagem do pedido." });
+      else if (r === "cancelled") setWaNotice({ kind: "warn", text: "Você fechou a folha de compartilhar sem enviar — nada foi enviado. Toque em Compartilhar de novo ou copie a mensagem aqui embaixo." });
+      else copyAndTell("O aplicativo bloqueou a folha de compartilhar.");
+    });
+  };
+
+  /** Copiar a mensagem do pedido no próprio toque, com aviso no topo da tela. */
+  const copyWaSheetMessage = (msg: string) => {
+    if (copyTextSync(msg)) {
+      setWaSheetCopied(true);
+      setWaNotice({ kind: "ok", text: "Mensagem do pedido copiada! Abra o WhatsApp, entre na conversa do cliente, cole e envie." });
+      return;
+    }
+    void copyTextToClipboard(msg).then((ok) => {
+      if (ok) {
+        setWaSheetCopied(true);
+        setWaNotice({ kind: "ok", text: "Mensagem do pedido copiada! Abra o WhatsApp, entre na conversa do cliente, cole e envie." });
+      } else {
+        setWaSheetShowMsg(true);
+        setWaNotice({ kind: "warn", text: "A cópia automática foi bloqueada neste aparelho. A mensagem está no campo aqui embaixo: toque nela, selecione tudo e copie na mão." });
+      }
+    });
+  };
+
+  /** Copiar o link do WhatsApp (wa.me) no próprio toque, com aviso no topo. */
+  const copyWaSheetLink = (waHref: string) => {
+    if (copyTextSync(waHref)) {
+      setWaSheetLinkCopied(true);
+      setWaNotice({ kind: "ok", text: "Link do WhatsApp copiado! Cole no navegador do celular: ele abre a conversa do cliente com a mensagem pronta." });
+      return;
+    }
+    void copyTextToClipboard(waHref).then((ok) => {
+      setWaSheetLinkCopied(ok);
+      setWaNotice(ok
+        ? { kind: "ok", text: "Link do WhatsApp copiado! Cole no navegador do celular: ele abre a conversa do cliente com a mensagem pronta." }
+        : { kind: "warn", text: "A cópia automática foi bloqueada neste aparelho. Use o botão “Copiar a mensagem do pedido” ou copie a mensagem no campo aqui embaixo." });
+      if (!ok) setWaSheetShowMsg(true);
+    });
+  };
+
+  const channels = useMutation({
+    mutationFn: async (a: { isOpen: boolean; deliveryOpen: boolean }) => api.setStoreChannels({ storeId: store.id, isOpen: a.isOpen, deliveryOpen: a.deliveryOpen, scheduledPause: store.scheduledPause }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["stores"] }); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
+  });
+  const setStatus = useMutation({
+    mutationFn: async (args: { orderId: number; status: Order["status"]; refusalReason?: string }) => api.updateOrderStatus({ orderId: args.orderId, status: args.status, refusalReason: args.refusalReason ?? "" }),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar o pedido."),
+  });
+  const setPaidCourier = useMutation({
+    mutationFn: async (args: { orderId: number; paid?: boolean; courier?: string }) => api.setOrderPaidCourier({ orderId: args.orderId, paid: args.paid ?? null, courier: args.courier ?? null }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["orders", storeId] }),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar o pedido."),
+  });
+  const dispatch = useMutation({
+    mutationFn: async (args: { orderId: number; courierId: number }) => api.assignCourierAndDispatch(args),
+    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível despachar o pedido."),
+  });
+  const saveCustPhone = useMutation({
+    mutationFn: async (args: { orderId: number; phone: string }) => api.updateOrderCustomerPhone(args),
+    onSuccess: (_data, args) => { setWaPhoneError((prev) => ({ ...prev, [args.orderId]: "" })); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); },
+    onError: (e, args) => setWaPhoneError((prev) => ({ ...prev, [args.orderId]: e instanceof Error ? e.message : "Não foi possível salvar o telefone do cliente." })),
+  });
+
+  const all = orders.data?.orders ?? [];
+  const newCount = all.filter((o) => o.status === "novo").length;
+  const prevNewRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (prevNewRef.current !== null && newCount > prevNewRef.current) {
+      setNewAlert(true);
+      if (soundOn) {
+        try {
+          const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+          const ac = new AC();
+          const osc = ac.createOscillator(); const gain = ac.createGain();
+          osc.connect(gain); gain.connect(ac.destination);
+          osc.frequency.value = 880; gain.gain.value = 0.12;
+          osc.start(); osc.stop(ac.currentTime + 0.35);
+          window.setTimeout(() => void ac.close(), 500);
+        } catch { /* som é opcional */ }
+      }
+    }
+    prevNewRef.current = newCount;
+  }, [newCount, soundOn]);
+  const scheduledCount = all.filter((o) => o.scheduledAt).length;
+  const custByPhone = new Map((customers.data?.customers ?? []).map((c) => [c.phone.replace(/\D/g, ""), c]));
+
+  const dayKeyOf = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  const todayK = dayKeyOf(new Date());
+  const yestDate = new Date(); yestDate.setDate(yestDate.getDate() - 1);
+  const yestK = dayKeyOf(yestDate);
+  const q = textSearch.trim().toLowerCase();
+  const base = all.filter((o) => {
+    if (dayFilter === "hoje" && dayKeyOf(new Date(o.createdAt)) !== todayK) return false;
+    if (dayFilter === "ontem" && dayKeyOf(new Date(o.createdAt)) !== yestK) return false;
+    if (dayFilter === "agendados" && !o.scheduledAt) return false;
+    if (typeFilter !== "todos" && o.orderType !== typeFilter) return false;
+    if (q && !o.customerName.toLowerCase().includes(q) && String(o.id) !== q) return false;
+    return true;
+  });
+  const inStatus = (ss: Order["status"][]) => base.filter((o) => ss.includes(o.status));
+  const colRecebidos = inStatus(["novo"]);
+  const colAceitos = inStatus(["preparando"]);
+  const colProntos = inStatus(["pronto"]);
+  const listSaiu = inStatus(["saiu"]);
+  const listEntregues = inStatus(["entregue"]);
+  const listCancelados = inStatus(["cancelado", "recusado"]);
+
+  // Indicadores de HOJE, calculados só dos pedidos reais da loja (sem pedido, sem número).
+  const todayOrders = all.filter((o) => dayKeyOf(new Date(o.createdAt)) === todayK);
+  const deliveredToday = todayOrders.filter((o) => o.status === "entregue" && o.deliveredAt);
+  const avgDeliveryMin = deliveredToday.length > 0 ? Math.round(deliveredToday.reduce((s, o) => s + (new Date(o.deliveredAt!).getTime() - new Date(o.createdAt).getTime()), 0) / deliveredToday.length / 60000) : null;
+  const readyToday = todayOrders.filter((o) => o.readyAt);
+  const avgPrepMin = readyToday.length > 0 ? Math.round(readyToday.reduce((s, o) => s + (new Date(o.readyAt!).getTime() - new Date(o.createdAt).getTime()), 0) / readyToday.length / 60000) : null;
+  const nowMs = Date.now();
+  const isLate = (o: Order) => {
+    if (o.status !== "novo" && o.status !== "preparando" && o.status !== "pronto" && o.status !== "saiu") return false;
+    const estMin = store.prepTimeMin + (o.orderType === "retirada" || o.orderType === "mesa" ? 0 : store.deliveryTimeMin);
+    return nowMs - new Date(o.createdAt).getTime() > estMin * 60000;
+  };
+  const lateCount = todayOrders.filter(isLate).length;
+
+  /** Texto puro da comanda completa do pedido — é o que o botão Copiar comanda da tela de impressão entrega. */
+  const receiptText = (order: Order): string => {
+    const meta = ORDER_STATUS.find((s) => s.key === order.status);
+    const lines = [
+      store.name.toUpperCase(),
+      `PEDIDO #${order.id} — ${meta?.label ?? order.status}`,
+      new Date(order.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }),
+      `Tipo: ${order.orderType === "delivery" ? "Delivery" : order.orderType === "retirada" ? "Retirada" : order.orderType === "express" ? "Express" : "Mesa"}`,
+      "",
+      `Cliente: ${order.customerName}`,
+      order.customerPhone ? `Telefone: ${order.customerPhone}` : "",
+      order.address ? `Endereço: ${order.address}` : "",
+      "--------------------------------",
+      ...order.lines.flatMap((l) => [
+        `${l.qty}x ${l.itemName} — ${fmt(l.qty * l.unitPriceCents)}`,
+        ...(l.optionsText ? [`   ${l.optionsText}`] : []),
+        ...(l.note ? [`   Obs: ${l.note}`] : []),
+      ]),
+      "--------------------------------",
+      `Subtotal: ${fmt(order.subtotalCents)}`,
+      order.deliveryFeeCents > 0 ? `Entrega: ${fmt(order.deliveryFeeCents)}` : "",
+      order.discountCents > 0 ? `Desconto: -${fmt(order.discountCents)}` : "",
+      `TOTAL: ${fmt(order.totalCents)}`,
+      "",
+      `Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
+      order.changeForCents != null && order.changeForCents > 0 ? `Troco para: ${fmt(order.changeForCents)}` : "",
+      order.courier ? `Motoboy: ${order.courier}` : "",
+      order.notes ? `Observações: ${order.notes}` : "",
+    ].filter((l) => l !== "");
+    return lines.join("\n");
+  };
+
+  /**
+   * Abre a comanda do pedido NA PRÓPRIA TELA. Era aqui que a impressão
+   * quebrava no celular: o código antigo abria uma janelinha nova
+   * (window.open), que o aplicativo bloqueia em silêncio — não imprimia, não
+   * abria nada e não mostrava erro nenhum. Agora a comanda completa aparece
+   * nesta tela, legível, com o estado da impressora configurada da loja e as
+   * saídas que funcionam no aparelho (janela de impressão ou copiar a
+   * comanda). O pedido já está salvo no painel de qualquer jeito.
+   */
+  const printOrder = (order: Order) => { setPrintCopied(false); setPrintTried(false); setPrintView(order); };
+
+  /** Mensagem completa do pedido para o WhatsApp DO CLIENTE (itens, total, status, pagamento, endereço). Fonte única: o cartão do pedido e a tela de envio usam o mesmo texto. */
+  const customerWaMessage = (order: Order): string => {
+    const meta = ORDER_STATUS.find((s) => s.key === order.status)!;
+    return [
+      `Olá, ${order.customerName.split(" ")[0]}! Aqui é da ${store.name}.`,
+      "",
+      `*Pedido #${order.id} — ${meta.label}*`,
+      ...order.lines.map((l) => `${l.qty}x ${l.itemName} — ${fmt(l.qty * l.unitPriceCents)}${l.optionsText ? `\n   ${l.optionsText}` : ""}${l.note ? `\n   Obs: ${l.note}` : ""}`),
+      "",
+      `*Total: ${fmt(order.totalCents)}*`,
+      `Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
+      order.address ? `Entrega em: ${order.address}` : "Retirada na loja",
+    ].join("\n");
+  };
+
+  /**
+   * Abre a tela de envio do WhatsApp do cliente NA PRÓPRIA PÁGINA. Era aqui
+   * que o envio quebrava no celular do lojista: o botão era um link direto
+   * (target=_blank) para o wa.me — dentro do aplicativo, essa abertura de
+   * janela nova é bloqueada em silêncio e o toque "não ia" para lugar nenhum
+   * (conferido no aparelho de teste: o toque disparava a abertura e ela morria
+   * sem abrir nada nem mostrar erro). Agora o toque abre esta tela com o
+   * número de destino conferido, o link de abrir e a mensagem pronta para
+   * copiar — o envio tem saída mesmo quando o WhatsApp não abre.
+   *
+   * Dentro da tela, o botão verde chama o WhatsApp DIRETO pelo endereço do
+   * aplicativo (whatsapp://send) — ver `openCustomerWhatsApp`: os links
+   * wa.me (janela nova, janela principal ou o próprio quadro) foram testados
+   * um por um no celular do Eduardo e o quadro do aplicativo bloqueou TODOS
+   * em silêncio. Se o chamado direto e o link forem bloqueados, o vigia
+   * mostra o aviso com o link para copiar, e a folha de compartilhamento do
+   * aparelho fica como caminho que não depende de link.
+   */
+  const openWaSheet = (order: Order) => { setWaSheetCopied(false); setWaSheetShowMsg(false); setWaSheetBlocked(false); setWaSheetLinkCopied(false); setWaTrying(false); setWaNotice(null); setWaSheet(order); };
+
+  const renderCard = (order: Order) => {
+    const meta = ORDER_STATUS.find((s) => s.key === order.status)!;
+    const cust = order.customerPhone ? custByPhone.get(order.customerPhone.replace(/\D/g, "")) : undefined;
+    const prevOrders = cust ? cust.totalOrders : all.filter((o) => o.customerPhone && o.customerPhone === order.customerPhone).length;
+    const payHighlight = order.paid ? `${order.paymentMethod.toUpperCase()} PAGO` : null;
+    const waCust = waIntlPhone(order.customerPhone);
+    const waCustValid = waCust.length === 12 || waCust.length === 13;
+    return (
+      <article key={order.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        {payHighlight && <p className="text-center font-display text-base font-black text-emerald-600">{payHighlight}</p>}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-lg font-black">Pedido #{order.id}</h3>
+          <span className="flex flex-wrap gap-1.5">
+            <span className="rounded-full bg-[var(--accent)]/15 px-2.5 py-1 text-xs font-bold text-[var(--accent)]">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType === "express" ? "EXPRESS" : "MESA"}</span>
+            {order.source === "ifood" && <span className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white">iFood</span>}
+            <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1 text-sm font-bold">{meta.label}</span>
+            {isLate(order) && <span className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white">Atrasado</span>}
+            {order.status === "recusado" && order.refusalReason && <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-bold text-red-800">Motivo: {order.refusalReason}</span>}
+            {order.status === "saiu" && <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">Saiu {new Date(order.dispatchedAt ?? order.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>}
+            {order.paid && <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white">Pago</span>}
+            {order.scheduledAt && <span className="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-bold text-blue-800">Agendado: {order.scheduledAt}</span>}
+            {order.couponCode && <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold">Cupom {order.couponCode}</span>}
+          </span>
+        </div>
+        <p className="mt-1 text-sm text-[var(--dim)]">
+          {new Date(order.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })} ·{" "}
+          <strong className="text-[var(--text)]">{order.customerName} ({prevOrders} {prevOrders === 1 ? "pedido" : "pedidos"})</strong>
+          {order.customerPhone && <> · {order.customerPhone}</>}
+          {order.address && <> · {order.address}</>}
+        </p>
+        <ul className="mt-2 space-y-1 text-sm">
+          {order.lines.map((l, i) => (
+            <li key={i} className="flex justify-between gap-3"><span>{l.qty}x {l.itemName}{l.optionsText && <em className="block text-xs font-semibold text-[var(--accent)]">{l.optionsText}</em>}{l.note && <em className="block text-xs text-[var(--dim)]">Obs: {l.note}</em>}</span><span className="font-semibold">{fmt(l.qty * l.unitPriceCents)}</span></li>
+          ))}
+        </ul>
+        <div className="mt-2 space-y-0.5 border-t border-[var(--border)] pt-2 text-sm">
+          <p className="flex justify-between"><span className="text-[var(--dim)]">Subtotal</span><span>{fmt(order.subtotalCents)}</span></p>
+          <p className="flex justify-between"><span className="text-[var(--dim)]">{order.address ? "Entrega" : "Retirada"}</span><span>{order.deliveryFeeCents > 0 ? fmt(order.deliveryFeeCents) : "Grátis"}</span></p>
+          {order.discountCents > 0 && <p className="flex justify-between text-emerald-600"><span>Desconto</span><span>-{fmt(order.discountCents)}</span></p>}
+          <p className="flex justify-between font-display text-base font-black"><span>Total</span><span>{fmt(order.totalCents)}</span></p>
+        </div>
+        <p className="mt-2 text-sm text-[var(--dim)]">
+          Pagamento: <strong className="text-[var(--text)]">{order.paymentMethod}</strong>{order.paid ? " · pago" : " · a receber"}
+          {order.changeForCents != null && <> · troco para {fmt(order.changeForCents)}</>}
+          {order.courier && <><br />Motoboy: <strong className="text-[var(--text)]">{order.courier}</strong>{order.dispatchedAt && <> · saiu às {new Date(order.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</>}{order.deliveredAt && <> · entregue às {new Date(order.deliveredAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</>}</>}
+          {order.deliveryProblem && <><br /><span className="font-bold text-amber-700 dark:text-amber-300">Problema na entrega avisado pelo motoboy: {order.deliveryProblem}</span></>}
+          {order.notes && <><br />Obs: {order.notes}</>}
+        </p>
+        <div className="mt-3 flex flex-wrap items-center gap-2">
+          {meta.next && (
+            <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: meta.next! })} className={btnPrimary}>{meta.nextLabel}</button>
+          )}
+          {order.status !== "entregue" && order.status !== "cancelado" && (
+            <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: "entregue" })} className={btnGhost}>Marcar Entregue</button>
+          )}
+          {!order.paid && (
+            <button type="button" disabled={setPaidCourier.isPending} onClick={() => setPaidCourier.mutate({ orderId: order.id, paid: true })} className={btnGhost}>Marcar Como Pago</button>
+          )}
+          <button type="button" aria-label={`Imprimir comanda do pedido ${order.id}`} onClick={() => printOrder(order)} className={btnGhost}><Printer size={16} /> Imprimir</button>
+          {waCustValid ? (
+            <button type="button" onClick={() => openWaSheet(order)} className={btnGhost}><MessageCircle size={16} /> WhatsApp do cliente</button>
+          ) : (
+            <span className="flex w-full flex-col gap-1.5 rounded-xl bg-amber-50 px-3 py-2.5 text-xs font-semibold text-amber-800 sm:w-auto sm:max-w-md">
+              <span>{order.customerPhone.trim()
+                ? `O telefone do cliente neste pedido (“${order.customerPhone}”) não é um WhatsApp válido com DDD — confira o número e corrija aqui mesmo:`
+                : "Este pedido está sem o telefone do cliente — sem ele, não dá para chamar o cliente no WhatsApp. Preencha o número aqui mesmo:"}</span>
+              <span className="flex flex-wrap items-center gap-1.5">
+                <input {...FIELDS.updateOrderCustomerPhone.phone} inputMode="tel" aria-label={`WhatsApp do cliente do pedido ${order.id}`} className={inputCls + " max-w-52 bg-white"} placeholder="Ex.: 43 98823-8587" value={waPhoneDraft[order.id] ?? order.customerPhone} onChange={(e) => setWaPhoneDraft((prev) => ({ ...prev, [order.id]: e.target.value }))} />
+                <button type="button" disabled={saveCustPhone.isPending} onClick={() => saveCustPhone.mutate({ orderId: order.id, phone: (waPhoneDraft[order.id] ?? order.customerPhone).trim() })} className="rounded-lg bg-amber-600 px-3 py-2 font-display text-xs font-bold text-white disabled:opacity-50">Salvar telefone</button>
+              </span>
+              {waPhoneError[order.id] ? <span role="alert" className="text-red-700">{waPhoneError[order.id]}</span> : null}
+              <span className="font-normal">Nos próximos pedidos, o telefone do cliente é preenchido na hora da compra (no cardápio ou no PDV).</span>
+            </span>
+          )}
+          <span className="text-xs text-[var(--dim)]">Estimativa da loja: preparo {store.prepTimeMin} min · entrega {store.deliveryTimeMin} min</span>
+          {(order.status === "preparando" || order.status === "pronto") && (
+            <>
+              <label className="sr-only" htmlFor={`dispatch-${order.id}`}>Motoboy para despachar o pedido {order.id}</label>
+              <select id={`dispatch-${order.id}`} className={inputCls + " max-w-52"} value={dispatchDraft[order.id] ?? ""} onChange={(e) => setDispatchDraft((prev) => ({ ...prev, [order.id]: e.target.value }))}>
+                <option value="">Escolher motoboy…</option>
+                {activeCouriers.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}
+              </select>
+              <button type="button" disabled={dispatch.isPending || !(dispatchDraft[order.id] ?? "")} onClick={() => dispatch.mutate({ orderId: order.id, courierId: Number(dispatchDraft[order.id]) })} className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#14201b] px-4 py-2.5 font-display font-bold text-white disabled:opacity-50"><Bike size={16} /> Despachar para entrega</button>
+              {activeCouriers.length === 0 && <span className="text-xs font-semibold text-amber-700">Cadastre um motoboy em Configurações &gt; Motoboys para despachar para ele.</span>}
+            </>
+          )}
+          {order.status !== "cancelado" && order.status !== "recusado" && order.status !== "entregue" && (
+            <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: "cancelado" })} className={btnGhost}>Excluir / Cancelar</button>
+          )}
+          {order.status === "novo" && (
+            <>
+              <input aria-label={`Motivo da recusa do pedido ${order.id}`} {...FIELDS.updateOrderStatus.refusalReason} className={inputCls + " max-w-52"} placeholder="Motivo da recusa" value={refusalDraft[order.id] ?? ""} onChange={(e) => setRefusalDraft((prev) => ({ ...prev, [order.id]: e.target.value }))} />
+              <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: "recusado", refusalReason: (refusalDraft[order.id] ?? "").trim() || "Loja não conseguiu atender agora" })} className="rounded-xl border border-red-300 px-4 py-2 font-display text-sm font-bold text-red-700">Recusar pedido</button>
+            </>
+          )}
+        </div>
+      </article>
+    );
+  };
+
+  const columns: { key: string; title: string; headerCls: string; orders: Order[]; empty: string }[] = [
+    { key: "recebidos", title: "RECEBIDOS", headerCls: "bg-[#f7c948] text-[#14201b]", orders: colRecebidos, empty: "Nenhum pedido novo agora." },
+    { key: "aceitos", title: "ACEITOS / EM PREPARAÇÃO", headerCls: "bg-[#3b9eff] text-white", orders: colAceitos, empty: "Nada em preparação. Aceite um pedido recebido para ele vir para cá." },
+    { key: "prontos", title: "PRONTOS", headerCls: "bg-[#14201b] text-white", orders: colProntos, empty: "Nenhum pedido pronto. Daqui você despacha escolhendo o motoboy." },
+  ];
+  const viewList = view === "saiu" ? listSaiu : view === "entregue" ? listEntregues : listCancelados;
+  const viewTitle = view === "saiu" ? "Saiu para entrega" : view === "entregue" ? "Entregues (histórico)" : "Cancelados e recusados";
+  const quickBtn = "inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 font-display text-sm font-black text-white";
+  const acaoBtn = "inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#5b7a8c] px-3 py-2 font-display text-sm font-bold text-white";
+  const dayBtn = (key: typeof dayFilter, label: string) => (
+    <button key={key} type="button" onClick={() => setDayFilter(key)} aria-pressed={dayFilter === key} className={`rounded-xl px-3.5 py-2 font-display text-sm font-bold ${dayFilter === key ? "bg-[#2c3e50] text-white" : "border border-[var(--border)] bg-white text-[var(--dim)]"}`}>{label}</button>
+  );
+  const countChip = (key: typeof view, label: string, n: number, bg: string) => (
+    <button type="button" onClick={() => setView(view === key ? "quadro" : key)} aria-pressed={view === key} className="rounded-xl px-3.5 py-2 font-display text-sm font-black text-white" style={{ background: bg, opacity: view === key || view === "quadro" ? 1 : 0.55 }}>{label} ({n})</button>
+  );
+
+  return (
+    <section className="mt-5">
+      {/* Topo: loja, status e botões rápidos */}
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="font-display text-2xl font-black leading-tight">{store.name}</h3>
+        <span className={`rounded-full px-3 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{store.isOpen ? "Aberto" : "Fechado"}</span>
+        {newCount > 0 && <span className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm font-black text-white">{newCount} novo{newCount > 1 ? "s" : ""}</span>}
+        <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : store.deliveryOpen })} className={`rounded-xl px-3.5 py-2 font-display text-sm font-black text-white ${store.isOpen ? "bg-red-600" : "bg-emerald-600"}`}>{store.isOpen ? "Fechar loja" : "Abrir loja"}</button>
+        <label className="ml-auto flex items-center gap-2 text-sm font-semibold text-[var(--dim)]"><input type="checkbox" checked={soundOn} onChange={(e) => setSoundOn(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Som de pedido novo</label>
+      </div>
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" onClick={() => onGo("pdv")} className={quickBtn} style={{ background: "#dd3b3b" }}><Plus size={17} /> Lançar pedido</button>
+        <button type="button" onClick={() => onGo("caixa")} className={quickBtn} style={{ background: "#2c3e50" }}><Wallet size={17} /> Caixa</button>
+        <button type="button" onClick={() => onGo("cardapio")} className={quickBtn} style={{ background: "#333333" }}><Pencil size={17} /> Cardápio</button>
+        <button type="button" onClick={() => onGo("marketing")} className={quickBtn} style={{ background: "#14b8a6" }}><Megaphone size={17} /> Marketing</button>
+        <button type="button" onClick={() => onGo("relatorios")} className={quickBtn} style={{ background: "#3b9eff" }}><TrendingUp size={17} /> Relatórios</button>
+        <button type="button" onClick={() => setView(view === "cozinha" ? "quadro" : "cozinha")} aria-pressed={view === "cozinha"} className={quickBtn} style={{ background: "#7c3aed" }}><Monitor size={17} /> {view === "cozinha" ? "Voltar ao quadro" : "Tela da Cozinha"}</button>
+        <button type="button" onClick={() => onGo("config")} className={quickBtn} style={{ background: "#808080" }}><Settings size={17} /> Configurações</button>
+      </div>
+
+      {view !== "cozinha" && (<>
+      {/* Ações + indicadores reais */}
+      <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3">
+        <p className="text-center font-display text-sm font-black uppercase tracking-wide text-[var(--dim)]">Ações</p>
+        <div className="mt-2 flex flex-wrap justify-center gap-2">
+          <button type="button" onClick={() => onGo("disparos")} className={acaoBtn}><MessageCircle size={16} /> Mensagem</button>
+          {store.address.trim()
+            ? <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(store.address)}`} target="_blank" rel="noreferrer" className={acaoBtn}><MapPin size={16} /> Mapa</a>
+            : <button type="button" disabled title="Cadastre o endereço da loja em Configurações para abrir o mapa" className={acaoBtn + " opacity-50"}><MapPin size={16} /> Mapa</button>}
+          <button type="button" onClick={() => onGo("fechar")} className={acaoBtn}><PauseCircle size={16} /> Pausar loja</button>
+          <button type="button" onClick={() => onGo("config")} className={acaoBtn}><LayoutDashboard size={16} /> Dados da loja</button>
+          <button type="button" onClick={() => setShowQr(true)} className={acaoBtn}><QrCode size={16} /> QR Code</button>
+          <button type="button" onClick={() => onGo("mesas")} className={acaoBtn}><LayoutDashboard size={16} /> Mesas/Comandas</button>
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2 text-sm lg:grid-cols-4">
+          <p>Média de entrega (hoje): <strong>{avgDeliveryMin !== null ? `${avgDeliveryMin} min` : "—"}</strong></p>
+          <p>Média de preparo (hoje): <strong>{avgPrepMin !== null ? `${avgPrepMin} min` : "—"}</strong></p>
+          <p className={lateCount > 0 ? "font-bold text-red-600" : ""}>Pedidos atrasados: <strong>{lateCount}</strong></p>
+          <p>Estimativas da loja: <strong>delivery {store.deliveryTimeMin} min · retirada {store.prepTimeMin} min</strong></p>
+        </div>
+        {(avgDeliveryMin === null || avgPrepMin === null) && <p className="mt-1 text-xs text-[var(--dim)]">As médias são calculadas dos pedidos reais de hoje e aparecem quando houver pedido pronto/entregue — nenhum número é inventado.</p>}
+      </div>
+
+      {newAlert && (
+        <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-red-50 p-3" role="alert">
+          <p className="font-display font-black text-red-700">Pedido novo chegou agora!</p>
+          <button type="button" className={btnGhost} onClick={() => setNewAlert(false)}>Entendi</button>
+          <span className="text-sm text-[var(--dim)]">A lista atualiza sozinha a cada poucos segundos. Notificação push fora do app ainda não está conectada — o alerta aqui dentro é visual e sonoro.</span>
+        </div>
+      )}
+
+      {/* Filtros */}
+      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Período dos pedidos">
+        {dayBtn("hoje", "Pedidos hoje")}
+        {dayBtn("ontem", "Pedidos ontem")}
+        {dayBtn("agendados", `Agendados (${scheduledCount})`)}
+        {dayBtn("todos", "Todos os pedidos")}
+      </div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-2">
+        <div><label htmlFor="ord-search" className={labelCls}>Filtrar por ID / nome</label><input id="ord-search" className={inputCls} value={textSearch} onChange={(e) => setTextSearch(e.target.value)} placeholder="Nº do pedido ou nome do cliente" /></div>
+        <div><label htmlFor="ord-type" className={labelCls}>Tipo de pedido</label><select id="ord-type" className={inputCls} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}><option value="todos">Todos os pedidos</option><option value="delivery">Delivery</option><option value="retirada">Retirada</option><option value="express">Express</option><option value="mesa">Mesa</option></select></div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Contadores de pedidos">
+        <span className="font-display text-sm font-black">Recebidos ({colRecebidos.length}) · Aceitos ({colAceitos.length}) · Prontos ({colProntos.length})</span>
+        <span className="flex flex-wrap gap-2 sm:ml-auto">
+          {countChip("saiu", "Saiu", listSaiu.length, "#3b9eff")}
+          {countChip("entregue", "Entregues", listEntregues.length, "#9333a6")}
+          {countChip("cancelados", "Cancelados", listCancelados.length, "#e05656")}
+        </span>
+      </div>
+      <p className="mt-1 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar para o motoboy tira do quadro e soma em Saiu; quando o motoboy confirma a entrega, sai dos pedidos em andamento e fica só em Entregues. Toque num contador para ver a lista dele; toque de novo para voltar ao quadro.</p>
+
+      </>)}
+
+      {error && <p role="alert" className="mt-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+      {orders.isPending && <p className="mt-4 text-[var(--dim)]">Carregando pedidos…</p>}
+      {!orders.isPending && all.length === 0 && (
+        <p className="mt-6 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido aqui ainda. Quando um cliente pedir pelo cardápio — ou você lançar pelo PDV — o pedido aparece nesta tela.</p>
+      )}
+
+      {!orders.isPending && view === "cozinha" && (
+        <div className="mt-4">
+          <h4 className="font-display text-xl font-black">Cozinha — preparar agora ({colAceitos.length + colRecebidos.length})</h4>
+          <p className="mt-1 text-sm text-[var(--dim)]">Tela grande para a cozinha: pedidos recebidos e em preparação, do mais antigo para o mais novo. Toque em “Marcar pronto” quando sair da cozinha.</p>
+          {colAceitos.length + colRecebidos.length === 0 && <p className="mt-3 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nada para preparar agora. Pedido novo aparece aqui na hora.</p>}
+          <div className="mt-3 grid gap-3 md:grid-cols-2">
+            {[...colRecebidos, ...colAceitos].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()).map((o) => (
+              <article key={o.id} className={`rounded-2xl border-2 p-4 ${o.status === "novo" ? "border-[#f7c948] bg-amber-50" : "border-[#3b9eff] bg-white"}`}>
+                <p className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-display text-2xl font-black">Pedido #{o.id}</span>
+                  <span className="rounded-full bg-[#14201b] px-3 py-1 text-sm font-black text-white">{o.status === "novo" ? "RECEBIDO" : "EM PREPARAÇÃO"} · {new Date(o.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>
+                </p>
+                <p className="mt-1 font-semibold">{o.customerName} · {o.orderType === "delivery" ? "Delivery" : o.orderType === "retirada" ? "Retirada" : o.orderType === "express" ? "Express" : "Mesa"}</p>
+                <ul className="mt-2 space-y-1.5">
+                  {o.lines.map((l, i) => (
+                    <li key={i} className="font-display text-lg font-bold leading-snug">{l.qty}x {l.itemName}{l.optionsText && <em className="block text-base font-semibold text-[var(--accent)]">{l.optionsText}</em>}{l.note && <em className="block text-base font-semibold text-amber-700">Obs: {l.note}</em>}</li>
+                  ))}
+                </ul>
+                {o.notes && <p className="mt-2 rounded-xl bg-amber-100 px-3 py-2 font-semibold text-amber-900">Obs do pedido: {o.notes}</p>}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {o.status === "novo" && <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: o.id, status: "preparando" })} className="flex-1 rounded-xl bg-[#3b9eff] px-4 py-3 font-display text-lg font-black text-white disabled:opacity-50">Aceitar e preparar</button>}
+                  <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: o.id, status: "pronto" })} className="flex-1 rounded-xl bg-emerald-600 px-4 py-3 font-display text-lg font-black text-white disabled:opacity-50">Marcar pronto</button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      )}
+      {!orders.isPending && view === "quadro" && (
+        <div className="mt-4 grid items-start gap-4 lg:grid-cols-3">
+          {columns.map((col) => (
+            <section key={col.key} aria-label={`Coluna ${col.title}`} className="rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-2.5">
+              <h4 className={`rounded-xl px-3 py-2 text-center font-display text-sm font-black tracking-wide ${col.headerCls}`}>{col.title} ({col.orders.length})</h4>
+              <div className="mt-2.5 space-y-3">
+                {col.orders.length === 0 && <p className="rounded-xl border border-dashed border-[var(--border)] bg-white p-4 text-center text-sm text-[var(--dim)]">{col.empty}</p>}
+                {col.orders.map((o) => renderCard(o))}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+      {!orders.isPending && view !== "quadro" && view !== "cozinha" && (
+        <div className="mt-4">
+          <h4 className="font-display text-lg font-black">{viewTitle} ({viewList.length})</h4>
+          {viewList.length === 0 && <p className="mt-3 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido aqui neste filtro.</p>}
+          <div className="mt-3 space-y-3">{viewList.map((o) => renderCard(o))}</div>
+        </div>
+      )}
+
+      {showQr && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="QR Code da loja">
+          <div className="w-full max-w-xs rounded-3xl bg-white p-5 text-center text-[#14201b]">
+            <h3 className="font-display text-lg font-black">QR Code da sua loja</h3>
+            <p className="mt-1 text-sm text-[#5c6b62]">Este QR Code guarda o link da sua loja. Dentro do MaiaFood, quem abrir cai direto no seu cardápio.</p>
+            {qrUrl
+              ? <img src={qrUrl} alt={`QR Code do cardápio de ${store.name}`} className="mx-auto mt-3 h-56 w-56" />
+              : <p className="mt-3 py-10 text-sm text-[#5c6b62]">Gerando o QR Code…</p>}
+            <p className="mt-2 break-all text-sm font-bold">{link}</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" onClick={() => { void copyTextToClipboard(link).then((ok) => setCopied(ok)); }} className="flex-1 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">{copied ? "Link copiado!" : "Copiar Link"}</button>
+              <button type="button" onClick={() => setShowQr(false)} className="flex-1 rounded-xl border border-[#d8d8d2] px-3 py-3 font-display font-bold">Fechar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {printView && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={`Comanda do pedido ${printView.id} para imprimir`}>
+          <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 pb-safe text-[#14201b] sm:rounded-3xl">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-lg font-black">Comanda do pedido #{printView.id}</h3>
+              <button type="button" aria-label="Fechar comanda" onClick={() => setPrintView(null)} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#d8d8d2]">
+                <X size={18} />
+              </button>
+            </div>
+
+            {store.printerName ? (
+              <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">Impressora configurada nesta loja: <strong>{store.printerName}</strong>{store.autoPrint ? " · impressão automática ligada nas configurações" : ""}. A comanda está completa aqui embaixo — quem envia para a impressora é a janela de impressão do seu aparelho ou navegador.</p>
+            ) : (
+              <p role="alert" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">Nenhuma impressora configurada nesta loja — configure o nome dela na tela Impressoras (Início do painel). Sem impressora ligada ao aparelho, use o botão “Copiar comanda” ou abra o MaiaFood no navegador do aparelho para imprimir.</p>
+            )}
+
+            <div id="comanda-print" className="mt-3 rounded-2xl border-2 border-dashed border-[#c9c9c2] bg-white p-4">
+              <p className="text-center font-display text-base font-black uppercase">{store.name}</p>
+              <p className="mt-0.5 text-center text-sm font-bold">
+                Pedido #{printView.id} · {ORDER_STATUS.find((s) => s.key === printView.status)?.label ?? printView.status} · {new Date(printView.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+              </p>
+              <div className="mt-2 border-t border-[#e3ded2] pt-2 text-sm">
+                <p><strong>Cliente:</strong> {printView.customerName}{printView.customerPhone ? <> · {fmtPhoneBR(printView.customerPhone)}</> : null}</p>
+                {printView.address && <p><strong>Endereço:</strong> {printView.address}</p>}
+                <p><strong>Tipo:</strong> {printView.orderType === "delivery" ? "Delivery" : printView.orderType === "retirada" ? "Retirada" : printView.orderType === "express" ? "Express" : "Mesa"}</p>
+              </div>
+              <ul className="mt-2 space-y-1 border-t border-[#e3ded2] pt-2 text-sm">
+                {printView.lines.map((l, i) => (
+                  <li key={i} className="flex justify-between gap-3">
+                    <span>{l.qty}x {l.itemName}{l.optionsText && <em className="block text-xs font-semibold">{l.optionsText}</em>}{l.note && <em className="block text-xs">Obs: {l.note}</em>}</span>
+                    <span className="font-semibold">{fmt(l.qty * l.unitPriceCents)}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mt-2 space-y-0.5 border-t border-[#e3ded2] pt-2 text-sm">
+                <p className="flex justify-between"><span>Subtotal</span><span>{fmt(printView.subtotalCents)}</span></p>
+                <p className="flex justify-between"><span>Entrega</span><span>{printView.deliveryFeeCents > 0 ? fmt(printView.deliveryFeeCents) : "Grátis"}</span></p>
+                {printView.discountCents > 0 && <p className="flex justify-between"><span>Desconto</span><span>-{fmt(printView.discountCents)}</span></p>}
+                <p className="flex justify-between font-display text-base font-black"><span>TOTAL</span><span>{fmt(printView.totalCents)}</span></p>
+                <p className="pt-1">Pagamento: <strong>{printView.paymentMethod}</strong>{printView.paid ? " · já pago" : " · a receber"}{printView.changeForCents != null && printView.changeForCents > 0 ? ` · troco para ${fmt(printView.changeForCents)}` : ""}</p>
+                {printView.courier && <p>Motoboy: <strong>{printView.courier}</strong></p>}
+                {printView.notes && <p>Obs: {printView.notes}</p>}
+              </div>
+            </div>
+
+            <div className="mt-4 flex flex-col gap-2">
+              <button type="button" onClick={() => { setPrintTried(true); try { window.print(); } catch { /* aparelho sem janela de impressão */ } }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">
+                <Printer size={18} /> Imprimir / salvar em PDF
+              </button>
+              <button type="button" onClick={() => { void copyTextToClipboard(receiptText(printView)).then((ok) => setPrintCopied(ok)); }} className="w-full rounded-xl border border-[#d8d8d2] px-3 py-3 font-display font-bold">
+                {printCopied ? "Comanda copiada!" : "Copiar comanda"}
+              </button>
+              {printTried && (
+                <p className="text-xs text-[#5c6b62]">Se a janela de impressão não abriu, o aplicativo bloqueou a abertura — nada foi marcado como impresso. A comanda continua completa aqui na tela: copie o texto dela ou abra o MaiaFood no navegador do aparelho e toque em imprimir de novo.</p>
+              )}
+              <button type="button" onClick={() => setPrintView(null)} className="w-full rounded-xl border border-[#d8d8d2] px-3 py-3 font-display font-bold">Fechar</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {waSheet && (() => {
+        const num = waIntlPhone(waSheet.customerPhone);
+        const msg = customerWaMessage(waSheet);
+        const waHref = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+        return (
+          <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={`Enviar o pedido ${waSheet.id} no WhatsApp do cliente`}>
+            <div className="max-h-[92vh] w-full max-w-md overflow-y-auto rounded-t-3xl bg-white p-5 pb-safe text-[#14201b] sm:rounded-3xl">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-lg font-black">WhatsApp do cliente — Pedido #{waSheet.id}</h3>
+                <button type="button" aria-label="Fechar envio no WhatsApp" onClick={() => setWaSheet(null)} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[#d8d8d2]">
+                  <X size={18} />
+                </button>
+              </div>
+              <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">
+                Vai para <strong>{waSheet.customerName}</strong> no WhatsApp <strong>{fmtPhoneBR(waSheet.customerPhone)}</strong> (número +{num}), com a mensagem do pedido já pronta.
+              </p>
+              {waNotice && (
+                <p role="status" className={`mt-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${waNotice.kind === "ok" ? "bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-900"}`}>{waNotice.text}</p>
+              )}
+              {waTrying && (
+                <p role="status" className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">Chamando o WhatsApp no número +{num}… Se ele não abrir em alguns segundos, esta tela avisa aqui mesmo — nada é marcado como enviado sem abrir.</p>
+              )}
+              {waSheetBlocked && (
+                <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-800">O WhatsApp não abriu — o aplicativo bloqueou a abertura e nada foi enviado. Use um dos jeitos aqui embaixo: eles funcionam.</p>
+              )}
+              <div className="mt-3 flex flex-col gap-2">
+                <button type="button" onClick={() => copyWaSheetMessage(msg)} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#14201b] px-3 py-3.5 font-display text-base font-black text-white">
+                  <Copy size={18} /> {waSheetCopied ? "Mensagem copiada — cole no WhatsApp" : "Copiar a mensagem do pedido"}
+                </button>
+                <p className="-mt-1 text-center text-xs font-semibold text-[#5c6b62]">Jeito que funciona aqui dentro: copie, abra o WhatsApp, cole na conversa de {waSheet.customerName.split(" ")[0]} e envie.</p>
+                <button type="button" onClick={() => shareWaSheetMessage(waSheet, msg)} className="flex w-full items-center justify-center gap-2 rounded-xl border-2 border-emerald-700 px-3 py-3 font-display font-bold text-emerald-800">
+                  <Share2 size={18} /> Compartilhar a mensagem do pedido
+                </button>
+                <button type="button" disabled={waTrying} onClick={() => { setWaNotice(null); openCustomerWhatsApp(num, msg); }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 px-3 py-3 font-display font-bold text-white disabled:opacity-60">
+                  <MessageCircle size={18} /> {waTrying ? "Abrindo o WhatsApp…" : "Abrir o WhatsApp do cliente"}
+                </button>
+                <button type="button" onClick={() => copyWaSheetLink(waHref)} className="w-full rounded-xl border border-[#d8d8d2] px-3 py-3 font-display font-bold">
+                  {waSheetLinkCopied ? "Link do WhatsApp copiado!" : "Copiar o link do WhatsApp"}
+                </button>
+                {waSheetShowMsg && (
+                  <textarea readOnly aria-label="Mensagem do pedido para copiar" value={msg} rows={9} onFocus={(e) => e.target.select()} className="w-full rounded-xl border border-[#d8d8d2] bg-[#faf6f0] p-3 text-left text-sm" />
+                )}
+                <p className="text-xs text-[#5c6b62]">Dentro deste aplicativo, abrir o WhatsApp direto e a folha de compartilhar podem ser bloqueados pelo aparelho — por isso o Copiar fica em primeiro lugar e sempre avisa o que aconteceu. O pedido fica registrado no seu painel do mesmo jeito.</p>
+                <button type="button" onClick={() => setWaSheet(null)} className="w-full rounded-xl border border-[#d8d8d2] px-3 py-3 font-display font-bold">Fechar</button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+    </section>
+  );
+}
+
+
+function ItemExtrasForm({ item, onClose, onSaved }: { item: MenuItem; onClose: () => void; onSaved: () => void }) {
+  const [code, setCode] = useState(item.code);
+  const [tag, setTag] = useState(item.tag);
+  const [stock, setStock] = useState(item.stock === null ? "" : String(item.stock));
+  const [isUpsell, setIsUpsell] = useState(item.isUpsell);
+  const [isHighlight, setIsHighlight] = useState(item.isHighlight);
+  const [complements, setComplements] = useState(item.complements);
+  const [deleted, setDeleted] = useState(item.deleted);
+  const [err, setErr] = useState("");
+  const save = useMutation({
+    mutationFn: async () => api.updateItemExtras({ id: item.id, code: code.trim(), tag: tag.trim(), stock: stock.trim() === "" ? null : Number(stock), isUpsell, isHighlight, complements: complements.trim(), deleted }),
+    onSuccess: onSaved,
+    onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar."),
+  });
+  return (
+    <form className="mt-2 grid gap-2 rounded-xl bg-[var(--surface-alt)] p-3" onSubmit={(e) => { e.preventDefault(); save.mutate(); }}>
+      <div className="grid grid-cols-2 gap-2">
+        <div><label htmlFor={`ex-code-${item.id}`} className={labelCls}>Código</label><input id={`ex-code-${item.id}`} {...FIELDS.updateItemExtras.code} className={inputCls} value={code} onChange={(e) => setCode(e.target.value)} /></div>
+        <div><label htmlFor={`ex-tag-${item.id}`} className={labelCls}>Etiqueta</label><input id={`ex-tag-${item.id}`} {...FIELDS.updateItemExtras.tag} className={inputCls} value={tag} onChange={(e) => setTag(e.target.value)} /></div>
+        <div><label htmlFor={`ex-stock-${item.id}`} className={labelCls}>Estoque (vazio = sem controle)</label><input id={`ex-stock-${item.id}`} {...FIELDS.updateItemExtras.stock} type="number" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} /></div>
+        <div><label htmlFor={`ex-comp-${item.id}`} className={labelCls}>Complementos / matéria-prima</label><input id={`ex-comp-${item.id}`} {...FIELDS.updateItemExtras.complements} className={inputCls} value={complements} onChange={(e) => setComplements(e.target.value)} placeholder="Ex.: bacon, cheddar, molho" /></div>
+      </div>
+      <div className="flex flex-wrap gap-3 text-sm font-semibold">
+        <label className="flex items-center gap-2"><input type="checkbox" checked={isUpsell} onChange={(e) => setIsUpsell(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Item upsell</label>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={isHighlight} onChange={(e) => setIsHighlight(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Destaque</label>
+        <label className="flex items-center gap-2"><input type="checkbox" checked={deleted} onChange={(e) => setDeleted(e.target.checked)} className="h-5 w-5 accent-red-600" /> Excluído (lixeira)</label>
+      </div>
+      {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}
+      <div className="flex gap-2"><button type="submit" disabled={save.isPending} className={btnPrimary}>Salvar ações</button><button type="button" onClick={onClose} className={btnGhost}>Fechar</button></div>
+    </form>
+  );
+}
+
+/** Monta os argumentos completos do saveItem a partir de um item do cardápio (para edição rápida de preço e reordenação). */
+export function itemToSaveArgs(storeId: number, item: MenuItem, patch: Partial<MenuItem> = {}) {
+  const it = { ...item, ...patch };
+  return {
+    id: it.id, storeId, categoryId: it.categoryId, name: it.name, description: it.description,
+    priceCents: it.priceCents, imageKey: it.imageKey, sortOrder: it.sortOrder,
+    stock: it.stock, stockControlled: it.stockControlled, priceFromCents: it.priceFromCents,
+    pdvId: it.pdvId, strikePriceCents: it.strikePriceCents, costCents: it.costCents,
+    activeDays: it.activeDays, tagPromo: it.tagPromo, tagBestSeller: it.tagBestSeller, tagNew: it.tagNew,
+    showDelivery: it.showDelivery, showTable: it.showTable, noLoyalty: it.noLoyalty,
+    isHighlight: it.isHighlight, isAlcoholic: it.isAlcoholic, priceByKg: it.priceByKg,
+    freeShipping: it.freeShipping, requiresSchedule: it.requiresSchedule,
+    customTag1: it.customTag1, customTag2: it.customTag2, customTag3: it.customTag3,
+    noteLabel: it.noteLabel, specificHours: it.specificHours, specificStart: it.specificStart, specificEnd: it.specificEnd,
+    complements: it.complements, optionsJson: it.optionsJson ?? "",
+    imageKey2: it.imageKey2, imageKey3: it.imageKey3, imageKey4: it.imageKey4,
+  };
+}
+
+export function QuickPriceEditor({ storeId, item, onSaved }: { storeId: number; item: MenuItem; onSaved: () => void }) {
+  const [price, setPrice] = useState((item.priceCents / 100).toFixed(2).replace(".", ","));
+  const [msg, setMsg] = useState("");
+  const save = useMutation({
+    mutationFn: async () => {
+      const cents = parseBRL(price);
+      if (cents === null || cents < 0) throw new Error("Preço inválido.");
+      return api.saveItem(itemToSaveArgs(storeId, item, { priceCents: cents }));
+    },
+    onSuccess: () => { setMsg("Preço salvo!"); onSaved(); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Erro ao salvar o preço."),
+  });
+  return (
+    <span className="flex items-center gap-1.5">
+      <label className="sr-only" htmlFor={`qp-${item.id}`}>Preço rápido de {item.name}</label>
+      <input id={`qp-${item.id}`} className="w-24 rounded-lg border border-[var(--border)] bg-white px-2 py-1.5 text-sm font-semibold" value={price} onChange={(e) => { setPrice(e.target.value); setMsg(""); }} inputMode="decimal" />
+      <button type="button" disabled={save.isPending} onClick={() => save.mutate()} className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-bold text-white disabled:opacity-50">Salvar preço</button>
+      {msg && <span className="text-xs font-semibold text-emerald-700">{msg}</span>}
+    </span>
+  );
+}
+
+function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
+  const [itemFilter, setItemFilter] = useState("");
+  const [viewMode, setViewMode] = useState<"todos" | "upsell" | "destaques" | "estoque" | "excluidos" | "complementos" | "ordenar" | "materia">("todos");
+  const [extrasItem, setExtrasItem] = useState<number | null>(null);
+  const queryClient = useQueryClient();
+  const [newCategory, setNewCategory] = useState("");
+  const [error, setError] = useState("");
+  const [editingItem, setEditingItem] = useState<{ item: MenuItem | null; categoryId: number } | null>(null);
+  const [confirmDeleteCat, setConfirmDeleteCat] = useState<number | null>(null);
+
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["menu", storeId] });
+  const onErr = (e: unknown) => setError(e instanceof Error ? e.message : "Algo deu errado. Tente de novo.");
+
+  const addCategory = useMutation({
+    mutationFn: async () => api.saveCategory({ id: null, storeId, name: newCategory.trim() }),
+    onSuccess: () => { setNewCategory(""); invalidate(); },
+    onError: onErr,
+  });
+  const renameCategory = useMutation({
+    mutationFn: async (args: { id: number; name: string }) => api.saveCategory({ id: args.id, storeId, name: args.name }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const deleteCategory = useMutation({
+    mutationFn: async (id: number) => api.deleteCategory({ id }),
+    onSuccess: () => { setConfirmDeleteCat(null); invalidate(); },
+    onError: onErr,
+  });
+  const deleteItem = useMutation({
+    mutationFn: async (id: number) => api.deleteItem({ id, storeId }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const toggleAvail = useMutation({
+    mutationFn: async (a: { id: number; available: boolean }) => api.setItemAvailable({ id: a.id, available: a.available, storeId }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const moveItem = useMutation({
+    mutationFn: async (a: { item: MenuItem; other: MenuItem }) => {
+      await api.saveItem(itemToSaveArgs(storeId, a.item, { sortOrder: a.other.sortOrder }));
+      await api.saveItem(itemToSaveArgs(storeId, a.other, { sortOrder: a.item.sortOrder }));
+      return true;
+    },
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const moveCategory = useMutation({
+    mutationFn: async (a: { catId: number; catName: string; catOrder: number; otherId: number; otherName: string; otherOrder: number }) => {
+      await api.saveCategory({ id: a.catId, storeId, name: a.catName, sortOrder: a.otherOrder });
+      await api.saveCategory({ id: a.otherId, storeId, name: a.otherName, sortOrder: a.catOrder });
+      return true;
+    },
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+
+  if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando cardápio…</p>;
+  if (!menu) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o cardápio.</p>;
+
+  return (
+    <section className="mt-5">
+      {error && <p role="alert" className="mb-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+      <p className="font-display text-2xl font-black">Meu cardápio</p>
+      <p className="text-sm text-[var(--dim)]">{menu.categories.length} categorias · {menu.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0)} itens vendendo</p>
+      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        <button type="button" onClick={() => document.getElementById("new-category-name")?.focus()} className="rounded-2xl bg-emerald-600 px-5 py-4 text-left font-display text-lg font-black text-white">
+          <Plus size={20} className="mr-1 inline" /> Nova categoria
+          <span className="block text-sm font-semibold opacity-90">Ex.: Lanches, Bebidas, Porções</span>
+        </button>
+        <button
+          type="button"
+          disabled={menu.categories.length === 0}
+          onClick={() => { const first = menu.categories[0]; if (first) setEditingItem({ item: null, categoryId: first.id }); }}
+          className="rounded-2xl bg-[var(--accent)] px-5 py-4 text-left font-display text-lg font-black text-[var(--on-accent)] disabled:opacity-50"
+        >
+          <Plus size={20} className="mr-1 inline" /> Novo item
+          <span className="block text-sm font-semibold opacity-90">{menu.categories.length === 0 ? "Crie uma categoria primeiro" : "Nome, foto e preço — o resto é opcional"}</span>
+        </button>
+      </div>
+      <details className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <summary className="cursor-pointer font-display font-bold">Buscar e filtros avançados</summary>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {([["upsell", "Item Upsell"], ["complementos", "Complementos"], ["excluidos", "Excluídos"], ["estoque", "Estoque"], ["ordenar", "Ordenar"], ["destaques", "Destaques"], ["materia", "Matéria-Prima"]] as const).map(([v, label]) => (
+            <button key={v} type="button" aria-pressed={viewMode === v} onClick={() => setViewMode(viewMode === v ? "todos" : v)} className={`rounded-xl px-3 py-2 text-sm font-bold ${viewMode === v ? "bg-[var(--ink)] text-[var(--on-ink)]" : "bg-[var(--surface-alt)]"}`}>{label}</button>
+          ))}
+        </div>
+        {viewMode === "ordenar" && <p className="mt-2 text-sm text-[var(--dim)]">Ordenar: use as setas ↑ ↓ ao lado de cada categoria e de cada item para subir ou descer na ordem do cardápio do cliente.</p>}
+        {viewMode === "materia" && <p className="mt-2 text-sm text-[var(--dim)]">Matéria-prima: use o campo Complementos/Matéria-prima em “Ações” de cada item para listar os insumos do item.</p>}
+        {viewMode === "excluidos" && <p className="mt-2 text-sm text-[var(--dim)]">Excluídos: itens na lixeira aparecem abaixo — restaure em Ações do item.</p>}
+        <div className="mt-3"><label htmlFor="menu-filter" className={labelCls}>Buscar item por nome, código ou etiqueta</label><input id="menu-filter" className={inputCls} value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} placeholder="Ex.: smash, código 10, etiqueta promoção" /></div>
+      </details>
+      <form
+        className="flex gap-2 mt-4"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!newCategory.trim()) { setError("Digite o nome da nova categoria."); return; }
+          setError("");
+          addCategory.mutate();
+        }}
+      >
+        <input id="new-category-name" aria-label="Nome da nova categoria" {...FIELDS.saveCategory.name} className={inputCls} value={newCategory} onChange={(e) => setNewCategory(e.target.value)} placeholder="Nome da nova categoria (ex.: Porções)" />
+        <button type="submit" disabled={addCategory.isPending} className={btnPrimary}><Plus size={16} /> Criar categoria</button>
+      </form>
+
+      <div className="mt-5 space-y-6">
+        {menu.categories.map((cat, catIdx) => (
+          <div key={cat.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <CategoryNameEditor
+                name={cat.name}
+                onSave={(name) => renameCategory.mutate({ id: cat.id, name })}
+              />
+              <span className="text-sm text-[var(--dim)]">{cat.items.length} itens</span>
+              <span className="flex gap-1">
+                <button type="button" aria-label={`Subir categoria ${cat.name}`} disabled={catIdx === 0 || moveCategory.isPending} onClick={() => { const other = menu.categories[catIdx - 1]; if (other) moveCategory.mutate({ catId: cat.id, catName: cat.name, catOrder: catIdx, otherId: other.id, otherName: other.name, otherOrder: catIdx - 1 }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] disabled:opacity-40"><ChevronUp size={16} /></button>
+                <button type="button" aria-label={`Descer categoria ${cat.name}`} disabled={catIdx === menu.categories.length - 1 || moveCategory.isPending} onClick={() => { const other = menu.categories[catIdx + 1]; if (other) moveCategory.mutate({ catId: cat.id, catName: cat.name, catOrder: catIdx, otherId: other.id, otherName: other.name, otherOrder: catIdx + 1 }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] disabled:opacity-40"><ChevronDown size={16} /></button>
+              </span>
+              <span className="ml-auto flex gap-2">
+                <button type="button" onClick={() => setEditingItem({ item: null, categoryId: cat.id })} className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-bold text-[var(--on-accent)]">
+                  <Plus size={14} /> Novo item
+                </button>
+                {confirmDeleteCat === cat.id ? (
+                  <button type="button" onClick={() => deleteCategory.mutate(cat.id)} className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white">
+                    Excluir categoria e itens?
+                  </button>
+                ) : (
+                  <button type="button" aria-label={`Excluir categoria ${cat.name}`} onClick={() => setConfirmDeleteCat(cat.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)]">
+                    <Trash2 size={16} />
+                  </button>
+                )}
+              </span>
+            </div>
+            <ul className="mt-3 divide-y divide-[var(--border)]">
+              {cat.items.filter((item) => {
+                if (viewMode === "excluidos") { if (!item.deleted) return false; }
+                else if (item.deleted) return false;
+                if (viewMode === "upsell" && !item.isUpsell) return false;
+                if (viewMode === "destaques" && !item.isHighlight) return false;
+                if (viewMode === "estoque" && item.stock === null) return false;
+                if (viewMode === "complementos" && !item.complements) return false;
+                if (itemFilter.trim()) { const q = itemFilter.trim().toLowerCase(); if (!item.name.toLowerCase().includes(q) && !item.code.toLowerCase().includes(q) && !item.tag.toLowerCase().includes(q)) return false; }
+                return true;
+              }).map((item) => {
+                const img = itemImage(item);
+                return (
+                  <li key={item.id} className="flex items-center gap-3 py-2.5">
+                    {img ? (
+                      <img src={img} alt="" className="h-12 w-12 rounded-lg object-cover" loading="lazy" />
+                    ) : (
+                      <span className="flex h-12 w-12 items-center justify-center rounded-lg bg-[var(--surface-alt)] text-[var(--dim)]"><ShoppingBag size={18} /></span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold">{item.name}{item.isHighlight ? " ★" : ""}{item.isUpsell ? " · upsell" : ""}</p>
+                      <p className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{!item.available && " · pausado"}{item.code && ` · cód. ${item.code}`}{item.tag && ` · ${item.tag}`}{item.stock !== null && ` · estoque ${item.stock}`}{item.deleted && " · excluído"}</p>
+                      {extrasItem === item.id && <ItemExtrasForm item={item} onClose={() => setExtrasItem(null)} onSaved={() => { setExtrasItem(null); invalidate(); }} />}
+                    </div>
+                    <QuickPriceEditor storeId={storeId} item={item} onSaved={invalidate} />
+                    <button type="button" aria-label={`${item.available ? "Desativar" : "Ativar"} ${item.name}`} aria-pressed={item.available} disabled={toggleAvail.isPending} onClick={() => toggleAvail.mutate({ id: item.id, available: !item.available })} className={`rounded-lg px-2.5 py-2 text-xs font-bold ${item.available ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-700"}`}>{item.available ? "Ativo" : "Inativo"}</button>
+                    <button type="button" aria-label={`Subir ${item.name}`} disabled={moveItem.isPending} onClick={() => { const sibs = cat.items.filter((x) => !x.deleted); const ix = sibs.findIndex((x) => x.id === item.id); const other = ix > 0 ? sibs[ix - 1] : undefined; if (other) moveItem.mutate({ item, other }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]"><ChevronUp size={15} /></button>
+                    <button type="button" aria-label={`Descer ${item.name}`} disabled={moveItem.isPending} onClick={() => { const sibs = cat.items.filter((x) => !x.deleted); const ix = sibs.findIndex((x) => x.id === item.id); const other = ix >= 0 && ix < sibs.length - 1 ? sibs[ix + 1] : undefined; if (other) moveItem.mutate({ item, other }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]"><ChevronDown size={15} /></button>
+                    <button type="button" aria-label={`Ações de ${item.name}`} onClick={() => setExtrasItem(extrasItem === item.id ? null : item.id)} className="rounded-lg border border-[var(--border)] px-2.5 py-2 text-xs font-bold">Ações</button>
+                    <button type="button" aria-label={`Editar ${item.name}`} onClick={() => setEditingItem({ item, categoryId: cat.id })} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]">
+                      <Pencil size={16} />
+                    </button>
+                    <button type="button" aria-label={`Excluir ${item.name}`} onClick={() => deleteItem.mutate(item.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)]">
+                      <Trash2 size={16} />
+                    </button>
+                  </li>
+                );
+              })}
+              {cat.items.length === 0 && <li className="py-3 text-sm text-[var(--dim)]">Sem itens — toque em “Novo item” para adicionar.</li>}
+            </ul>
+          </div>
+        ))}
+      </div>
+
+      {editingItem && (
+        <ItemForm
+          storeId={storeId}
+          categories={menu.categories}
+          initial={editingItem.item}
+          categoryId={editingItem.categoryId}
+          onClose={() => setEditingItem(null)}
+          onSaved={() => { setEditingItem(null); invalidate(); }}
+        />
+      )}
+    </section>
+  );
+}
+
+function CategoryNameEditor({ name, onSave }: { name: string; onSave: (name: string) => void }) {
+  const [value, setValue] = useState(name);
+  const [editing, setEditing] = useState(false);
+  if (!editing) {
+    return (
+      <button type="button" onClick={() => { setValue(name); setEditing(true); }} className="inline-flex items-center gap-1.5 font-display text-lg font-black" aria-label={`Renomear categoria ${name}`}>
+        {name} <Pencil size={14} className="text-[var(--dim)]" />
+      </button>
+    );
+  }
+  return (
+    <form
+      className="flex gap-2"
+      onSubmit={(e) => { e.preventDefault(); if (value.trim()) { onSave(value.trim()); setEditing(false); } }}
+    >
+      <input aria-label="Novo nome da categoria" {...FIELDS.saveCategory.name} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2 py-1.5 font-display font-bold" value={value} onChange={(e) => setValue(e.target.value)} autoFocus />
+      <button type="submit" className="rounded-lg bg-[var(--accent)] px-3 py-1.5 text-sm font-bold text-[var(--on-accent)]">Salvar</button>
+      <button type="button" onClick={() => setEditing(false)} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-semibold">Cancelar</button>
+    </form>
+  );
+}
+
+function ItemForm({
+  storeId,
+  categories,
+  initial,
+  categoryId,
+  onClose,
+  onSaved,
+}: {
+  storeId: number;
+  categories: Menu["categories"];
+  initial: MenuItem | null;
+  categoryId: number;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const centsText = (c: number | null | undefined) => (c === null || c === undefined ? "" : (c / 100).toFixed(2).replace(".", ","));
+  const [name, setName] = useState(initial?.name ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [price, setPrice] = useState(initial ? centsText(initial.priceCents) : "");
+  const [priceFrom, setPriceFrom] = useState(centsText(initial?.priceFromCents));
+  const [strikePrice, setStrikePrice] = useState(centsText(initial?.strikePriceCents));
+  const [cost, setCost] = useState(centsText(initial?.costCents));
+  const [catId, setCatId] = useState(initial?.categoryId ?? categoryId);
+  const [position, setPosition] = useState(initial ? String(initial.sortOrder + 1) : "");
+  const [pdvId, setPdvId] = useState(initial?.pdvId ?? "");
+  const [stockControlled, setStockControlled] = useState(initial?.stockControlled ?? false);
+  const [stock, setStock] = useState(initial?.stock === null || initial?.stock === undefined ? "" : String(initial.stock));
+  const ALL_DAYS = [0, 1, 2, 3, 4, 5, 6];
+  const [activeDays, setActiveDays] = useState<number[]>(initial?.activeDays ? initial.activeDays.split(",").map((d) => Number(d.trim())).filter((n) => Number.isFinite(n)) : ALL_DAYS);
+  const [compLists, setCompLists] = useState<string[]>(initial?.complements ? initial.complements.split(/[\n,]/).map((s) => s.trim()).filter(Boolean) : []);
+  type OptRow = { name: string; price: string };
+  type ParsedOpts = { sizes?: { name: string; priceCents: number }[]; flavors?: { mode?: string; options?: { name: string; priceCents: number }[] }; extras?: { name: string; priceCents: number }[]; compGroups?: { name: string; min?: number; max?: number; required?: boolean; options?: { name: string; priceCents: number }[] }[] };
+  const initOpts: ParsedOpts | null = (() => { try { return initial?.optionsJson ? (JSON.parse(initial.optionsJson) as ParsedOpts) : null; } catch { return null; } })();
+  const toOptRows = (arr?: { name: string; priceCents: number }[]): OptRow[] => (arr ?? []).map((o) => ({ name: o.name, price: (o.priceCents / 100).toFixed(2).replace(".", ",") }));
+  const [sizes, setSizes] = useState<OptRow[]>(toOptRows(initOpts?.sizes));
+  const [flavorMode, setFlavorMode] = useState<"single" | "multi">(initOpts?.flavors?.mode === "multi" ? "multi" : "single");
+  const [flavors, setFlavors] = useState<OptRow[]>(toOptRows(initOpts?.flavors?.options));
+  const [extras, setExtras] = useState<OptRow[]>(toOptRows(initOpts?.extras));
+  type CompGroupForm = { name: string; min: string; max: string; required: boolean; optionsText: string };
+  const [compGroups, setCompGroups] = useState<CompGroupForm[]>((initOpts?.compGroups ?? []).map((g) => ({ name: g.name, min: String(g.min ?? 0), max: String(g.max ?? 0), required: Boolean(g.required), optionsText: (g.options ?? []).map((o) => `${o.name}; ${(o.priceCents / 100).toFixed(2).replace(".", ",")}`).join("\n") })));
+  const [newList, setNewList] = useState("");
+  const [editListIdx, setEditListIdx] = useState<number | null>(null);
+  const [editListVal, setEditListVal] = useState("");
+  const [tagPromo, setTagPromo] = useState(initial?.tagPromo ?? false);
+  const [tagBestSeller, setTagBestSeller] = useState(initial?.tagBestSeller ?? false);
+  const [tagNew, setTagNew] = useState(initial?.tagNew ?? false);
+  const [showDelivery, setShowDelivery] = useState(initial?.showDelivery ?? true);
+  const [showTable, setShowTable] = useState(initial?.showTable ?? true);
+  const [noLoyalty, setNoLoyalty] = useState(initial?.noLoyalty ?? false);
+  const [highlight, setHighlight] = useState(initial?.isHighlight ?? false);
+  const [alcoholic, setAlcoholic] = useState(initial?.isAlcoholic ?? false);
+  const [priceByKg, setPriceByKg] = useState(initial?.priceByKg ?? false);
+  const [freeShipping, setFreeShipping] = useState(initial?.freeShipping ?? false);
+  const [requiresSchedule, setRequiresSchedule] = useState(initial?.requiresSchedule ?? false);
+  const [customTag1, setCustomTag1] = useState(initial?.customTag1 ?? "");
+  const [customTag2, setCustomTag2] = useState(initial?.customTag2 ?? "");
+  const [customTag3, setCustomTag3] = useState(initial?.customTag3 ?? "");
+  const [noteLabel, setNoteLabel] = useState(initial?.noteLabel ?? "");
+  const [specificHours, setSpecificHours] = useState(initial?.specificHours ?? false);
+  const [specificStart, setSpecificStart] = useState(initial?.specificStart ?? "");
+  const [specificEnd, setSpecificEnd] = useState(initial?.specificEnd ?? "");
+  type Slot = { key: string | null; url: string | null };
+  const slotOf = (key: string | null | undefined, url: string | null | undefined): Slot => ({ key: key ?? null, url: url ?? (key ? DEMO_IMAGES[key] ?? null : null) });
+  const [photos, setPhotos] = useState<Slot[]>([
+    slotOf(initial?.imageKey, initial ? itemImage(initial) : null),
+    slotOf(initial?.imageKey2, initial?.imageUrl2),
+    slotOf(initial?.imageKey3, initial?.imageUrl3),
+    slotOf(initial?.imageKey4, initial?.imageUrl4),
+  ]);
+  const [error, setError] = useState("");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [uploadingSlot, setUploadingSlot] = useState<number | null>(null);
+  // Aviso da foto bem embaixo dos botões Tirar Foto / Foto da Galeria: antes,
+  // qualquer falha caía no erro do rodapé do formulário (fora da tela) e o
+  // toque parecia não fazer nada.
+  const [photoNotice, setPhotoNotice] = useState<{ slot: number; text: string; isError: boolean } | null>(null);
+  const pickerWatchdog = useRef<number | null>(null);
+  const queryClient = useQueryClient();
+  // Biblioteca de Fotos da Loja: as fotos que a loja já usou em itens e as
+  // fotos enviadas para a loja ficam salvas dentro do MaiaFood. O lojista
+  // escolhe tocando na foto — sem depender da galeria do celular abrir aqui
+  // dentro do aplicativo (que é o que não estava abrindo).
+  const photoLibrary = useQuery({
+    queryKey: ["store-photos", storeId],
+    queryFn: () => api.listStorePhotos({ storeId }),
+  });
+  const [brokenLibraryKeys, setBrokenLibraryKeys] = useState<string[]>([]);
+
+  const genDesc = useMutation({
+    mutationFn: async () => api.generateItemDescription({ name: name.trim() }),
+    onSuccess: (r) => setDescription(r.description),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível gerar a descrição."),
+  });
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const priceCents = parseBRL(price);
+      if (priceCents === null) throw new Error("Digite um preço válido, ex.: 27,90.");
+      const pos = position.trim() === "" ? null : Math.max(0, (Number(position) || 1) - 1);
+      return api.saveItem({
+        id: initial?.id ?? null,
+        storeId,
+        categoryId: catId,
+        name: name.trim(),
+        description: description.trim(),
+        priceCents,
+        imageKey: photos[0]?.key ?? null,
+        sortOrder: pos,
+        stock: stock.trim() === "" ? null : Math.max(0, Number(stock) || 0),
+        stockControlled,
+        priceFromCents: priceFrom.trim() === "" ? null : parseBRL(priceFrom),
+        pdvId: pdvId.trim(),
+        strikePriceCents: strikePrice.trim() === "" ? null : parseBRL(strikePrice),
+        costCents: cost.trim() === "" ? null : parseBRL(cost),
+        activeDays: activeDays.length >= 7 ? "" : [...activeDays].sort((a, b) => a - b).join(","),
+        tagPromo, tagBestSeller, tagNew, showDelivery, showTable, noLoyalty,
+        isHighlight: highlight, isAlcoholic: alcoholic, priceByKg, freeShipping, requiresSchedule,
+        customTag1: customTag1.trim(), customTag2: customTag2.trim(), customTag3: customTag3.trim(),
+        noteLabel: noteLabel.trim(),
+        specificHours, specificStart: specificHours ? specificStart : "", specificEnd: specificHours ? specificEnd : "",
+        complements: compLists.join(", "),
+        optionsJson: JSON.stringify({
+          sizes: sizes.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), priceCents: parseBRL(r.price) ?? 0 })),
+          flavors: { mode: flavorMode, options: flavors.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), priceCents: parseBRL(r.price) ?? 0 })) },
+          extras: extras.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), priceCents: parseBRL(r.price) ?? 0 })),
+          compGroups: compGroups.filter((g) => g.name.trim()).map((g) => ({
+            name: g.name.trim(), min: Math.max(0, Number(g.min) || 0), max: Math.max(0, Number(g.max) || 0), required: g.required,
+            options: g.optionsText.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const parts = l.split(";").map((s) => s.trim()); return { name: parts[0] ?? "", priceCents: parseBRL(parts[1] ?? "") ?? 0 }; }).filter((o) => o.name),
+          })),
+        }),
+        imageKey2: photos[1]?.key ?? null,
+        imageKey3: photos[2]?.key ?? null,
+        imageKey4: photos[3]?.key ?? null,
+      });
+    },
+    onSuccess: onSaved,
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar o item."),
+  });
+
+  // Toque em Tirar Foto / Foto da Galeria: NENHUM código mexe na tela no
+  // clique — o toque cai direto no campo de foto do aparelho, que cobre o
+  // botão inteiro, e é ele quem abre a galeria/câmera. Só fica um vigia
+  // silencioso: se em 6 segundos nada abrir (sem perder o foco, sem cancelar
+  // e sem escolher foto), avisa embaixo dos botões em vez de ficar mudo.
+  const startPhotoPicker = (slot: number, kind: "camera" | "galeria") => {
+    if (pickerWatchdog.current !== null) window.clearTimeout(pickerWatchdog.current);
+    const opened = () => {
+      if (pickerWatchdog.current !== null) window.clearTimeout(pickerWatchdog.current);
+      pickerWatchdog.current = null;
+    };
+    window.addEventListener("blur", opened, { once: true });
+    document.addEventListener("visibilitychange", opened, { once: true });
+    pickerWatchdog.current = window.setTimeout(() => {
+      pickerWatchdog.current = null;
+      if (document.visibilityState !== "visible" || !document.hasFocus()) return;
+      setPhotoNotice({
+        slot,
+        text: kind === "camera"
+          ? "A câmera não abriu neste aparelho. Não precisa dela: escolha a foto na Biblioteca de Fotos da Loja, logo acima dos botões azuis — toque na foto e ela entra neste item na hora."
+          : "A galeria não abriu neste aparelho. Não precisa dela: escolha a foto na Biblioteca de Fotos da Loja, logo acima dos botões azuis — toque na foto e ela entra neste item na hora.",
+        isError: true,
+      });
+    }, 6000);
+  };
+
+  const cancelPhotoPicker = (slot: number) => {
+    if (pickerWatchdog.current !== null) window.clearTimeout(pickerWatchdog.current);
+    pickerWatchdog.current = null;
+    setPhotoNotice({ slot, text: "Nenhuma foto foi escolhida. Toque numa foto da Biblioteca de Fotos da Loja, logo acima, ou em Foto da Galeria.", isError: false });
+  };
+
+  const onFile = async (slot: number, file: File | undefined) => {
+    if (pickerWatchdog.current !== null) window.clearTimeout(pickerWatchdog.current);
+    pickerWatchdog.current = null;
+    if (!file) return;
+    setError("");
+    setUploadingSlot(slot);
+    // Mostra a foto escolhida na hora, enquanto envia — assim dá para ver que
+    // a câmera/galeria pegou a foto, sem esperar o envio terminar.
+    const previous = photos[slot] ?? { key: null, url: null };
+    const previewUrl = URL.createObjectURL(file);
+    setPhotos((prev) => prev.map((p, i) => (i === slot ? { key: p.key, url: previewUrl } : p)));
+    setPhotoNotice({ slot, text: "Foto escolhida — enviando…", isError: false });
+    try {
+      // Converte/comprime no aparelho antes de enviar (foto de câmera em HEIC
+      // ou gigante era recusada e a foto nunca aparecia no item).
+      const { dataBase64, mimeType } = await preparePhotoUpload(file);
+      const result = await api.uploadItemImage({ dataBase64, mimeType, storeId, label: name.trim() });
+      setPhotos((prev) => prev.map((p, i) => (i === slot ? { key: result.imageKey, url: result.imageUrl } : p)));
+      // A foto enviada já entrou na Biblioteca da Loja: atualiza a lista para
+      // ela aparecer lá também, pronta para escolher de novo com um toque.
+      void queryClient.invalidateQueries({ queryKey: ["store-photos", storeId] });
+      setPhotoNotice({ slot, text: "Foto pronta no item e salva na Biblioteca de Fotos da Loja. É só terminar e tocar em Criar Item.", isError: false });
+    } catch (e) {
+      // Volta para a foto anterior e mostra o motivo de verdade bem embaixo
+      // dos botões (antes o erro ia para o rodapé, fora da tela).
+      setPhotos((prev) => prev.map((p, i) => (i === slot ? previous : p)));
+      setPhotoNotice({ slot, text: e instanceof Error ? e.message : "Não foi possível enviar a foto. Tente de novo.", isError: true });
+    } finally {
+      URL.revokeObjectURL(previewUrl);
+      setUploadingSlot(null);
+    }
+  };
+
+  const BANK: { key: string; label: string }[] = [
+    { key: "demo:smash", label: "Hambúrguer smash" },
+    { key: "demo:cheese", label: "Cheeseburger" },
+    { key: "demo:bacon", label: "Burger com bacon" },
+    { key: "demo:combo", label: "Combo burger + fritas" },
+    { key: "demo:fritas", label: "Batata frita" },
+    { key: "demo:onion", label: "Anéis de cebola" },
+    { key: "demo:refri", label: "Refrigerante" },
+    { key: "demo:shake", label: "Milkshake" },
+  ];
+  const WEEK = ["Domingo", "Segunda-Feira", "Terça-Feira", "Quarta-Feira", "Quinta-Feira", "Sexta-Feira", "Sábado"];
+  const toggleRow = (label: string, checked: boolean, set: (v: boolean) => void, aria: string) => (
+    <label key={aria} className="flex cursor-pointer items-center justify-between gap-3 border-b border-[var(--border)] py-2.5 last:border-0">
+      <span className="text-sm font-medium">{label}</span>
+      <input type="checkbox" aria-label={aria} checked={checked} onChange={(e) => set(e.target.checked)} className="h-6 w-6 shrink-0 accent-emerald-600" />
+    </label>
+  );
+
+  type LibraryPhoto = ApiResponse<typeof api, "listStorePhotos">["photos"][number] & { displayUrl: string; displayLabel: string };
+  const libraryPhotos: LibraryPhoto[] = (photoLibrary.data?.photos ?? [])
+    .map((photo) => ({
+      ...photo,
+      displayUrl: photo.imageUrl ?? DEMO_IMAGES[photo.imageKey] ?? "",
+      displayLabel: photo.usedIn[0] ? `Usada em ${photo.usedIn[0]}` : photo.label || "Foto da loja",
+    }))
+    .filter((photo) => photo.displayUrl && !brokenLibraryKeys.includes(photo.imageKey));
+
+  const chooseLibraryPhoto = (slot: number, photo: LibraryPhoto) => {
+    if (pickerWatchdog.current !== null) window.clearTimeout(pickerWatchdog.current);
+    pickerWatchdog.current = null;
+    setPhotos((prev) => prev.map((x, i) => (i === slot ? { key: photo.imageKey, url: photo.displayUrl } : x)));
+    setPhotoNotice({
+      slot,
+      text: `Foto da biblioteca escolhida (${photo.displayLabel}). Ela já entrou neste item — é só terminar e tocar em ${initial ? "Atualizar Item" : "Criar Item"}.`,
+      isError: false,
+    });
+  };
+
+  const photoSlot = (slot: number, title: string) => {
+    const p = photos[slot] ?? { key: null, url: null };
+    return (
+      <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+        <p className="font-display font-black">{title}</p>
+        {p.url ? (
+          <div className="relative mt-2">
+            <img src={p.url} alt={title} className="h-44 w-full rounded-xl object-cover" />
+            <button type="button" aria-label={`Excluir ${title}`} onClick={() => setPhotos((prev) => prev.map((x, i) => (i === slot ? { key: null, url: null } : x)))} className="absolute right-2 top-2 flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-red-600 shadow"><Trash2 size={17} /></button>
+          </div>
+        ) : (
+          <p className="mt-2 text-center text-sm text-[var(--dim)]">Atualmente sem foto</p>
+        )}
+        {/* Biblioteca de Fotos da Loja: caminho que NÃO depende da galeria do
+            celular abrir dentro do aplicativo. As fotos já usadas nos itens
+            e as enviadas para a loja ficam salvas aqui dentro do MaiaFood;
+            tocar numa foto coloca ela neste item na hora. */}
+        <section aria-label={`Biblioteca de Fotos da Loja — ${title}`} className="mt-3 rounded-2xl border-2 border-emerald-600 bg-white p-3">
+          <h4 className="font-display text-base font-black text-emerald-800">Biblioteca de Fotos da Loja</h4>
+          <p className="mt-1 text-sm font-semibold leading-snug text-emerald-900">
+            Se a galeria não abrir aqui dentro do aplicativo, escolha por aqui: toque numa foto da sua loja e ela entra neste item na hora, sem abrir a galeria do celular.
+          </p>
+          {photoLibrary.isPending ? (
+            <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-800">Carregando as fotos da sua loja…</p>
+          ) : photoLibrary.isError ? (
+            <div className="mt-3 rounded-xl bg-red-50 px-3 py-2.5">
+              <p role="alert" className="text-sm font-semibold text-red-700">Não foi possível carregar a Biblioteca de Fotos da Loja agora.</p>
+              <button type="button" aria-label={`Tentar de novo carregar a biblioteca — ${title}`} onClick={() => void photoLibrary.refetch()} className="mt-2 w-full rounded-xl bg-emerald-700 px-4 py-2.5 font-display font-bold text-white">Tentar de novo</button>
+            </div>
+          ) : libraryPhotos.length === 0 ? (
+            <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold leading-snug text-emerald-800">
+              Sua biblioteca ainda está vazia. As fotos que você já usou em itens e as fotos enviadas para a loja vão ficar salvas aqui para escolher com um toque. Por enquanto, use o Foto do Banco de Imagens aqui embaixo — depois de salvar o item, a foto fica na biblioteca.
+            </p>
+          ) : (
+            <>
+              <p className="mt-2 text-xs font-bold text-emerald-700">{libraryPhotos.length} {libraryPhotos.length === 1 ? "foto da sua loja" : "fotos da sua loja"} — toque numa para usar neste item:</p>
+              <div className="mt-2 grid max-h-80 grid-cols-3 gap-2 overflow-y-auto pr-1">
+                {libraryPhotos.map((photo) => {
+                  const selected = p.key === photo.imageKey;
+                  return (
+                    <button
+                      key={photo.id}
+                      type="button"
+                      aria-label={`Usar foto da biblioteca: ${photo.displayLabel} — ${title}`}
+                      aria-pressed={selected}
+                      onClick={() => chooseLibraryPhoto(slot, photo)}
+                      className={`relative overflow-hidden rounded-xl border-2 bg-white text-left ${selected ? "border-emerald-600 ring-2 ring-emerald-600" : "border-[var(--border)]"}`}
+                    >
+                      <img
+                        src={photo.displayUrl}
+                        alt={photo.displayLabel}
+                        className="h-24 w-full object-cover"
+                        onError={() => setBrokenLibraryKeys((prev) => (prev.includes(photo.imageKey) ? prev : [...prev, photo.imageKey]))}
+                      />
+                      {selected && (
+                        <span className="absolute right-1 top-1 flex items-center gap-0.5 rounded-full bg-emerald-700 px-1.5 py-0.5 text-[10px] font-black text-white"><Check size={11} /> Escolhida</span>
+                      )}
+                      <span className="block px-1.5 py-1 text-[11px] font-semibold leading-tight text-[var(--text)]">{photo.displayLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </>
+          )}
+        </section>
+        {photoNotice?.slot === slot && (
+          <p role={photoNotice.isError ? "alert" : "status"} className={`mt-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${photoNotice.isError ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-800"}`}>{photoNotice.text}</p>
+        )}
+        <div className="mt-2 grid gap-2">
+          {/* O botão INTEIRO é o campo de foto VISÍVEL do aparelho (azul, do
+              tamanho do botão, nada escondido nem transparente): qualquer
+              toque nele cai direto no campo e abre a galeria/câmera do
+              celular para o lojista escolher a foto do lanche dele. O texto
+              por cima não recebe toque (pointer-events-none) e nenhum código
+              mexe na tela no clique antes de o seletor abrir. */}
+          <div className="relative overflow-hidden rounded-xl bg-blue-500">
+            <input type="file" accept="image/*" className="photo-file-input absolute inset-0 h-full w-full cursor-pointer" aria-label={`Foto da galeria — ${title}`} onClick={() => startPhotoPicker(slot, "galeria")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void onFile(slot, f); }} />
+            <div className="pointer-events-none relative px-4 py-4 text-center">
+              <span className="block font-display text-lg font-bold text-white">{uploadingSlot === slot ? "Enviando a foto…" : "Foto da Galeria"}</span>
+              <span className="mt-0.5 block text-xs font-semibold text-blue-100">Toque aqui para escolher a foto do seu lanche na galeria do celular</span>
+            </div>
+          </div>
+          <div className="relative overflow-hidden rounded-xl bg-blue-500">
+            <input type="file" accept="image/*" capture="environment" className="photo-file-input absolute inset-0 h-full w-full cursor-pointer" aria-label={`Tirar foto — ${title}`} onClick={() => startPhotoPicker(slot, "camera")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void onFile(slot, f); }} />
+            <div className="pointer-events-none relative px-4 py-4 text-center">
+              <span className="block font-display text-lg font-bold text-white">{uploadingSlot === slot ? "Enviando a foto…" : "Tirar Foto"}</span>
+              <span className="mt-0.5 block text-xs font-semibold text-blue-100">Toque aqui para abrir a câmera do celular</span>
+            </div>
+          </div>
+          <label className="block">
+            <span className="sr-only">Foto do Banco de Imagens — {title}</span>
+            <select aria-label={`Foto do Banco de Imagens — ${title}`} className="w-full rounded-xl bg-blue-500 px-4 py-2.5 text-center font-display font-bold text-white" value="" onChange={(e) => { const k = e.target.value; if (k) setPhotos((prev) => prev.map((x, i) => (i === slot ? { key: k, url: DEMO_IMAGES[k] ?? null } : x))); }}>
+              <option value="">Foto do Banco de Imagens</option>
+              {BANK.map((b) => (<option key={b.key} value={b.key} className="bg-white text-black">{b.label}</option>))}
+            </select>
+          </label>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-label={initial ? "Editar item" : "Novo item"}>
+      <form
+        className="flex max-h-[94vh] w-full max-w-lg flex-col rounded-t-3xl bg-[var(--surface)] sm:rounded-3xl"
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (!name.trim()) { setError("Digite o nome do item."); return; }
+          if (!catId) { setError("Escolha o grupo do item."); return; }
+          setError("");
+          save.mutate();
+        }}
+      >
+        <div className="flex items-center justify-between p-5 pb-2">
+          <h3 className="font-display text-xl font-black">{initial ? "Editar item" : "Criar item"}</h3>
+          <button type="button" aria-label="Fechar editor de item" onClick={onClose} className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)]">
+            <X size={18} />
+          </button>
+        </div>
+        <div className="flex-1 space-y-3 overflow-y-auto px-5 pb-4">
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-name" className={labelCls}>Nome *</label>
+            <input id="item-name" {...FIELDS.saveItem.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Smash Duplo" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <div className="mb-1 flex items-center justify-between gap-2">
+              <label htmlFor="item-desc" className="text-sm font-semibold">Descrição (Opcional)</label>
+              <button type="button" disabled={genDesc.isPending || !name.trim()} onClick={() => { if (!name.trim()) { setError("Digite o nome do item para gerar a descrição."); return; } genDesc.mutate(); }} className="text-sm font-bold text-blue-600 disabled:opacity-40">{genDesc.isPending ? "Gerando…" : "Gerar com IA"}</button>
+            </div>
+            <textarea id="item-desc" {...FIELDS.saveItem.description} className={inputCls} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ingredientes e detalhes do item" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-cat" className={labelCls}>Categoria *</label>
+            <p className="mb-2 rounded-xl bg-emerald-700 px-3 py-2.5 font-display font-bold text-white">{categories.find((c) => c.id === catId)?.name ?? "Selecione"}</p>
+            <select id="item-cat" aria-label="Alterar grupo do item" className={inputCls} value={catId} onChange={(e) => setCatId(Number(e.target.value))}>
+              {categories.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}
+            </select>
+            <p className="mt-1 text-center text-sm font-semibold text-[var(--dim)]">Alterar</p>
+          </div>
+          {photoSlot(0, "Foto")}
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-price" className={labelCls}>Preço *</label>
+            <input id="item-price" aria-label="Preço em reais" className={inputCls} value={price} onChange={(e) => setPrice(e.target.value)} placeholder="R$ 27,90" inputMode="decimal" />
+          </div>
+          <button type="button" aria-expanded={showAdvanced} onClick={() => setShowAdvanced(!showAdvanced)} className="w-full rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 font-display font-bold">
+            {showAdvanced ? "Esconder opções avançadas" : "Mais opções (estoque, promoção, dias, complementos…)"}
+          </button>
+          {showAdvanced && (<>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-black">Controle de Estoque</p>
+            {toggleRow("Item disponível de acordo com o estoque", stockControlled, setStockControlled, "Controlar estoque do item")}
+            <label htmlFor="item-stock" className={labelCls}>Quantidade em estoque</label>
+            <input id="item-stock" {...FIELDS.saveItem.stock} type="number" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Vazio = sem controle" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-price-from" className={labelCls}>Preço “A partir de”</label>
+            <p className="mb-1 text-sm text-[var(--dim)]">Use para itens com preço variável</p>
+            <input id="item-price-from" aria-label="Preço a partir de em reais" className={inputCls} value={priceFrom} onChange={(e) => setPriceFrom(e.target.value)} placeholder="Valor em R$" inputMode="decimal" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-position" className={labelCls}>Posição do item no grupo *</label>
+            <input id="item-position" {...FIELDS.saveItem.sortOrder} type="number" className={inputCls} value={position} onChange={(e) => setPosition(e.target.value)} placeholder="1" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-pdv" className={labelCls}>ID do Item no PDV (Opcional)</label>
+            <p className="mb-1 text-sm text-[var(--dim)]">Use para facilitar a busca</p>
+            <input id="item-pdv" {...FIELDS.saveItem.pdvId} className={inputCls} value={pdvId} onChange={(e) => setPdvId(e.target.value)} placeholder="ID do Item no PDV" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-strike" className={labelCls}>Preço Riscado (Opcional)</label>
+            <p className="mb-1 text-sm text-[var(--dim)]">Este preço aparece riscado ao lado do preço real do item. Pode ser usado para sinalizar uma promoção</p>
+            <input id="item-strike" aria-label="Preço riscado em reais" className={inputCls} value={strikePrice} onChange={(e) => setStrikePrice(e.target.value)} placeholder="R$ 34,90" inputMode="decimal" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-cost" className={labelCls}>Custo do item (Opcional)</label>
+            <p className="mb-1 text-sm text-[var(--dim)]">Usado apenas no Relatório de Lucratividade</p>
+            <input id="item-cost" aria-label="Custo do item em reais" className={inputCls} value={cost} onChange={(e) => setCost(e.target.value)} placeholder="Valor em R$" inputMode="decimal" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-black">Dias Ativos</p>
+            <p className="text-sm text-[var(--dim)]">Selecione os dias da semana nos quais este item estará ativo no cardápio</p>
+            {WEEK.map((label, idx) => toggleRow(label, activeDays.includes(idx), (v) => setActiveDays((prev) => (v ? [...new Set([...prev, idx])] : prev.filter((d) => d !== idx))), `Item ativo em ${label}`))}
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-black">Complementos</p>
+            <div className="mt-2 space-y-2">
+              {compLists.map((l, idx) => (
+                <div key={`${l}-${idx}`} className="flex items-center gap-2 rounded-xl bg-emerald-700 px-3 py-2.5 font-display font-bold text-white">
+                  {editListIdx === idx ? (
+                    <input aria-label={`Editar lista ${l}`} className="min-w-0 flex-1 rounded-lg px-2 py-1 text-black" value={editListVal} onChange={(e) => setEditListVal(e.target.value)} onBlur={() => { if (editListVal.trim()) setCompLists((prev) => prev.map((x, i) => (i === idx ? editListVal.trim() : x))); setEditListIdx(null); }} autoFocus />
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate">{l}</span>
+                  )}
+                  <button type="button" aria-label={`Editar lista ${l}`} onClick={() => { setEditListIdx(idx); setEditListVal(l); }} className="shrink-0"><Pencil size={16} /></button>
+                  <button type="button" aria-label={`Excluir lista ${l}`} onClick={() => setCompLists((prev) => prev.filter((_, i) => i !== idx))} className="shrink-0"><Trash2 size={16} /></button>
+                </div>
+              ))}
+              {compLists.length === 0 && <p className="text-sm text-[var(--dim)]">Nenhuma lista de complementos vinculada.</p>}
+            </div>
+            <div className="mt-2 flex gap-2">
+              <input aria-label="Nome da nova lista de complementos" {...FIELDS.saveItem.complements} className={inputCls} value={newList} onChange={(e) => setNewList(e.target.value)} placeholder="Ex.: Adicionais, Molhos…" />
+            </div>
+            <button type="button" disabled={!newList.trim()} onClick={() => { setCompLists((prev) => [...prev, newList.trim()]); setNewList(""); }} className="mt-2 w-full rounded-xl bg-blue-500 px-4 py-2.5 font-display font-bold text-white disabled:opacity-40">Vincular / criar nova lista</button>
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-black">Tamanhos</p>
+            <p className="text-sm text-[var(--dim)]">Ex.: P, M e G — o preço do tamanho escolhido substitui o preço base no pedido do cliente.</p>
+            <div className="mt-2 space-y-2">
+              {sizes.map((r, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <input aria-label={`Nome do tamanho ${idx + 1}`} className={inputCls} value={r.name} onChange={(e) => setSizes((prev) => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))} placeholder="Ex.: G" />
+                  <input aria-label={`Preço do tamanho ${idx + 1}`} className={inputCls + " max-w-32"} value={r.price} onChange={(e) => setSizes((prev) => prev.map((x, i) => (i === idx ? { ...x, price: e.target.value } : x)))} placeholder="R$ 39,90" inputMode="decimal" />
+                  <button type="button" aria-label={`Excluir tamanho ${r.name || idx + 1}`} onClick={() => setSizes((prev) => prev.filter((_, i) => i !== idx))} className="shrink-0 text-red-600"><Trash2 size={17} /></button>
+                </div>
+              ))}
+            </div>
+            <button type="button" onClick={() => setSizes((prev) => [...prev, { name: "", price: "" }])} className="mt-2 w-full rounded-xl bg-blue-500 px-4 py-2.5 font-display font-bold text-white">Adicionar tamanho</button>
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-black">Sabores</p>
+            <p className="text-sm text-[var(--dim)]">O cliente escolhe o sabor; preço extra entra no total quando houver.</p>
+            <label className="mt-2 flex items-center gap-2 text-sm font-semibold">
+              Escolha do cliente:
+              <select aria-label="Tipo de escolha de sabores" className="rounded-lg border border-[var(--border)] bg-white px-2 py-1.5" value={flavorMode} onChange={(e) => setFlavorMode(e.target.value === "multi" ? "multi" : "single")}>
+                <option value="single">Um sabor só</option>
+                <option value="multi">Vários sabores</option>
+              </select>
+            </label>
+            <div className="mt-2 space-y-2">
+              {flavors.map((r, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <input aria-label={`Nome do sabor ${idx + 1}`} className={inputCls} value={r.name} onChange={(e) => setFlavors((prev) => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))} placeholder="Ex.: Calabresa" />
+                  <input aria-label={`Preço extra do sabor ${idx + 1}`} className={inputCls + " max-w-32"} value={r.price} onChange={(e) => setFlavors((prev) => prev.map((x, i) => (i === idx ? { ...x, price: e.target.value } : x)))} placeholder="Extra R$ 0,00" inputMode="decimal" />
+                  <button type="button" aria-label={`Excluir sabor ${r.name || idx + 1}`} onClick={() => setFlavors((prev) => prev.filter((_, i) => i !== idx))} className="shrink-0 text-red-600"><Trash2 size={17} /></button>
+                </div>
+              ))}
+            </div>
+            <button type="button" onClick={() => setFlavors((prev) => [...prev, { name: "", price: "" }])} className="mt-2 w-full rounded-xl bg-blue-500 px-4 py-2.5 font-display font-bold text-white">Adicionar sabor</button>
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-black">Adicionais</p>
+            <p className="text-sm text-[var(--dim)]">Extras que o cliente pode somar ao item, cada um com seu preço.</p>
+            <div className="mt-2 space-y-2">
+              {extras.map((r, idx) => (
+                <div key={idx} className="flex items-center gap-2">
+                  <input aria-label={`Nome do adicional ${idx + 1}`} className={inputCls} value={r.name} onChange={(e) => setExtras((prev) => prev.map((x, i) => (i === idx ? { ...x, name: e.target.value } : x)))} placeholder="Ex.: Bacon extra" />
+                  <input aria-label={`Preço do adicional ${idx + 1}`} className={inputCls + " max-w-32"} value={r.price} onChange={(e) => setExtras((prev) => prev.map((x, i) => (i === idx ? { ...x, price: e.target.value } : x)))} placeholder="R$ 6,00" inputMode="decimal" />
+                  <button type="button" aria-label={`Excluir adicional ${r.name || idx + 1}`} onClick={() => setExtras((prev) => prev.filter((_, i) => i !== idx))} className="shrink-0 text-red-600"><Trash2 size={17} /></button>
+                </div>
+              ))}
+            </div>
+            <button type="button" onClick={() => setExtras((prev) => [...prev, { name: "", price: "" }])} className="mt-2 w-full rounded-xl bg-blue-500 px-4 py-2.5 font-display font-bold text-white">Adicionar adicional</button>
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-black">Grupos de complementos</p>
+            <p className="text-sm text-[var(--dim)]">Grupos com mínimo, máximo e obrigatoriedade. Opções: uma por linha, no formato <strong>Nome; preço</strong> (ex.: Cheddar; 4,00).</p>
+            <div className="mt-2 space-y-3">
+              {compGroups.map((g, gi) => (
+                <div key={gi} className="rounded-xl border border-[var(--border)] bg-white p-3">
+                  <div className="flex items-center gap-2">
+                    <input aria-label={`Nome do grupo de complementos ${gi + 1}`} className={inputCls} value={g.name} onChange={(e) => setCompGroups((prev) => prev.map((x, i) => (i === gi ? { ...x, name: e.target.value } : x)))} placeholder="Ex.: Molhos" />
+                    <button type="button" aria-label={`Excluir grupo ${g.name || gi + 1}`} onClick={() => setCompGroups((prev) => prev.filter((_, i) => i !== gi))} className="shrink-0 text-red-600"><Trash2 size={17} /></button>
+                  </div>
+                  <div className="mt-2 grid grid-cols-3 items-end gap-2">
+                    <div><label htmlFor={`cg-min-${gi}`} className={labelCls}>Mínimo</label><input id={`cg-min-${gi}`} type="number" min={0} className={inputCls} value={g.min} onChange={(e) => setCompGroups((prev) => prev.map((x, i) => (i === gi ? { ...x, min: e.target.value } : x)))} /></div>
+                    <div><label htmlFor={`cg-max-${gi}`} className={labelCls}>Máximo</label><input id={`cg-max-${gi}`} type="number" min={0} className={inputCls} value={g.max} onChange={(e) => setCompGroups((prev) => prev.map((x, i) => (i === gi ? { ...x, max: e.target.value } : x)))} /></div>
+                    <label className="flex items-center gap-2 pb-2 text-sm font-semibold"><input type="checkbox" checked={g.required} onChange={(e) => setCompGroups((prev) => prev.map((x, i) => (i === gi ? { ...x, required: e.target.checked } : x)))} className="h-5 w-5 accent-[var(--accent)]" /> Obrigatório</label>
+                  </div>
+                  <div className="mt-2"><label htmlFor={`cg-opts-${gi}`} className={labelCls}>Opções do grupo (uma por linha: Nome; preço)</label><textarea id={`cg-opts-${gi}`} className={inputCls} rows={3} value={g.optionsText} onChange={(e) => setCompGroups((prev) => prev.map((x, i) => (i === gi ? { ...x, optionsText: e.target.value } : x)))} placeholder={"Cheddar; 4,00\nBarbecue; 0,00"} /></div>
+                </div>
+              ))}
+            </div>
+            <button type="button" onClick={() => setCompGroups((prev) => [...prev, { name: "", min: "0", max: "1", required: false, optionsText: "" }])} className="mt-2 w-full rounded-xl bg-blue-500 px-4 py-2.5 font-display font-bold text-white">Adicionar grupo de complementos</button>
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <p className="font-display font-black">Opções</p>
+            {toggleRow("Mostrar etiqueta \"Promoção\" em frente ao nome deste item", tagPromo, setTagPromo, "Etiqueta Promoção")}
+            {toggleRow("Mostrar etiqueta \"Mais vendido\" em frente ao nome deste item", tagBestSeller, setTagBestSeller, "Etiqueta Mais vendido")}
+            {toggleRow("Mostrar etiqueta \"Novidade!\" em frente ao nome deste item", tagNew, setTagNew, "Etiqueta Novidade")}
+            {toggleRow("Este item deve aparecer no cardápio de Delivery/Retirada balcão", showDelivery, setShowDelivery, "Aparecer no cardápio Delivery")}
+            {toggleRow("Este item deve aparecer no cardápio Mesa", showTable, setShowTable, "Aparecer no cardápio Mesa")}
+            {toggleRow("Este item não dá pontos fidelidade/cashback", noLoyalty, setNoLoyalty, "Não dá pontos de fidelidade")}
+            {toggleRow("Este item deve ser destaque no cardápio", highlight, setHighlight, "Destaque no cardápio")}
+            {toggleRow("Este item é bebida alcoólica (será exibida a etiqueta +18)", alcoholic, setAlcoholic, "Bebida alcoólica +18")}
+            {toggleRow("Este item deve ser precificado por quilo", priceByKg, setPriceByKg, "Precificado por quilo")}
+            {toggleRow("Frete Grátis", freeShipping, setFreeShipping, "Frete grátis")}
+            {toggleRow("Se este item for adicionado ao carrinho, será obrigatório agendar o pedido", requiresSchedule, setRequiresSchedule, "Obrigatório agendar pedido")}
+          </div>
+          {[1, 2, 3].map((n) => {
+            const val = n === 1 ? customTag1 : n === 2 ? customTag2 : customTag3;
+            const set = n === 1 ? setCustomTag1 : n === 2 ? setCustomTag2 : setCustomTag3;
+            const field = n === 1 ? FIELDS.saveItem.customTag1 : n === 2 ? FIELDS.saveItem.customTag2 : FIELDS.saveItem.customTag3;
+            return (
+              <div key={n} className="rounded-2xl bg-[var(--surface-alt)] p-3">
+                <label htmlFor={`item-ctag${n}`} className={labelCls}>Etiqueta Personalizada #{n}</label>
+                <input id={`item-ctag${n}`} {...field} className={inputCls} value={val} onChange={(e) => set(e.target.value)} placeholder="Nome da Etiqueta Personalizada" />
+              </div>
+            );
+          })}
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-note-label" className={labelCls}>Texto do campo de observações:</label>
+            <input id="item-note-label" {...FIELDS.saveItem.noteLabel} className={inputCls} value={noteLabel} onChange={(e) => setNoteLabel(e.target.value)} placeholder="Ex.: Ponto da carne, observações…" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            {toggleRow("Este item deve ser exibido apenas em um horário específico", specificHours, setSpecificHours, "Exibir apenas em horário específico")}
+            {specificHours && (
+              <div className="mt-2 grid grid-cols-2 gap-3">
+                <div><label htmlFor="item-h-start" className={labelCls}>Início</label><input id="item-h-start" {...FIELDS.saveItem.specificStart} type="time" className={inputCls} value={specificStart} onChange={(e) => setSpecificStart(e.target.value)} /></div>
+                <div><label htmlFor="item-h-end" className={labelCls}>Fim</label><input id="item-h-end" {...FIELDS.saveItem.specificEnd} type="time" className={inputCls} value={specificEnd} onChange={(e) => setSpecificEnd(e.target.value)} /></div>
+              </div>
+            )}
+          </div>
+          {photoSlot(1, "Foto 2")}
+          {photoSlot(2, "Foto 3")}
+          {photoSlot(3, "Foto 4")}
+          </>)}
+          {error && <p role="alert" className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+        </div>
+        <div className="border-t border-[var(--border)] bg-[var(--surface)] p-4 pb-safe">
+          <button type="submit" disabled={save.isPending || uploadingSlot !== null} className="w-full rounded-xl bg-blue-500 px-4 py-3.5 font-display text-lg font-black text-white disabled:opacity-50">
+            {save.isPending ? "Salvando…" : initial ? "Atualizar Item" : "Criar Item"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+function PauseTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
+  const [pauseFilter, setPauseFilter] = useState("");
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ["menu", storeId] });
+    queryClient.invalidateQueries({ queryKey: ["stores"] });
+  };
+  const toggleItem = useMutation({
+    mutationFn: async (args: { id: number; available: boolean }) => api.setItemAvailable(args),
+    onSuccess: invalidate,
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar o item."),
+  });
+  const toggleStore = useMutation({
+    mutationFn: async (store: Store) =>
+      api.updateStoreSettings({
+        storeId: store.id,
+        name: store.name,
+        description: store.description,
+        whatsapp: store.whatsapp,
+        address: store.address,
+        hours: store.hours,
+        deliveryFeeCents: store.deliveryFeeCents,
+        minOrderCents: store.minOrderCents,
+        isOpen: !store.isOpen,
+      }),
+    onSuccess: invalidate,
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
+  });
+
+  if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando itens…</p>;
+  if (!menu) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar os itens.</p>;
+  const store = menu.store;
+
+  return (
+    <section className="mt-5">
+      {error && <p role="alert" className="mb-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+      <p className="font-display text-lg font-black">Pausar Itens</p>
+      <p className="text-sm text-[var(--dim)]">Total de {menu.categories.length} grupos, {menu.categories.reduce((s, c) => s + c.items.length, 0)} itens cadastrados</p>
+      <div className="mt-3 mb-4"><label htmlFor="pause-filter" className={labelCls}>Filtrar — busca item por nome/código/etiqueta</label><input id="pause-filter" className={inputCls} value={pauseFilter} onChange={(e) => setPauseFilter(e.target.value)} placeholder="Ex.: smash, código, promoção" /></div>
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--ink)] p-5 text-[var(--on-ink)]">
+        <div>
+          <h3 className="font-display text-lg font-black">{store.isOpen ? "Loja recebendo pedidos" : "Loja pausada"}</h3>
+          <p className="text-sm opacity-80">{store.isOpen ? "Clientes conseguem pedir pelo cardápio." : "O cardápio aparece como fechado para os clientes."}</p>
+        </div>
+        <button type="button" disabled={toggleStore.isPending} onClick={() => toggleStore.mutate(store)} className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 font-display font-bold ${store.isOpen ? "bg-red-500 text-white" : "bg-emerald-500 text-white"}`}>
+          {store.isOpen ? <><PauseCircle size={18} /> Pausar loja</> : <><PlayCircle size={18} /> Reabrir loja</>}
+        </button>
+      </div>
+
+      {menu.categories.map((cat) => (
+        <div key={cat.id} className="mt-5">
+          <h3 className="font-display text-base font-black text-[var(--dim)]">{cat.name}</h3>
+          <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4">
+            {cat.items.filter((item) => !item.deleted && (!pauseFilter.trim() || item.name.toLowerCase().includes(pauseFilter.toLowerCase()) || item.code.toLowerCase().includes(pauseFilter.toLowerCase()) || item.tag.toLowerCase().includes(pauseFilter.toLowerCase()))).map((item) => (
+              <li key={item.id} className="flex items-center gap-3 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">{item.name}</p>
+                  <p className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{item.stock !== null && ` (Estoque: ${item.stock})`} · {item.available ? "vendendo" : "pausado"}{item.code && ` · cód. ${item.code}`}</p>
+                  {item.complements && <p className="text-xs text-[var(--dim)]">Complementos: {item.complements}</p>}
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={item.available}
+                  aria-label={`${item.available ? "Pausar" : "Reativar"} ${item.name}`}
+                  disabled={toggleItem.isPending}
+                  onClick={() => toggleItem.mutate({ id: item.id, available: !item.available })}
+                  className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${item.available ? "bg-emerald-500" : "bg-[var(--border)]"}`}
+                >
+                  <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${item.available ? "left-7" : "left-1"}`} />
+                </button>
+              </li>
+            ))}
+            {cat.items.length === 0 && <li className="py-3 text-sm text-[var(--dim)]">Sem itens nesta categoria.</li>}
+          </ul>
+        </div>
+      ))}
+    </section>
+  );
+}
+
+type ConfigSub = "gerais" | "opcionais" | "logo" | "redes" | "usuarios" | "motoboys" | "horarios" | "agendamento" | "descontos" | "taxa" | "pagamento" | "multicidades" | "ifood" | "food99" | "entregas99" | "api" | "automacao" | "nota" | "bloquear" | "mapamesas";
+
+function MotoboysSettings({ store }: { store: Store }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["couriers", store.id], queryFn: () => api.listCouriers({ storeId: store.id }) });
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
+  const [fee, setFee] = useState("");
+  const [password, setPassword] = useState("");
+  const [err, setErr] = useState("");
+  const [okMsg, setOkMsg] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [showName, setShowName] = useState(store.showCourierName);
+  const inv = () => qc.invalidateQueries({ queryKey: ["couriers", store.id] });
+  const resetForm = () => { setEditingId(null); setName(""); setPhone(""); setEmail(""); setFee(""); setPassword(""); };
+  const save = useMutation({
+    mutationFn: async () => {
+      const current = editingId ? q.data?.couriers.find((c) => c.id === editingId) : undefined;
+      return api.saveCourier({ id: editingId, storeId: store.id, name: name.trim(), phone: phone.trim(), email: email.trim(), feeCents: fee.trim() ? (parseBRL(fee) ?? 0) : 0, password: password.trim(), active: current?.active ?? true });
+    },
+    onSuccess: () => { setOkMsg(editingId ? "Motoboy atualizado!" : "Motoboy cadastrado! Ele já pode entrar na conta dele com o e-mail e a senha."); setErr(""); resetForm(); inv(); },
+    onError: (e) => { setOkMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível salvar o motoboy."); },
+  });
+  const toggle = useMutation({
+    mutationFn: async (c: { id: number; name: string; phone: string; email: string; feeCents: number; active: boolean }) => api.saveCourier({ id: c.id, storeId: store.id, name: c.name, phone: c.phone, email: c.email, feeCents: c.feeCents, password: "", active: !c.active }),
+    onSuccess: inv,
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível atualizar o motoboy."),
+  });
+  const del = useMutation({
+    mutationFn: async (id: number) => api.deleteCourier({ id, storeId: store.id }),
+    onSuccess: () => { setConfirmDeleteId(null); inv(); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível excluir o motoboy."),
+  });
+  const toggleShowName = useMutation({
+    mutationFn: async (show: boolean) => api.setShowCourierName({ storeId: store.id, show }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["stores"] }),
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível salvar a opção."),
+  });
+  const couriers = q.data?.couriers ?? [];
+  return (
+    <div className="rounded-2xl border border-[var(--border)] bg-white p-4">
+      <p className="text-sm leading-relaxed">Cadastre os motoboys da sua loja aqui, com nome, telefone, <strong>e-mail e senha dele</strong>. Cada um entra na <strong>conta dele</strong> pelo botão <strong>“Sou motoboy — entrar”</strong> na tela inicial do MaiaFood, com o e-mail e a senha dele — e cai direto no painel dele, onde só vê as entregas despachadas para ele, nada do painel da loja. O telefone fica para você ligar ou chamar ele no WhatsApp. Para despachar, abra <strong>Pedidos</strong>, escolha o motoboy no pedido e toque em Despachar.</p>
+      {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+      {okMsg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{okMsg}</p>}
+      <ul className="mt-3 space-y-2">
+        {couriers.map((c) => (
+          <li key={c.id} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-display font-black">{c.name}</span>
+              <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Desativado"}</span>
+              <span className="text-sm text-[var(--dim)]">{c.phone}{c.email ? ` · ${c.email}` : " · sem e-mail (cadastro antigo)"} · taxa por entrega: {c.feeCents > 0 ? fmt(c.feeCents) : "não definida"}{c.hasAccess ? "" : " · sem senha definida"}</span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <button type="button" onClick={() => { setEditingId(c.id); setName(c.name); setPhone(c.phone); setEmail(c.email); setFee(c.feeCents > 0 ? (c.feeCents / 100).toFixed(2).replace(".", ",") : ""); setPassword(""); setErr(""); setOkMsg(""); }} className="rounded-lg border border-[var(--border)] bg-white px-3 py-1.5 text-sm font-bold">Editar</button>
+              <button type="button" disabled={toggle.isPending} onClick={() => toggle.mutate(c)} className="rounded-lg border border-[var(--border)] bg-white px-3 py-1.5 text-sm font-bold">{c.active ? "Desativar" : "Ativar"}</button>
+              {confirmDeleteId === c.id
+                ? <button type="button" disabled={del.isPending} onClick={() => del.mutate(c.id)} className="rounded-lg bg-red-600 px-3 py-1.5 text-sm font-bold text-white">Excluir de verdade?</button>
+                : <button type="button" onClick={() => setConfirmDeleteId(c.id)} className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-bold text-red-700">Excluir</button>}
+            </div>
+          </li>
+        ))}
+        {couriers.length === 0 && !q.isPending && <li className="text-sm text-[var(--dim)]">Nenhum motoboy cadastrado ainda. Cadastre o primeiro no formulário abaixo.</li>}
+        {q.isPending && <li className="text-sm text-[var(--dim)]">Carregando motoboys…</li>}
+      </ul>
+      <form className="mt-4 grid gap-3 border-t border-[var(--border)] pt-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setOkMsg(""); if (!name.trim()) { setErr("Digite o nome do motoboy."); return; } if (phone.replace(/\D/g, "").length < 10) { setErr("Digite o telefone/WhatsApp do motoboy com DDD."); return; } if (!email.trim() || !email.includes("@")) { setErr("Digite o e-mail do motoboy — é com ele e a senha que ele entra na conta dele."); return; } if (!editingId && password.trim().length < 4) { setErr("Defina uma senha de pelo menos 4 caracteres para o motoboy entrar na conta dele."); return; } save.mutate(); }}>
+        <p className="font-display font-black">{editingId ? "Editar motoboy" : "Cadastrar motoboy"}</p>
+        <div><label htmlFor="courier-name" className={labelCls}>Nome do motoboy *</label><input id="courier-name" {...FIELDS.saveCourier.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carlos Entregas" /></div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" {...FIELDS.saveCourier.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
+          <div><label htmlFor="courier-fee" className={labelCls}>Taxa por entrega (R$, o que você paga a ele)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
+        </div>
+        <div><label htmlFor="courier-email-field" className={labelCls}>E-mail dele *</label><input id="courier-email-field" {...FIELDS.saveCourier.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: carlos@email.com.br" autoComplete="off" /><p className="mt-1 text-xs text-[var(--dim)]">É o e-mail da conta dele: com ele e a senha abaixo, ele entra no painel dele pelo botão “Sou motoboy — entrar”.</p></div>
+        <div><label htmlFor="courier-password-field" className={labelCls}>Senha dele {editingId ? "(preencha só se quiser trocar)" : "*"}</label><input id="courier-password-field" {...FIELDS.saveCourier.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /><p className="mt-1 text-xs text-[var(--dim)]">Fica guardada protegida (hash) — nem a loja vê depois de salva. Combine a senha com ele ao cadastrar.</p></div>
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" disabled={save.isPending} className={btnPrimary}>{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar motoboy"}</button>
+          {editingId && <button type="button" onClick={resetForm} className={btnGhost}>Cancelar edição</button>}
+        </div>
+      </form>
+      <label className="mt-4 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
+        <span className="text-sm"><strong>Mostrar o nome do motoboy para o cliente</strong><span className="block text-[var(--dim)]">Quando o pedido sai para entrega, o acompanhamento do cliente mostra “Seu pedido saiu para entrega” com o nome do motoboy.</span></span>
+        <input type="checkbox" aria-label="Mostrar o nome do motoboy para o cliente" checked={showName} onChange={(e) => { setShowName(e.target.checked); toggleShowName.mutate(e.target.checked); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" />
+      </label>
+    </div>
+  );
+}
+
+function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: PanelScreen) => void }) {
+  const queryClient = useQueryClient();
+  const [sub, setSub] = useState<ConfigSub | null>(null);
+  const [name, setName] = useState(store.name);
+  const [description, setDescription] = useState(store.description);
+  const [whatsapp, setWhatsapp] = useState(store.whatsapp);
+  const [email, setEmail] = useState(store.email);
+  const [taxId, setTaxId] = useState(store.taxId);
+  const [address, setAddress] = useState(store.address);
+  const [hours, setHours] = useState(store.hours);
+  const [fee, setFee] = useState((store.deliveryFeeCents / 100).toFixed(2).replace(".", ","));
+  const [minOrder, setMinOrder] = useState((store.minOrderCents / 100).toFixed(2).replace(".", ","));
+  const [isOpen, setIsOpen] = useState(store.isOpen);
+  const [pixKey, setPixKey] = useState(store.pixKey);
+  const [paymentMethods, setPaymentMethods] = useState(store.paymentMethods);
+  const [prepTime, setPrepTime] = useState(String(store.prepTimeMin));
+  const [deliveryTime, setDeliveryTime] = useState(String(store.deliveryTimeMin));
+  const [radius, setRadius] = useState(String(store.deliveryRadiusKm));
+  const [neighborhoodFees, setNeighborhoodFees] = useState(store.neighborhoodFees);
+  const [autoPrint, setAutoPrint] = useState(store.autoPrint);
+  const [printerName] = useState(store.printerName);
+  const [scheduledPause, setScheduledPause] = useState(store.scheduledPause);
+  const [loyaltyEnabled, setLoyaltyEnabled] = useState(store.loyaltyEnabled);
+  const [cashbackPercent, setCashbackPercent] = useState(String(store.cashbackPercent));
+  const DAYS = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
+  const initHours: Record<string, string> = (() => { try { return store.openingHoursJson ? JSON.parse(store.openingHoursJson) : {}; } catch { return {}; } })();
+  const [weekHours, setWeekHours] = useState<Record<string, string>>(initHours);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState("");
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const feeCents = parseBRL(fee); const minCents = parseBRL(minOrder);
+      if (feeCents === null || minCents === null) throw new Error("Confira os valores de taxa de entrega e pedido mínimo.");
+      return api.updateStoreSettingsFull({
+        storeId: store.id, name: name.trim(), description: description.trim(), whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: hours.trim(),
+        deliveryFeeCents: feeCents, minOrderCents: minCents, isOpen, pixKey: pixKey.trim(), paymentMethods: paymentMethods.trim(),
+        prepTimeMin: Number(prepTime) || 0, deliveryTimeMin: Number(deliveryTime) || 0, deliveryRadiusKm: Number(radius) || 0,
+        neighborhoodFees: neighborhoodFees.trim(), autoPrint, printerName: printerName.trim(), openingHoursJson: JSON.stringify(weekHours),
+        scheduledPause: scheduledPause.trim(), loyaltyEnabled, cashbackPercent: Number(cashbackPercent) || 0,
+      });
+    },
+    onSuccess: () => { setSaved(true); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar as configurações."),
+  });
+
+  const items: { key: ConfigSub; label: string; icon: ReactNode }[] = [
+    { key: "gerais", label: "Gerais", icon: <Settings size={19} /> },
+    { key: "opcionais", label: "Funcionalidades Opcionais", icon: <LayoutDashboard size={19} /> },
+    { key: "logo", label: "Logo e Design", icon: <Pencil size={19} /> },
+    { key: "redes", label: "Redes Sociais e Rastreamento", icon: <Link2 size={19} /> },
+    { key: "usuarios", label: "Usuários", icon: <Users size={19} /> },
+    { key: "motoboys", label: "Motoboys", icon: <Bike size={19} /> },
+    { key: "horarios", label: "Horários de Funcionamento", icon: <Clock size={19} /> },
+    { key: "agendamento", label: "Agendamento e Estimativas", icon: <Clock size={19} /> },
+    { key: "descontos", label: "Descontos e Acréscimos", icon: <Calculator size={19} /> },
+    { key: "taxa", label: "Taxa de Entrega", icon: <MapPin size={19} /> },
+    { key: "pagamento", label: "Formas de Pagamento", icon: <Wallet size={19} /> },
+    { key: "multicidades", label: "Multi Cidades", icon: <MapPin size={19} /> },
+    { key: "ifood", label: "Integração iFood", icon: <Link2 size={19} /> },
+    { key: "food99", label: "Integração 99Food", icon: <Link2 size={19} /> },
+    { key: "entregas99", label: "Integração 99Entregas", icon: <Link2 size={19} /> },
+    { key: "api", label: "Integrações/API aberta", icon: <Link2 size={19} /> },
+    { key: "automacao", label: "Automação WhatsApp", icon: <Megaphone size={19} /> },
+    { key: "nota", label: "Emissão de Nota Fiscal", icon: <Calculator size={19} /> },
+    { key: "bloquear", label: "Bloquear Cliente", icon: <Users size={19} /> },
+    { key: "mapamesas", label: "Mapa de Mesas", icon: <LayoutDashboard size={19} /> },
+  ];
+  const current = items.find((i) => i.key === sub);
+  const hasFields = sub !== null && ["gerais", "opcionais", "horarios", "agendamento", "descontos", "taxa", "pagamento", "multicidades"].includes(sub);
+  const navBtn = (target: PanelScreen, label: string) => onNavigate ? (
+    <button type="button" onClick={() => onNavigate(target)} className={`${btnPrimary} mt-3`}>{label}</button>
+  ) : null;
+
+  if (sub === null) {
+    return (
+      <section className="mt-5 max-w-2xl">
+        <h3 className="font-display text-2xl font-black">Configurações da Loja</h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">Cada coisa no seu lugar: toque em um item e só ele abre. Link do seu cardápio no MaiaFood: <strong className="text-[var(--accent)]">{storeFullLink(store.slug)}</strong> — para copiar, compartilhar ou trocar o final, abra a tela Meu Link no Início do painel.</p>
+        <div className="mt-4 divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[var(--border)] bg-white">
+          {items.map((it) => (
+            <ListRow key={it.key} label={it.label} icon={it.icon} onClick={() => { setSub(it.key); setSaved(false); setError(""); }} />
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="mt-5 max-w-2xl">
+      <button type="button" onClick={() => setSub(null)} className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-bold">
+        <ChevronLeft size={16} /> Voltar para Configurações
+      </button>
+      <h3 className="mt-3 font-display text-2xl font-black">{current?.label}</h3>
+      <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setSaved(false); setError(""); if (!name.trim()) { setError("Digite o nome da loja."); return; } save.mutate(); }}>
+        {sub === "gerais" && (<>
+          <div><label htmlFor="set-name" className={labelCls}>Nome da loja *</label><input id="set-name" {...FIELDS.updateStoreSettingsFull.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} /></div>
+          <div><label htmlFor="set-email" className={labelCls}>E-mail da loja</label><input id="set-email" {...FIELDS.updateStoreSettingsFull.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@sualoja.com.br" /><p className="mt-1 text-xs text-[var(--dim)]">É com este e-mail que você entra de novo no painel, sem recadastrar a loja.</p></div>
+          <div><label htmlFor="set-tax" className={labelCls}>CPF ou CNPJ</label><input id="set-tax" {...FIELDS.updateStoreSettingsFull.taxId} className={inputCls} value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="Só números" inputMode="numeric" /></div>
+          <div><label htmlFor="set-desc" className={labelCls}>Descrição</label><input id="set-desc" {...FIELDS.updateStoreSettingsFull.description} className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="O que sua loja vende" /></div>
+          <div><label htmlFor="set-wa" className={labelCls}>WhatsApp da loja (com DDD)</label><input id="set-wa" {...FIELDS.updateStoreSettingsFull.whatsapp} className={inputCls} value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /><p className="mt-1 text-xs text-[var(--dim)]">É para este número que o cliente envia o pedido ao finalizar a sacola.</p></div>
+          <div><label htmlFor="set-address" className={labelCls}>Endereço</label><input id="set-address" {...FIELDS.updateStoreSettingsFull.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
+          <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={isOpen} onChange={(e) => setIsOpen(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Loja aberta para pedidos</span></label>
+        </>)}
+        {sub === "opcionais" && (<>
+          <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={loyaltyEnabled} onChange={(e) => setLoyaltyEnabled(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Fidelidade / cashback ativo</span></label>
+          <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={autoPrint} onChange={(e) => setAutoPrint(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Imprimir comanda automaticamente (detalhes em Impressoras)</span></label>
+          <p className="text-sm text-[var(--dim)]">Cupons, disparos e mesas têm telas próprias no Início do painel — aqui ficam só as chaves liga/desliga gerais da loja.</p>
+        </>)}
+        {sub === "logo" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p><strong>Logo e design são opcionais.</strong> Sua loja funciona só com o nome — nenhuma foto ou logo é exigida no cadastro nem para vender.</p>
+          <p className="mt-2 text-[var(--dim)]">Quando quiser, as fotos que aparecem para o cliente são as fotos de cada item do cardápio, em Editar Cardápio. Este espaço fica reservado para logo e cores da loja.</p>
+        </div>)}
+        {sub === "redes" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p>Divulgue o link do seu cardápio nas suas redes sociais: <strong className="text-[var(--accent)]">{storeFullLink(store.slug)}</strong> (o link da sua loja dentro do MaiaFood).</p>
+          <p className="mt-2 text-[var(--dim)]">Cole esse link na bio do Instagram e do Facebook da loja e nos stories. Códigos de rastreamento (pixel) entram numa próxima etapa, junto da API aberta.</p>
+        </div>)}
+        {sub === "usuarios" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p><strong>Quem acessa o painel desta loja:</strong></p>
+          <p className="mt-2">E-mail cadastrado: <strong>{store.email || "não informado — preencha em Gerais"}</strong></p>
+          <p>WhatsApp da loja: <strong>{store.whatsapp || "não informado"}</strong></p>
+          <p className="mt-2 text-[var(--dim)]">Nesta etapa, o acesso é com o e-mail, o WhatsApp ou o CPF/CNPJ do cadastro — sem senha. Usuários extras com permissões entram numa próxima etapa.</p>
+        </div>)}
+        {sub === "motoboys" && <MotoboysSettings store={store} />}
+        {sub === "horarios" && (<>
+          <div><label htmlFor="set-hours" className={labelCls}>Horário resumido (texto do cardápio)</label><input id="set-hours" {...FIELDS.updateStoreSettingsFull.hours} className={inputCls} value={hours} onChange={(e) => setHours(e.target.value)} placeholder="Ex.: Ter a Dom, das 18h às 23h" /></div>
+          <p className="text-sm text-[var(--dim)]">Horário por dia — ex.: 18:00–23:00. Deixe vazio ou escreva “Fechado” nos dias sem atendimento.</p>
+          {DAYS.map((d) => (<div key={d} className="flex items-center gap-3"><label htmlFor={`wh-${d}`} className="w-24 text-sm font-semibold">{d}</label><input id={`wh-${d}`} aria-label={`Horário de ${d}`} className={inputCls} value={weekHours[d] ?? ""} onChange={(e) => setWeekHours((prev) => ({ ...prev, [d]: e.target.value }))} placeholder="18:00–23:00 ou Fechado" /></div>))}
+          <div><label htmlFor="set-pause" className={labelCls}>Pausa programada</label><input id="set-pause" {...FIELDS.updateStoreSettingsFull.scheduledPause} className={inputCls} value={scheduledPause} onChange={(e) => setScheduledPause(e.target.value)} placeholder="Ex.: Pausar dia 25/12 o dia todo; ou 14h–15h almoço da equipe" /></div>
+        </>)}
+        {sub === "agendamento" && (<>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label htmlFor="set-prep" className={labelCls}>Tempo de preparo (min)</label><input id="set-prep" type="number" {...FIELDS.updateStoreSettingsFull.prepTimeMin} className={inputCls} value={prepTime} onChange={(e) => setPrepTime(e.target.value)} /></div>
+            <div><label htmlFor="set-deltime" className={labelCls}>Tempo de entrega (min)</label><input id="set-deltime" type="number" {...FIELDS.updateStoreSettingsFull.deliveryTimeMin} className={inputCls} value={deliveryTime} onChange={(e) => setDeliveryTime(e.target.value)} /></div>
+          </div>
+          <p className="text-sm text-[var(--dim)]">Esses tempos são a estimativa mostrada para a loja operar os pedidos. Pedidos agendados pelo cliente ou pelo PDV aparecem em Pedidos → Agendados.</p>
+        </>)}
+        {sub === "descontos" && (<>
+          <div><label htmlFor="set-cashback" className={labelCls}>Cashback por compra (%)</label><input id="set-cashback" type="number" {...FIELDS.updateStoreSettingsFull.cashbackPercent} className={inputCls} value={cashbackPercent} onChange={(e) => setCashbackPercent(e.target.value)} /><p className="mt-1 text-xs text-[var(--dim)]">Aplicado em pedidos manuais de clientes cadastrados em Fidelidade / Cashback.</p></div>
+          <p className="text-sm text-[var(--dim)]">Cupons de desconto têm tela própria — nada de desconto misturado aqui.</p>
+          {navBtn("cupons", "Abrir Cupons")}
+        </>)}
+        {sub === "taxa" && (<>
+          <div className="grid grid-cols-2 gap-3">
+            <div><label htmlFor="set-fee" className={labelCls}>Taxa de entrega (R$)</label><input id="set-fee" aria-label="Taxa de entrega em reais" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} inputMode="decimal" /></div>
+            <div><label htmlFor="set-min" className={labelCls}>Pedido mínimo (R$)</label><input id="set-min" aria-label="Pedido mínimo em reais" className={inputCls} value={minOrder} onChange={(e) => setMinOrder(e.target.value)} inputMode="decimal" /></div>
+            <div><label htmlFor="set-radius" className={labelCls}>Raio de entrega (km)</label><input id="set-radius" type="number" {...FIELDS.updateStoreSettingsFull.deliveryRadiusKm} className={inputCls} value={radius} onChange={(e) => setRadius(e.target.value)} /></div>
+          </div>
+          <div><label htmlFor="set-neigh" className={labelCls}>Taxa por bairro</label><textarea id="set-neigh" {...FIELDS.updateStoreSettingsFull.neighborhoodFees} className={inputCls} rows={3} value={neighborhoodFees} onChange={(e) => setNeighborhoodFees(e.target.value)} placeholder={"Uma linha por bairro — Ex.:\nCentro — R$ 5,00\nJardim América — R$ 7,00"} /></div>
+        </>)}
+        {sub === "pagamento" && (<>
+          <div><label htmlFor="set-pix" className={labelCls}>Chave Pix da loja</label><input id="set-pix" {...FIELDS.updateStoreSettingsFull.pixKey} className={inputCls} value={pixKey} onChange={(e) => setPixKey(e.target.value)} placeholder="E-mail, telefone, CPF/CNPJ ou chave aleatória" /></div>
+          <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no PDV e nos pedidos manuais.</p></div>
+        </>)}
+        {sub === "multicidades" && (<>
+          <div><label htmlFor="set-neigh2" className={labelCls}>Bairros e cidades atendidos (com taxa, um por linha)</label><textarea id="set-neigh2" {...FIELDS.updateStoreSettingsFull.neighborhoodFees} className={inputCls} rows={4} value={neighborhoodFees} onChange={(e) => setNeighborhoodFees(e.target.value)} placeholder={"Ex.:\nCentro — R$ 5,00\nCidade vizinha — R$ 12,00"} /></div>
+          <p className="text-sm text-[var(--dim)]">Hoje a loja atende num raio de {store.deliveryRadiusKm} km (ajuste em Taxa de Entrega). Liste aqui os bairros e cidades com suas taxas.</p>
+        </>)}
+        {sub === "ifood" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p>A integração com o iFood tem tela própria, com Merchant ID, aceite automático e sincronização de cardápio.</p>
+          {navBtn("integracoes", "Abrir Integração iFood")}
+        </div>)}
+        {sub === "food99" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p><strong>Ainda não conectado.</strong> A conexão real com a 99Food depende da conta de parceiro e das credenciais oficiais da 99 para a sua loja — sem elas, nenhuma integração fica ativa de verdade.</p>
+          <p className="mt-2 text-[var(--dim)]">Enquanto isso, pedidos que chegarem pela 99Food podem ser lançados pelo PDV do Maia Food para entrarem em Pedidos, Caixa e Relatórios.</p>
+          {navBtn("pdv", "Abrir o PDV")}
+        </div>)}
+        {sub === "entregas99" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p><strong>Ainda não conectado.</strong> A 99Entregas depende das credenciais oficiais da 99 para a sua loja. Sem elas, o Maia Food não marca a integração como ativa.</p>
+          <p className="mt-2 text-[var(--dim)]">As entregas seguem com os motoboys atribuídos em cada pedido, em Pedidos.</p>
+          {navBtn("pedidos", "Abrir Pedidos")}
+        </div>)}
+        {sub === "api" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p><strong>API aberta em preparação.</strong> A chave de API e os webhooks entram quando a integração oficial estiver liberada para a plataforma.</p>
+          <p className="mt-2 text-[var(--dim)]">O ID da loja no Maia Food é <strong>{store.slug}</strong> — é ele que identifica sua loja no link do cardápio e nas integrações.</p>
+        </div>)}
+        {sub === "automacao" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p>As mensagens para clientes ficam em <strong>Disparos WhatsApp</strong>, em 4 passos, com consentimento dos clientes. Automação automática (aniversário, cliente sumido) depende da API oficial do WhatsApp.</p>
+          {navBtn("disparos", "Abrir Disparos WhatsApp")}
+        </div>)}
+        {sub === "nota" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p><strong>Emissão de nota fiscal ainda não configurada.</strong> Ela depende de um emissor fiscal contratado pela loja (certificado digital e credenciais do emissor).</p>
+          <p className="mt-2 text-[var(--dim)]">Quando o emissor estiver contratado, esta tela guarda as credenciais dele. Nenhuma nota é emitida automaticamente por enquanto.</p>
+        </div>)}
+        {sub === "bloquear" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p>Os clientes da loja ficam cadastrados em <strong>Fidelidade / Cashback</strong>, com nome e telefone.</p>
+          <p className="mt-2 text-[var(--dim)]">O bloqueio de cliente específico (impedir novos pedidos de um número) entra numa próxima etapa — esta tela fica separada para ele, sem misturar com o cadastro.</p>
+          {navBtn("fidelidade", "Abrir clientes (Fidelidade)")}
+        </div>)}
+        {sub === "mapamesas" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+          <p>O mapa de mesas, as comandas abertas e o histórico ficam em <strong>Mesas / Comandas</strong>.</p>
+          {navBtn("mesas", "Abrir Mesas / Comandas")}
+        </div>)}
+        {error && <p role="alert" className="text-sm font-semibold text-red-600">{error}</p>}
+        {saved && <p role="status" className="text-sm font-semibold text-emerald-600">Salvo.</p>}
+        {hasFields && <button type="submit" disabled={save.isPending} className={`${btnPrimary} w-full py-3`}>{save.isPending ? "Salvando…" : `Salvar ${current?.label ?? "configurações"}`}</button>}
+      </form>
+    </section>
+  );
+}
+
+function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
+  const queryClient = useQueryClient();
+  const tables = useQuery({ queryKey: ["tables", storeId], queryFn: () => api.listTables({ storeId }) });
+  const [cart, setCart] = useState<Record<string, CartLine>>({});
+  const [optItem, setOptItem] = useState<MenuItem | null>(null);
+  const [customerName, setCustomerName] = useState("");
+  const [customerPhone, setCustomerPhone] = useState("");
+  const [address, setAddress] = useState("");
+  const [notes, setNotes] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("Pix");
+  const [source, setSource] = useState<"balcao" | "mesa" | "telefone" | "ifood">("balcao");
+  const [orderType, setOrderType] = useState<"delivery" | "retirada" | "express" | "mesa">("delivery");
+  const [neighborhood, setNeighborhood] = useState("");
+  const [street, setStreet] = useState("");
+  const [streetNumber, setStreetNumber] = useState("");
+  const [complement, setComplement] = useState("");
+  const [email, setEmail] = useState("");
+  const [birthday, setBirthday] = useState("");
+  const [scheduledAt, setScheduledAt] = useState("");
+  const [setDefaultAddress, setSetDefaultAddress] = useState(false);
+  const [custSearch, setCustSearch] = useState("");
+  const [showCustOrders, setShowCustOrders] = useState(false);
+  const searchCust = useQuery({ queryKey: ["cust-search", storeId, custSearch], queryFn: () => api.searchCustomers({ storeId, query: custSearch }), enabled: custSearch.trim().length >= 3 });
+  const custOrders = useQuery({ queryKey: ["cust-orders", storeId, customerPhone], queryFn: () => api.getCustomerOrders({ storeId, phone: customerPhone }), enabled: showCustOrders && customerPhone.trim().length >= 8 });
+  const [tableId, setTableId] = useState<string>("");
+  const [couponCode, setCouponCode] = useState("");
+  const [discount, setDiscount] = useState("");
+  const [includeFee, setIncludeFee] = useState(false);
+  const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  const lines = useMemo(() => Object.values(cart), [cart]);
+  const subtotal = lines.reduce((s, l) => s + l.qty * l.unitPriceCents, 0);
+  const qtyOf = (itemId: number) => lines.filter((l) => l.item.id === itemId).reduce((s, l) => s + l.qty, 0);
+  const simpleKey = (item: MenuItem) => `${item.id}:`;
+  const addSimple = (item: MenuItem, delta: number) => {
+    setCart((prev) => {
+      const k = simpleKey(item);
+      const cur = prev[k];
+      const qty = (cur?.qty ?? 0) + delta;
+      const next = { ...prev };
+      if (qty <= 0) delete next[k];
+      else next[k] = { key: k, item, qty, note: cur?.note ?? "", unitPriceCents: item.priceCents, optionsText: "", selections: EMPTY_SEL };
+      return next;
+    });
+  };
+  const addWithOptions = (item: MenuItem, sel: ItemSelections, qty: number, note: string) => {
+    const text = selectionsText(sel);
+    const k = `${item.id}:${text}`;
+    setCart((prev) => {
+      const cur = prev[k];
+      return { ...prev, [k]: { key: k, item, qty: (cur?.qty ?? 0) + qty, note: note || (cur?.note ?? ""), unitPriceCents: selectionsUnitPrice(item, sel), optionsText: text, selections: sel } };
+    });
+    setOptItem(null);
+  };
+  const setLineQty = (line: CartLine, qty: number) => {
+    setCart((prev) => {
+      const next = { ...prev };
+      if (qty <= 0) delete next[line.key];
+      else next[line.key] = { ...line, qty };
+      return next;
+    });
+  };
+  const payOptions = (menu?.store.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((s) => s.trim()).filter(Boolean);
+  const create = useMutation({
+    mutationFn: async () => api.createManualOrder({ storeId, customerName: customerName.trim() || "Cliente balcão", customerPhone: customerPhone.trim(), address: address.trim() || [street, streetNumber].filter(Boolean).join(", "), notes: notes.trim(), paymentMethod, source, orderType, scheduledAt: scheduledAt.trim(), neighborhood: neighborhood.trim(), street: street.trim(), streetNumber: streetNumber.trim(), complement: complement.trim(), email: email.trim(), birthday: birthday.trim(), setDefaultAddress, tableId: tableId ? Number(tableId) : null, couponCode: couponCode.trim(), manualDiscountCents: parseBRL(discount) ?? 0, includeDeliveryFee: includeFee, lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })) }),
+    onSuccess: (r) => { setMsg(`Pedido #${r.orderId} criado — total ${fmt(r.totalCents)}${r.discountCents > 0 ? ` (desconto ${fmt(r.discountCents)})` : ""}. Ele já aparece em Pedidos.`); setCart({}); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível criar o pedido."),
+  });
+  if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando cardápio…</p>;
+  if (!menu) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o cardápio.</p>;
+  return (
+    <section className="mt-5">
+      <div className="rounded-2xl bg-[var(--ink)] p-5 text-[var(--on-ink)]"><h3 className="font-display text-lg font-black flex items-center gap-2"><Monitor size={20} /> PDV — criar pedido manual</h3><p className="mt-1 text-sm opacity-85">Para balcão, mesa, telefone ou lançamento de pedido do iFood. Toque nos itens, informe o cliente e finalize — o pedido entra na fila de Pedidos com a origem marcada.</p>
+      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Tipo de pedido">
+        {(["delivery", "retirada", "express", "mesa"] as const).map((tp) => (
+          <button key={tp} type="button" aria-pressed={orderType === tp} onClick={() => { setOrderType(tp); if (tp === "mesa") setSource("mesa"); }} className={`rounded-xl px-4 py-2.5 font-display font-bold ${orderType === tp ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-white/15 text-[var(--on-ink)]"}`}>{tp === "delivery" ? "Delivery" : tp === "retirada" ? "Retirada" : tp === "express" ? "Express" : "Mesa"}</button>
+        ))}
+      </div>
+      <p className="mt-2 text-xs opacity-75">Busque o cliente pelo telefone com DDD ou pelo nome nos campos do resumo — clientes encontrados preenchem o cadastro. Item com tamanho, sabores, adicionais ou complementos abre a tela de opções ao tocar. Campos com * são obrigatórios no Delivery.</p></div>
+      <div className="mt-4 grid gap-5 lg:grid-cols-[1fr_360px]">
+        <div>{menu.categories.map((cat) => (<div key={cat.id} className="mb-5"><h4 className="font-display font-black text-[var(--dim)]">{cat.name}</h4><div className="mt-2 grid gap-2 sm:grid-cols-2">{cat.items.map((item) => (<button key={item.id} type="button" aria-label={itemHasOptions(item) ? `Escolher opções de ${item.name}` : `Adicionar ${item.name} ao pedido`} onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left"><span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{itemHasOptions(item) ? " · tem opções" : ""}{!item.available ? " · pausado" : ""}</span></span><span className="flex items-center gap-1"><Plus size={16} />{qtyOf(item.id) ? <strong>{qtyOf(item.id)}</strong> : null}</span></button>))}</div></div>))}</div>
+        <form className="h-fit rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setMsg(""); if (lines.length === 0) { setErr("Adicione pelo menos um item — toque nos itens do cardápio ao lado."); return; }
+          if (!customerPhone.trim() || !customerName.trim()) { setErr("Telefone com DDD e nome do cliente são obrigatórios."); return; }
+          if (orderType === "delivery" && (!neighborhood.trim() || !street.trim() || !streetNumber.trim())) { setErr("No Delivery, bairro/condomínio, rua e número são obrigatórios."); return; }
+          create.mutate(); }}>
+          <h4 className="font-display font-black">Resumo do pedido</h4>
+          <ul className="mt-2 space-y-1 text-sm">{lines.map((l) => (<li key={l.key} className="flex items-center justify-between gap-2"><span className="min-w-0"><span className="block font-semibold">{l.item.name}</span>{l.optionsText && <span className="block text-xs text-[var(--dim)]">{l.optionsText}</span>}</span><span className="flex items-center gap-1"><button type="button" aria-label={`Diminuir ${l.item.name}`} onClick={() => setLineQty(l, l.qty - 1)} className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border)]"><Minus size={14} /></button><strong>{l.qty}</strong><button type="button" aria-label={`Aumentar ${l.item.name}`} onClick={() => setLineQty(l, l.qty + 1)} className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]"><Plus size={14} /></button></span><span className="font-semibold">{fmt(l.unitPriceCents * l.qty)}</span></li>))}{lines.length === 0 && <li className="text-[var(--dim)]">Nenhum item ainda.</li>}</ul>
+          <div className="mt-3 space-y-2">
+            <div><label htmlFor="pdv-name" className={labelCls}>Nome do cliente</label><input id="pdv-name" {...FIELDS.createManualOrder.customerName} className={inputCls} value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Ex.: Mesa 3 / João" /></div>
+            <div><label htmlFor="pdv-phone" className={labelCls}>Telefone</label><input id="pdv-phone" {...FIELDS.createManualOrder.customerPhone} className={inputCls} value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="(00) 00000-0000" /></div>
+            <div><label htmlFor="pdv-search" className={labelCls}>Buscar cliente (telefone com DDD ou nome)</label><input id="pdv-search" {...FIELDS.searchCustomers.query} className={inputCls} value={custSearch} onChange={(e) => setCustSearch(e.target.value)} placeholder="Digite 3+ letras ou dígitos" />
+              {(searchCust.data?.customers ?? []).length > 0 && (<ul className="mt-1 space-y-1">{(searchCust.data?.customers ?? []).map((c) => (<li key={c.id}><button type="button" className="w-full rounded-lg bg-[var(--surface-alt)] px-3 py-2 text-left text-sm font-semibold" onClick={() => { setCustomerName(c.name); setCustomerPhone(c.phone); setNeighborhood(c.neighborhood); setStreet(c.street); setStreetNumber(c.number); setComplement(c.complement); setEmail(c.email); setBirthday(c.birthday); setCustSearch(""); }}>{c.name} — {c.phone} ({c.totalOrders} pedidos)</button></li>))}</ul>)}
+              <button type="button" className="mt-1 text-sm font-semibold text-[var(--accent)] underline" onClick={() => setShowCustOrders(!showCustOrders)}>Ver pedidos do cliente</button>
+              {showCustOrders && (<ul className="mt-1 space-y-0.5 text-xs text-[var(--dim)]">{(custOrders.data?.orders ?? []).map((o) => (<li key={o.id}>Pedido #{o.id} — {fmt(o.totalCents)} — {o.status} — {new Date(o.createdAt).toLocaleDateString("pt-BR")}</li>))}{(custOrders.data?.orders ?? []).length === 0 && <li>Digite o telefone e toque em Ver pedidos — nenhum pedido encontrado para este número.</li>}</ul>)}
+            </div>
+            <div><label htmlFor="pdv-neigh" className={labelCls}>Bairro / Condomínio {orderType === "delivery" ? "*" : ""}</label><input id="pdv-neigh" {...FIELDS.createManualOrder.neighborhood} className={inputCls} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} /></div>
+            <div><label htmlFor="pdv-street" className={labelCls}>Nome da Rua {orderType === "delivery" ? "*" : ""}</label><input id="pdv-street" {...FIELDS.createManualOrder.street} className={inputCls} value={street} onChange={(e) => setStreet(e.target.value)} /></div>
+            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-num" className={labelCls}>Número {orderType === "delivery" ? "*" : ""}</label><input id="pdv-num" {...FIELDS.createManualOrder.streetNumber} className={inputCls} value={streetNumber} onChange={(e) => setStreetNumber(e.target.value)} /></div><div><label htmlFor="pdv-comp" className={labelCls}>Apto / Referência / Complemento</label><input id="pdv-comp" {...FIELDS.createManualOrder.complement} className={inputCls} value={complement} onChange={(e) => setComplement(e.target.value)} /></div></div>
+            <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={setDefaultAddress} onChange={(e) => setSetDefaultAddress(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Definir como endereço padrão do cliente</label>
+            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-birth" className={labelCls}>Data de Aniversário</label><input id="pdv-birth" type="date" className={inputCls} value={birthday} onChange={(e) => setBirthday(e.target.value)} /></div><div><label htmlFor="pdv-email" className={labelCls}>E-mail</label><input id="pdv-email" {...FIELDS.createManualOrder.email} className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} /></div></div>
+            <div><label htmlFor="pdv-sched" className={labelCls}>Agendar pedido (opcional)</label><input id="pdv-sched" {...FIELDS.createManualOrder.scheduledAt} className={inputCls} value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} placeholder="Ex.: hoje às 20h / amanhã 12h" /></div>
+            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-source" className={labelCls}>Origem</label><select id="pdv-source" className={inputCls} value={source} onChange={(e) => setSource(e.target.value as typeof source)}><option value="balcao">Balcão</option><option value="mesa">Mesa</option><option value="telefone">Telefone</option><option value="ifood">iFood</option></select></div><div><label htmlFor="pdv-pay" className={labelCls}>Pagamento</label><select id="pdv-pay" className={inputCls} value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>{payOptions.map((o) => <option key={o}>{o}</option>)}</select></div></div>
+            {source === "mesa" && (<div><label htmlFor="pdv-table" className={labelCls}>Mesa</label><select id="pdv-table" className={inputCls} value={tableId} onChange={(e) => setTableId(e.target.value)}><option value="">Selecione…</option>{(tables.data?.tables ?? []).map((tb) => <option key={tb.id} value={tb.id}>{tb.name}</option>)}</select></div>)}
+            <div><label htmlFor="pdv-address" className={labelCls}>Endereço (se entrega)</label><input id="pdv-address" {...FIELDS.createManualOrder.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
+            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-coupon" className={labelCls}>Cupom</label><input id="pdv-coupon" {...FIELDS.createManualOrder.couponCode} className={inputCls} value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="Ex.: BEMVINDO10" /></div><div><label htmlFor="pdv-disc" className={labelCls}>Desconto manual (R$)</label><input id="pdv-disc" className={inputCls} value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" inputMode="decimal" /></div></div>
+            <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={includeFee} onChange={(e) => setIncludeFee(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Cobrar taxa de entrega ({fmt(menu.store.deliveryFeeCents)})</label>
+            <div><label htmlFor="pdv-notes" className={labelCls}>Observações</label><input id="pdv-notes" {...FIELDS.createManualOrder.notes} className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
+          </div>
+          <p className="mt-3 flex justify-between font-display text-lg font-black"><span>Subtotal</span><span>{fmt(subtotal)}</span></p>
+          {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}{msg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{msg}</p>}
+          <button type="submit" disabled={create.isPending} className={`${btnPrimary} mt-3 w-full py-3`}>{create.isPending ? "Criando…" : "Adicionar Itens e Criar Pedido"}</button>
+        </form>
+      </div>
+      {optItem && <OptionsSheet item={optItem} onClose={() => setOptItem(null)} onAdd={(sel, qty, note) => addWithOptions(optItem, sel, qty, note)} />}
+    </section>
+  );
+}
+
+function MesasTab({ storeId, onVerPedidos, onNovo }: { storeId: number; onVerPedidos?: () => void; onNovo?: () => void }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["tables", storeId], queryFn: () => api.listTables({ storeId }) });
+  const comandas = useQuery({ queryKey: ["comandas", storeId], queryFn: () => api.getComandas({ storeId }) });
+  const [name, setName] = useState(""); const [seats, setSeats] = useState("4"); const [err, setErr] = useState("");
+  const [view, setView] = useState<"comandas" | "mapa" | "historico">("comandas");
+  const [detailId, setDetailId] = useState<number | null>(null);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(t); }, []);
+  const inv = () => { qc.invalidateQueries({ queryKey: ["tables", storeId] }); qc.invalidateQueries({ queryKey: ["comandas", storeId] }); qc.invalidateQueries({ queryKey: ["orders", storeId] }); };
+  const save = useMutation({ mutationFn: async () => api.saveTable({ id: null, storeId, name: name.trim(), seats: Number(seats) || 4 }), onSuccess: () => { setName(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar mesa.") });
+  const setStatus = useMutation({ mutationFn: async (a: { id: number; status: "livre" | "ocupada" | "atendimento" }) => api.setTableStatus(a), onSuccess: inv });
+  const closeComanda = useMutation({ mutationFn: async (tableId: number) => api.closeComanda({ tableId }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao fechar comanda.") });
+  const del = useMutation({ mutationFn: async (id: number) => api.deleteTable({ id }), onSuccess: inv });
+  const elapsed = (openedAt: string | null): string => {
+    if (!openedAt) return "—";
+    const mins = Math.max(0, Math.floor((now - new Date(openedAt).getTime()) / 60000));
+    if (mins < 60) return `${mins}min`;
+    const h = Math.floor(mins / 60); const m = mins % 60;
+    return `${h}h${String(m).padStart(2, "0")}min`;
+  };
+  const openTables = (comandas.data?.tables ?? []).filter((t) => t.status !== "livre" || t.openOrders > 0);
+  return (<section className="mt-5">
+    <div className="flex flex-wrap items-center gap-2">
+      <h3 className="font-display text-2xl font-black">Mesas / Comandas</h3>
+      <button type="button" onClick={onVerPedidos} className="rounded-xl bg-teal-500 px-4 py-2 font-display font-bold text-white">Ver pedidos</button>
+    </div>
+    <div className="mt-3 grid gap-2">
+      <button type="button" onClick={onNovo} className="rounded-xl bg-emerald-500 px-4 py-3 font-display text-lg font-black text-white">PDV / Abrir Mesa - Comanda</button>
+      <button type="button" aria-pressed={view === "mapa"} onClick={() => setView(view === "mapa" ? "comandas" : "mapa")} className="rounded-xl bg-amber-500 px-4 py-3 font-display text-lg font-black text-white">Mapa de Mesas</button>
+      <button type="button" aria-pressed={view === "historico"} onClick={() => setView(view === "historico" ? "comandas" : "historico")} className="rounded-xl bg-zinc-500 px-4 py-3 font-display text-lg font-black text-white">Histórico de mesas fechadas</button>
+    </div>
+
+    {view === "historico" && (
+      <div className="mt-4">
+        <h4 className="font-display text-lg font-black">Histórico de mesas fechadas</h4>
+        <ul className="mt-2 space-y-1.5 text-sm">{(comandas.data?.history ?? []).map((h) => (<li key={h.id} className="flex flex-wrap justify-between gap-2 rounded-xl bg-[var(--surface)] px-3 py-2"><span><strong>{h.tableName}</strong> — {h.customerName} · pedido #{h.id}</span><span>{fmt(h.totalCents)} · {new Date(h.closedAt).toLocaleString("pt-BR")}</span></li>))}{(comandas.data?.history ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhuma mesa fechada ainda. Ao fechar uma comanda, ela aparece aqui.</li>}</ul>
+      </div>
+    )}
+
+    {view === "mapa" && (
+      <div className="mt-4">
+        <h4 className="font-display text-lg font-black">Mapa de Mesas</h4>
+        <div className="mt-2 grid grid-cols-3 gap-2 sm:grid-cols-4">{(comandas.data?.tables ?? []).map((t) => (<div key={t.id} className={`rounded-xl p-3 text-center font-display font-bold ${t.status === "livre" && t.openOrders === 0 ? "bg-emerald-100 text-emerald-900 dark:bg-emerald-900 dark:text-emerald-100" : "bg-sky-700 text-white"}`}><p className="text-lg font-black">{t.name}</p><p className="text-xs">{t.status === "livre" && t.openOrders === 0 ? "Livre" : t.customerName || "Aberta"} · {t.seats} lug.</p>{(t.openOrders > 0) && <p className="text-xs">{fmt(t.totalCents)}</p>}</div>))}{(comandas.data?.tables ?? []).length === 0 && <p className="text-sm text-[var(--dim)]">Nenhuma mesa cadastrada.</p>}</div>
+      </div>
+    )}
+
+    {view === "comandas" && (
+      <div className="mt-4">
+        {comandas.isPending && <p className="text-[var(--dim)]">Carregando comandas…</p>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          {openTables.map((t) => (
+            <article key={t.id} className="rounded-2xl bg-sky-700 p-4 text-white">
+              <div className="flex items-start justify-between gap-2">
+                <p className="font-display text-2xl font-black">{t.name}</p>
+                <button type="button" aria-label={`Buscar detalhes da ${t.name}`} aria-expanded={detailId === t.id} onClick={() => setDetailId(detailId === t.id ? null : t.id)} className="flex h-9 w-9 items-center justify-center rounded-full bg-white/15"><Search size={17} /></button>
+              </div>
+              <p className="mt-0.5 font-semibold">{t.customerName || "—"}</p>
+              <p className="mt-1">Tempo: {elapsed(t.openedAt)}</p>
+              <p>Total: <strong>{fmt(t.totalCents)}</strong></p>
+              {detailId === t.id && <p className="mt-1 text-sm opacity-90">{t.openOrders} pedido(s) em aberto nesta comanda · {t.seats} lugares · status: {t.status === "ocupada" ? "Ocupada" : "Em atendimento"}</p>}
+              <button type="button" onClick={onNovo} className="mt-3 w-full rounded-xl bg-emerald-400 px-4 py-2.5 font-display text-lg font-black text-emerald-950">+ pedido</button>
+              {t.openOrders > 0 && <button type="button" disabled={closeComanda.isPending} onClick={() => closeComanda.mutate(t.id)} className="mt-2 w-full rounded-xl bg-white/15 px-4 py-2 font-display font-bold text-white">Fechar comanda</button>}
+            </article>
+          ))}
+        </div>
+        {openTables.length === 0 && !comandas.isPending && <p className="text-[var(--dim)]">Nenhuma mesa/comanda aberta agora. Toque em “PDV / Abrir Mesa - Comanda” para abrir a primeira.</p>}
+      </div>
+    )}
+
+    <h4 className="mt-8 font-display text-lg font-black">Cadastrar e gerenciar mesas</h4>
+    <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setErr("Digite o nome/número da mesa."); return; } setErr(""); save.mutate(); }}><input aria-label="Nome da nova mesa" {...FIELDS.saveTable.name} className={inputCls + " max-w-48"} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Mesa 1" /><input aria-label="Lugares da mesa" type="number" {...FIELDS.saveTable.seats} className={inputCls + " max-w-28"} value={seats} onChange={(e) => setSeats(e.target.value)} /><button type="submit" disabled={save.isPending} className={btnPrimary}><Plus size={16} /> Mesa</button></form>
+    {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+    {q.isPending && <p className="mt-4 text-[var(--dim)]">Carregando mesas…</p>}
+    <div className="mt-4 grid gap-3 sm:grid-cols-3">{(q.data?.tables ?? []).map((tb) => (<article key={tb.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><div className="flex items-start justify-between"><h3 className="font-display text-lg font-black">{tb.name}</h3><button type="button" aria-label={`Excluir ${tb.name}`} onClick={() => del.mutate(tb.id)} className="text-[var(--dim)]"><Trash2 size={16} /></button></div><p className="text-sm text-[var(--dim)]">{tb.seats} lugares</p><p className={`mt-2 inline-block rounded-full px-2.5 py-1 text-xs font-bold ${tb.status === "livre" ? "bg-emerald-100 text-emerald-800" : tb.status === "ocupada" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}`}>{tb.status === "livre" ? "Livre" : tb.status === "ocupada" ? "Ocupada" : "Em atendimento"}</p><div className="mt-3 flex flex-wrap gap-1.5">{(["livre", "ocupada", "atendimento"] as const).map((s) => (<button key={s} type="button" onClick={() => setStatus.mutate({ id: tb.id, status: s })} className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs font-bold">{s === "livre" ? "Liberar" : s === "ocupada" ? "Ocupar" : "Atender"}</button>))}</div></article>))}{(q.data?.tables ?? []).length === 0 && !q.isPending && <p className="text-[var(--dim)]">Nenhuma mesa cadastrada. Crie a primeira acima — depois use o PDV com origem “Mesa”.</p>}</div>
+  </section>);
+}
+function CaixaTab({ storeId }: { storeId: number }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["cash", storeId], queryFn: () => api.getCash({ storeId }) });
+  const detail = useQuery({ queryKey: ["cash-detail", storeId], queryFn: () => api.getCashDetail({ storeId }) });
+  const [typeFilter, setTypeFilter] = useState<string>("todos");
+  const [opening, setOpening] = useState("100,00"); const [closing, setClosing] = useState(""); const [amount, setAmount] = useState(""); const [desc, setDesc] = useState(""); const [mtype, setMtype] = useState<"entrada" | "saida" | "sangria" | "suprimento">("entrada"); const [err, setErr] = useState("");
+  const inv = () => qc.invalidateQueries({ queryKey: ["cash", storeId] });
+  const open = useMutation({ mutationFn: async () => api.openCash({ storeId, openingCents: parseBRL(opening) ?? 0 }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao abrir caixa.") });
+  const close = useMutation({ mutationFn: async () => api.closeCash({ storeId, closingCents: parseBRL(closing) ?? 0, notes: "" }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao fechar caixa.") });
+  const add = useMutation({ mutationFn: async () => api.addCashMovement({ storeId, type: mtype, amountCents: parseBRL(amount) ?? 0, description: desc.trim(), paymentMethod: "" }), onSuccess: () => { setAmount(""); setDesc(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao registrar.") });
+  const movNet = (q.data?.movements ?? []).reduce((s, m) => s + (m.type === "entrada" || m.type === "suprimento" ? m.amountCents : -m.amountCents), 0);
+  const expected = (q.data?.openSession?.openingCents ?? 0) + (q.data?.todaySalesCents ?? 0) + movNet;
+  return (<section className="mt-5">{err && <p role="alert" className="mb-3 text-sm font-semibold text-red-600">{err}</p>}
+  <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{fmt(q.data?.todaySalesCents ?? 0)}</p><p className="text-sm text-[var(--dim)]">Vendas de hoje ({q.data?.todayOrders ?? 0} pedidos)</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{q.data?.openSession ? fmt(expected) : "—"}</p><p className="text-sm text-[var(--dim)]">Esperado em caixa (abertura + vendas + movimentações)</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{q.data?.openSession ? "Aberto" : "Fechado"}</p><p className="text-sm text-[var(--dim)]">{q.data?.openSession ? `Desde ${new Date(q.data.openSession.openedAt).toLocaleString("pt-BR")}` : "Abra o caixa para operar"}</p></div></div>
+  {!q.data?.openSession ? (<form className="mt-4 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setErr(""); open.mutate(); }}><input aria-label="Valor de abertura do caixa em reais" className={inputCls + " max-w-44"} value={opening} onChange={(e) => setOpening(e.target.value)} inputMode="decimal" /><button type="submit" disabled={open.isPending} className={btnPrimary}><Wallet size={16} /> Abrir caixa</button></form>) : (<>
+  <form className="mt-4 flex flex-wrap gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setErr(""); if ((parseBRL(amount) ?? 0) <= 0) { setErr("Digite um valor válido para a movimentação."); return; } add.mutate(); }}><select aria-label="Tipo de movimentação" className={inputCls + " max-w-44"} value={mtype} onChange={(e) => setMtype(e.target.value as typeof mtype)}><option value="entrada">Entrada</option><option value="saida">Saída</option><option value="sangria">Sangria</option><option value="suprimento">Suprimento</option></select><input aria-label="Valor da movimentação em reais" className={inputCls + " max-w-36"} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Valor R$" inputMode="decimal" /><input aria-label="Descrição da movimentação" {...FIELDS.addCashMovement.description} className={inputCls + " max-w-64"} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Descrição" /><button type="submit" disabled={add.isPending} className={btnPrimary}>Registrar</button></form>
+  <form className="mt-3 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setErr(""); if (parseBRL(closing) === null) { setErr("Digite o valor contado para fechar o caixa."); return; } close.mutate(); }}><input aria-label="Valor contado no fechamento em reais" className={inputCls + " max-w-52"} value={closing} onChange={(e) => setClosing(e.target.value)} placeholder="Valor contado R$" inputMode="decimal" /><button type="submit" disabled={close.isPending} className={btnGhost}>Fechar caixa</button>{closing && parseBRL(closing) !== null && <p className="self-center text-sm font-semibold">Diferença: {fmt((parseBRL(closing) ?? 0) - expected)}</p>}</form></>)}
+  <p className="mt-3 text-sm text-[var(--dim)]">Abertura automática: ao abrir o caixa ele fica ativo até o fechamento; o histórico completo fica abaixo. Valores calculados só dos pedidos e lançamentos do Maia Food desta loja.</p>
+  <h3 className="mt-6 font-display text-lg font-black">Histórico de Hoje — resumo por forma de pagamento</h3>
+  <div className="mt-2 flex flex-wrap items-center gap-2"><label htmlFor="cash-type-filter" className="text-sm font-semibold text-[var(--dim)]">Filtrar por tipo de pedido:</label>
+  <select id="cash-type-filter" className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-semibold" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}><option value="todos">Todos os Pedidos</option><option value="delivery">Delivery</option><option value="retirada">Retirada</option><option value="express">Express</option><option value="mesa">Mesa</option></select>
+  {(detail.data?.byType ?? []).map((bt) => (<span key={bt.type} className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-sm font-bold capitalize">{bt.type}: {fmt(bt.totalCents)} ({bt.count})</span>))}
+  {typeFilter !== "todos" && <span className="text-sm font-semibold">No filtro: {fmt((detail.data?.byType ?? []).find((b) => b.type === typeFilter)?.totalCents ?? 0)}</span>}</div>
+  <div className="mt-2 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+    <table className="w-full text-sm"><tbody>
+      <tr className="border-b border-[var(--border)]"><td className="px-4 py-2.5">Valor de abertura</td><td className="px-4 py-2.5 text-right font-bold">{fmt(q.data?.openSession?.openingCents ?? 0)}</td></tr>
+      {["Dinheiro", "Cartão Crédito", "Cartão Débito", "Vale Refeição/Alimentação", "PIX", "Pagamento Online", "iFood Online", "99Food Pago", "Fiado"].map((label) => {
+        const match = (detail.data?.byPayment ?? []).filter((bp) => { const m = bp.method.toLowerCase(); if (label === "Dinheiro") return m.includes("dinheiro"); if (label === "Cartão Crédito") return m.includes("crédito") || m.includes("credito"); if (label === "Cartão Débito") return m.includes("débito") || m.includes("debito"); if (label.startsWith("Vale")) return m.includes("vale"); if (label === "PIX") return m === "pix"; if (label === "Pagamento Online") return m.includes("online") && !m.includes("ifood") && !m.includes("99"); if (label === "iFood Online") return m.includes("ifood"); if (label === "99Food Pago") return m.includes("99"); return m.includes("fiado"); });
+        const total = match.reduce((s, bp) => s + bp.totalCents, 0);
+        return (<tr key={label} className="border-b border-[var(--border)] last:border-0"><td className="px-4 py-2.5">Vendas em {label}</td><td className="px-4 py-2.5 text-right font-bold">{fmt(total)}</td></tr>);
+      })}
+      <tr className="bg-[var(--surface-alt)]"><td className="px-4 py-2.5 font-bold">Dinheiro em caixa no fechamento (abertura + vendas em dinheiro + entradas/suprimentos − saídas/sangrias)</td><td className="px-4 py-2.5 text-right font-black">{fmt(detail.data?.cashInDrawerCents ?? 0)}</td></tr>
+      <tr className="bg-[var(--surface-alt)]"><td className="px-4 py-2.5 font-bold">Total de vendas de hoje</td><td className="px-4 py-2.5 text-right font-black">{fmt(q.data?.todaySalesCents ?? 0)}</td></tr>
+    </tbody></table>
+  </div>
+  <h3 className="mt-6 font-display text-lg font-black">Histórico de Caixa</h3>
+  <ul className="mt-2 space-y-1.5 text-sm">{(detail.data?.sessions ?? []).map((s) => (<li key={s.id} className="flex flex-wrap justify-between gap-2 rounded-xl bg-[var(--surface)] px-3 py-2"><span>Caixa #{s.id} — aberto em {new Date(s.openedAt).toLocaleString("pt-BR")}{s.closedAt ? ` · fechado em ${new Date(s.closedAt).toLocaleString("pt-BR")}` : " · ABERTO"}</span><span>Abertura {fmt(s.openingCents)}{s.closingCents != null ? ` · Contado ${fmt(s.closingCents)}` : ""}</span></li>))}{(detail.data?.sessions ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhuma sessão de caixa ainda.</li>}</ul>
+  <h3 className="mt-6 font-display text-lg font-black">Movimentações recentes</h3><ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4">{(q.data?.movements ?? []).map((m) => (<li key={m.id} className="flex justify-between py-2.5 text-sm"><span><strong className="capitalize">{m.type}</strong>{m.description ? ` — ${m.description}` : ""} <span className="text-[var(--dim)]">· {new Date(m.createdAt).toLocaleString("pt-BR")}</span></span><strong className={m.type === "entrada" || m.type === "suprimento" ? "text-emerald-600" : "text-red-600"}>{m.type === "entrada" || m.type === "suprimento" ? "+" : "-"}{fmt(m.amountCents)}</strong></li>))}{(q.data?.movements ?? []).length === 0 && <li className="py-3 text-sm text-[var(--dim)]">Nenhuma movimentação manual registrada.</li>}</ul></section>);
+}
+
+function RelatoriosTab({ storeId }: { storeId: number }) {
+  // TODAS as consultas ficam ANTES de qualquer retorno condicional: com os
+  // hooks depois do `if (q.isPending) return`, o React chamava mais hooks na
+  // renderização seguinte à chegada dos dados e derrubava o app inteiro
+  // (tela branca ao abrir Relatórios — achado na revisão botão por botão).
+  const q = useQuery({ queryKey: ["reports", storeId], queryFn: () => api.getReports({ storeId }) });
+  const courierQ = useQuery({ queryKey: ["courier-report", storeId], queryFn: () => api.getCourierReport({ storeId }) });
+  const billsQ = useQuery({ queryKey: ["bills", storeId, false], queryFn: () => api.listBills({ storeId, includeDeleted: false }) });
+  const custQ = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
+  const coupQ = useQuery({ queryKey: ["coupons", storeId], queryFn: () => api.listCoupons({ storeId }) });
+  const reviewsQ = useQuery({ queryKey: ["store-reviews", storeId], queryFn: () => api.listStoreReviews({ storeId }) });
+  if (q.isPending) return <p className="mt-5 text-[var(--dim)]">Calculando relatórios…</p>;
+  if (!q.data) return <p className="mt-5 text-[var(--dim)]">Sem dados para relatórios ainda.</p>;
+  const d = q.data; const maxDay = Math.max(1, ...d.last7.map((x) => x.totalCents));
+  return (<section className="mt-5"><div className="grid gap-3 sm:grid-cols-4"><div className="rounded-2xl bg-[var(--ink)] p-4 text-[var(--on-ink)]"><p className="font-display text-2xl font-black">{fmt(d.todayCents)}</p><p className="text-sm opacity-80">Hoje · {d.todayCount} pedidos</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{fmt(d.weekCents)}</p><p className="text-sm text-[var(--dim)]">Últimos 7 dias · {d.weekCount} pedidos</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{fmt(d.avgTicketCents)}</p><p className="text-sm text-[var(--dim)]">Ticket médio (7 dias)</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black flex items-center gap-2"><BarChart3 size={20} /> Vendas</p><p className="text-sm text-[var(--dim)]">Calculado dos pedidos reais da loja</p></div></div>
+  <h3 className="mt-6 font-display text-lg font-black">Últimos 7 dias</h3><div className="mt-2 space-y-2">{d.last7.map((day) => (<div key={day.label} className="flex items-center gap-3 text-sm"><span className="w-24 shrink-0 font-semibold capitalize">{day.label}</span><span className="h-5 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"><span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${Math.round((day.totalCents / maxDay) * 100)}%` }} /></span><span className="w-28 text-right font-bold">{fmt(day.totalCents)} · {day.count}</span></div>))}</div>
+  <div className="mt-6 grid gap-4 md:grid-cols-3"><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Por pagamento</h4><ul className="mt-2 space-y-1 text-sm">{d.byPayment.map((r) => (<li key={r.method} className="flex justify-between"><span>{r.method} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.byPayment.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Por origem</h4><ul className="mt-2 space-y-1 text-sm">{d.bySource.map((r) => (<li key={r.source} className="flex justify-between"><span className="capitalize">{r.source} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.bySource.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Itens mais vendidos</h4><ul className="mt-2 space-y-1 text-sm">{d.topItems.map((r) => (<li key={r.name} className="flex justify-between gap-2"><span className="truncate">{r.qty}x {r.name}</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.topItems.length === 0 && <li className="text-[var(--dim)]">Sem itens vendidos ainda.</li>}</ul></div></div>
+  <h3 className="mt-6 font-display text-lg font-black">Avaliações dos clientes</h3>
+  <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+    {reviewsQ.data && reviewsQ.data.ratingCount > 0 ? (
+      <>
+        <p className="flex items-center gap-2 font-display text-2xl font-black"><Star size={24} className="text-amber-500" fill="currentColor" /> {reviewsQ.data.ratingAvg?.toLocaleString("pt-BR", { minimumFractionDigits: 1 })} <span className="text-sm font-bold text-[var(--dim)]">· {reviewsQ.data.ratingCount} {reviewsQ.data.ratingCount === 1 ? "avaliação" : "avaliações"}</span></p>
+        <ul className="mt-3 space-y-2">
+          {reviewsQ.data.reviews.map((r) => (
+            <li key={r.id} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm">
+              <span className="font-bold">{"★".repeat(r.stars)}{"☆".repeat(5 - r.stars)}</span> <strong>{r.customerName}</strong> · pedido #{r.orderId} · {new Date(r.createdAt).toLocaleDateString("pt-BR")}
+              {r.comment && <span className="block text-[var(--dim)]">“{r.comment}”</span>}
+            </li>
+          ))}
+        </ul>
+      </>
+    ) : (
+      <p className="text-sm text-[var(--dim)]">Nenhuma avaliação ainda. Quando um pedido é entregue, o cliente avalia com estrelas na tela de acompanhamento — a nota média e os comentários aparecem aqui e no seu cardápio.</p>
+    )}
+  </div>
+  <h3 className="mt-6 font-display text-lg font-black">Entregas por motoboy</h3>
+  <div className="mt-2 grid gap-3 sm:grid-cols-2">
+    {(courierQ.data?.couriers ?? []).map((c) => (
+      <div key={c.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="flex flex-wrap items-center gap-2 font-display font-black">{c.name}<span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Desativado"}</span>{c.pendingCount > 0 && <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-800">{c.pendingCount} em entrega agora</span>}</p>
+        <ul className="mt-2 space-y-1 text-sm">
+          <li className="flex justify-between"><span>Entregas hoje</span><strong>{c.todayDeliveries}</strong></li>
+          <li className="flex justify-between"><span>Entregas no mês</span><strong>{c.monthDeliveries}</strong></li>
+          <li className="flex justify-between"><span>Valor entregue no mês</span><strong>{fmt(c.monthTotalCents)}</strong></li>
+          <li className="flex justify-between"><span>Taxa por entrega (cadastro)</span><strong>{c.feeCents > 0 ? fmt(c.feeCents) : "—"}</strong></li>
+          <li className="flex justify-between"><span>Taxas a pagar no mês</span><strong>{fmt(c.monthFeesCents)}</strong></li>
+        </ul>
+      </div>
+    ))}
+    {(courierQ.data?.couriers ?? []).length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum motoboy cadastrado ainda. Cadastre em Configurações &gt; Motoboys — as entregas despachadas para cada motoboy aparecem aqui.</p>}
+  </div>
+  <h3 className="mt-6 font-display text-lg font-black">Todos os relatórios</h3>
+  <div className="mt-2 grid gap-2 sm:grid-cols-3 text-sm">
+    {["Consultor IA (próximo módulo)", "Vendas (acima)", "Receitas e Despesas — DRE (abaixo)", "Meus Clientes (tela Fidelidade / Cashback)", "Clientes sem pedir há 30 dias (abaixo)", "Adição de pontos fidelidade (tela Fidelidade / Cashback)", "Bairros e cidades (dos endereços dos pedidos)", "Avaliações (próximo módulo)", "Pedidos agendados (tela Pedidos → Agendados)", "Taxas de Motoboys (acima)", "Cupons e Links de Desconto (abaixo)", "Inteligência de Dados (próximo módulo)", "Número de Visitantes (próximo módulo)", "Fiado / À Receber (tela Contas)", "Itens editados ou removidos (Cardápio → Excluídos)", "Alterações de Formas de Pagamento (próximo módulo)", "Custo de matéria-prima (próximo módulo)"].map((r) => (<span key={r} className="rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3 py-2.5 font-semibold">{r}</span>))}
+  </div>
+  <div className="mt-4 grid gap-4 md:grid-cols-3">
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">DRE resumido (contas da loja)</h4>
+      <p className="mt-2 text-sm">Receitas a receber: <strong>{fmt((billsQ.data?.bills ?? []).filter((b) => b.kind === "receber").reduce((s, b) => s + b.amountCents, 0))}</strong></p>
+      <p className="text-sm">Despesas a pagar: <strong>{fmt((billsQ.data?.bills ?? []).filter((b) => b.kind === "pagar").reduce((s, b) => s + b.amountCents, 0))}</strong></p>
+      <p className="text-sm text-[var(--dim)]">Detalhes e lançamentos na tela Contas a Pagar e Receber.</p></div>
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Clientes sem pedir</h4>
+      <ul className="mt-2 space-y-1 text-sm">{(custQ.data?.customers ?? []).filter((c) => c.totalOrders === 0).slice(0, 6).map((c) => (<li key={c.id}>{c.name} — nenhum pedido ainda</li>))}{(custQ.data?.customers ?? []).filter((c) => c.totalOrders === 0).length === 0 && <li className="text-[var(--dim)]">Todos os clientes cadastrados já pediram. (A contagem exata de 30 dias usa o histórico de pedidos por telefone.)</li>}</ul></div>
+    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Cupons e links de desconto</h4>
+      <ul className="mt-2 space-y-1 text-sm">{(coupQ.data?.coupons ?? []).map((c) => (<li key={c.id} className="flex justify-between"><span>{c.code}</span><strong>{c.usedCount} usos</strong></li>))}{(coupQ.data?.coupons ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhum cupom cadastrado.</li>}</ul></div>
+  </div>
+</section>);
+}
+
+function CuponsTab({ storeId, store }: { storeId: number; store?: Store }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["coupons", storeId], queryFn: () => api.listCoupons({ storeId }) });
+  const [code, setCode] = useState(""); const [dtype, setDtype] = useState<"percent" | "fixo" | "entrega_gratis">("percent"); const [dvalue, setDvalue] = useState("10"); const [minOrder, setMinOrder] = useState(""); const [expires, setExpires] = useState(""); const [maxUses, setMaxUses] = useState(""); const [err, setErr] = useState("");
+  const inv = () => qc.invalidateQueries({ queryKey: ["coupons", storeId] });
+  const save = useMutation({ mutationFn: async () => { let val = 0; if (dtype === "percent") val = Math.round((Number(dvalue.replace(",", ".")) || 0) * 100); else if (dtype === "fixo") val = parseBRL(dvalue) ?? 0; return api.saveCoupon({ id: null, storeId, code: code.trim(), discountType: dtype, discountValue: val, minOrderCents: parseBRL(minOrder) ?? 0, expiresAt: expires, maxUses: maxUses ? Number(maxUses) : null, active: true }); }, onSuccess: () => { setCode(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar cupom.") });
+  const del = useMutation({ mutationFn: async (id: number) => api.deleteCoupon({ id }), onSuccess: inv });
+  const toggle = useMutation({ mutationFn: async (c: { id: number; code: string; discountType: "percent" | "fixo" | "entrega_gratis"; discountValue: number; minOrderCents: number; expiresAt: string; maxUses: number | null; active: boolean }) => api.saveCoupon({ id: c.id, storeId, code: c.code, discountType: c.discountType, discountValue: c.discountValue, minOrderCents: c.minOrderCents, expiresAt: c.expiresAt, maxUses: c.maxUses, active: !c.active }), onSuccess: inv });
+  const [textEnabled, setTextEnabled] = useState(store?.couponsTextEnabled ?? true);
+  const [showInactive, setShowInactive] = useState(store?.showInactiveCoupons ?? true);
+  const saveOpts = useMutation({ mutationFn: async (a: { textEnabled: boolean; showInactive: boolean }) => api.saveStoreFlags({ storeId, loyaltyMode: store?.loyaltyMode ?? "desativado", couponsTextEnabled: a.textEnabled, showInactiveCoupons: a.showInactive }), onSuccess: () => qc.invalidateQueries({ queryKey: ["stores"] }) });
+  return (<section className="mt-5">
+  <div className="mb-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+    <h3 className="font-display text-lg font-black">Cupons de Desconto — Opções</h3>
+    <label className="mt-3 flex cursor-pointer items-center justify-between gap-3"><span><strong>Permitir a utilização de cupons de texto</strong><span className="block text-sm text-[var(--dim)]">Será exibido um campo para inserir o cupom no resumo do pedido (PDV e sacola).</span></span><input type="checkbox" aria-label="Permitir cupons de texto" checked={textEnabled} onChange={(e) => { setTextEnabled(e.target.checked); saveOpts.mutate({ textEnabled: e.target.checked, showInactive }); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" /></label>
+    <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border)] pt-3"><span><strong>Exibir cupons de desconto inativos</strong><span className="block text-sm text-[var(--dim)]">Exibe cupons inativos na lista abaixo.</span></span><input type="checkbox" aria-label="Exibir cupons inativos" checked={showInactive} onChange={(e) => { setShowInactive(e.target.checked); saveOpts.mutate({ textEnabled, showInactive: e.target.checked }); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" /></label>
+  </div>
+  <form className="grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); setErr(""); if (code.trim().length < 2) { setErr("Digite um código com pelo menos 2 letras."); return; } save.mutate(); }}>
+  <div><label htmlFor="cp-code" className={labelCls}>Código do cupom</label><input id="cp-code" {...FIELDS.saveCoupon.code} className={inputCls} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="BEMVINDO10" /></div>
+  <div><label htmlFor="cp-type" className={labelCls}>Tipo</label><select id="cp-type" className={inputCls} value={dtype} onChange={(e) => setDtype(e.target.value as typeof dtype)}><option value="percent">Percentual %</option><option value="fixo">Valor fixo R$</option><option value="entrega_gratis">Entrega grátis</option></select></div>
+  <div><label htmlFor="cp-value" className={labelCls}>{dtype === "percent" ? "Desconto (%)" : dtype === "fixo" ? "Desconto (R$)" : "Valor"}</label><input id="cp-value" className={inputCls} value={dtype === "entrega_gratis" ? "—" : dvalue} disabled={dtype === "entrega_gratis"} onChange={(e) => setDvalue(e.target.value)} inputMode="decimal" /></div>
+  <div><label htmlFor="cp-min" className={labelCls}>Pedido mínimo (R$)</label><input id="cp-min" className={inputCls} value={minOrder} onChange={(e) => setMinOrder(e.target.value)} placeholder="0,00" inputMode="decimal" /></div>
+  <div><label htmlFor="cp-exp" className={labelCls}>Validade</label><input id="cp-exp" type="date" className={inputCls} value={expires} onChange={(e) => setExpires(e.target.value)} /></div>
+  <div><label htmlFor="cp-max" className={labelCls}>Limite de usos</label><input id="cp-max" type="number" {...FIELDS.saveCoupon.maxUses} className={inputCls} value={maxUses} onChange={(e) => setMaxUses(e.target.value)} placeholder="Sem limite" /></div>
+  <button type="submit" disabled={save.isPending} className={`${btnPrimary} sm:col-span-3`}><Ticket size={16} /> Criar Novo Link / Cupom de Desconto</button>{err && <p role="alert" className="text-sm font-semibold text-red-600 sm:col-span-3">{err}</p>}</form>
+  <div className="mt-4 space-y-2">{(q.data?.coupons ?? []).filter((c) => showInactive || c.active).map((c) => (<article key={c.id} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"><strong className="font-display text-lg">{c.code}</strong><span className="text-sm text-[var(--dim)]">{c.discountType === "percent" ? `${(c.discountValue / 100).toLocaleString("pt-BR")}% de desconto` : c.discountType === "fixo" ? `${fmt(c.discountValue)} de desconto` : "Entrega grátis"} · mínimo {fmt(c.minOrderCents)} · usados {c.usedCount}{c.maxUses ? `/${c.maxUses}` : ""}{c.expiresAt ? ` · até ${c.expiresAt}` : ""}</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Inativo"}</span><span className="ml-auto flex gap-2"><button type="button" onClick={() => toggle.mutate(c)} className={btnGhost}>{c.active ? "Desativar" : "Ativar"}</button><button type="button" aria-label={`Excluir cupom ${c.code}`} onClick={() => del.mutate(c.id)} className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--dim)]"><Trash2 size={16} /></button></span></article>))}{(q.data?.coupons ?? []).filter((c) => showInactive || c.active).length === 0 && <p className="text-[var(--dim)]">Cupons Cadastrados: lista vazia. Nenhum cupom ainda. Crie um e use o código no PDV ao montar o pedido.</p>}</div></section>);
+}
+
+function FidelidadeTab({ storeId, store }: { storeId: number; store: Store }) {
+  const [mode, setMode] = useState<"desativado" | "fidelidade" | "cashback">(store.loyaltyMode);
+  const [modeSaved, setModeSaved] = useState(false);
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
+  const [name, setName] = useState(""); const [phone, setPhone] = useState(""); const [err, setErr] = useState("");
+  const inv = () => qc.invalidateQueries({ queryKey: ["customers", storeId] });
+  const save = useMutation({ mutationFn: async () => api.saveCustomer({ id: null, storeId, name: name.trim(), phone: phone.trim() }), onSuccess: () => { setName(""); setPhone(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao cadastrar.") });
+  const adj = useMutation({ mutationFn: async (a: { id: number; pointsDelta: number; cashbackDeltaCents: number }) => api.adjustCustomerBalance(a), onSuccess: inv });
+  const del = useMutation({ mutationFn: async (id: number) => api.deleteCustomer({ id }), onSuccess: inv });
+  return (<section className="mt-5"><div className={`rounded-2xl p-5 ${store.loyaltyEnabled ? "bg-[var(--ink)] text-[var(--on-ink)]" : "border border-dashed border-[var(--border)]"}`}><h3 className="font-display text-lg font-black flex items-center gap-2"><Gift size={20} /> Fidelidade e cashback — {store.loyaltyEnabled ? `ativo · ${store.cashbackPercent}% por compra` : "desativado"}</h3><p className="mt-1 text-sm opacity-85">Cadastre o cliente com o telefone. Quando um pedido com esse telefone é entregue, o sistema credita os pontos conforme as regras configuradas abaixo e o cashback automaticamente (e estorna se o pedido for cancelado). Ajuste ou resgate saldos abaixo. Ative em Configurações → Funcionalidades Opcionais e defina o % em Configurações → Descontos e Acréscimos.</p></div>
+  <form className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setModeSaved(false); api.saveStoreFlags({ storeId, loyaltyMode: mode, couponsTextEnabled: store.couponsTextEnabled, showInactiveCoupons: store.showInactiveCoupons }).then(() => { setModeSaved(true); qc.invalidateQueries({ queryKey: ["stores"] }); }).catch(() => setErr("Não foi possível salvar o modo.")); }}>
+    <p className="font-display font-black">Modo Fidelidade/Cashback</p>
+    <div className="mt-2 grid gap-2">
+      {([["desativado", "Fidelidade/cashback desativado"], ["fidelidade", "Modo fidelidade ativo (pontos)"], ["cashback", "Modo cashback ativo (%)"]] as const).map(([v, label]) => (
+        <label key={v} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 font-semibold ${mode === v ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)]"}`}><input type="radio" name="loyalty-mode" checked={mode === v} onChange={() => setMode(v)} className="h-5 w-5 accent-[var(--accent)]" />{label}</label>
+      ))}
+    </div>
+    <button type="submit" className={`${btnPrimary} mt-3 w-full`}>Salvar modo</button>
+    {modeSaved && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">Modo salvo.</p>}
+  </form>
+  <form className="mt-4 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setErr(""); if (!name.trim()) { setErr("Digite o nome do cliente."); return; } save.mutate(); }}><input aria-label="Nome do novo cliente" {...FIELDS.saveCustomer.name} className={inputCls + " max-w-64"} value={name} onChange={(e) => setName(e.target.value)} placeholder="Nome do cliente" /><input aria-label="Telefone do novo cliente" {...FIELDS.saveCustomer.phone} className={inputCls + " max-w-52"} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Telefone / WhatsApp" /><button type="submit" disabled={save.isPending} className={btnPrimary}><Users size={16} /> Cadastrar cliente</button></form>{err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+  <div className="mt-4 space-y-2">{(q.data?.customers ?? []).map((c) => (<article key={c.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><div className="flex flex-wrap items-center gap-2"><strong className="font-display">{c.name}</strong><span className="text-sm text-[var(--dim)]">{c.phone} · {c.totalOrders} pedidos · {fmt(c.totalSpentCents)} gastos</span><button type="button" aria-label={`Excluir cliente ${c.name}`} onClick={() => del.mutate(c.id)} className="ml-auto text-[var(--dim)]"><Trash2 size={16} /></button></div><div className="mt-2 flex flex-wrap items-center gap-2 text-sm"><span className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5 font-bold">{c.points} pontos</span><span className="rounded-full bg-emerald-100 px-3 py-1.5 font-bold text-emerald-800">Cashback {fmt(c.cashbackCents)}</span><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: 10, cashbackDeltaCents: 0 })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">+10 pontos</button><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: -100, cashbackDeltaCents: 0 })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">Resgatar 100 pontos</button><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: 0, cashbackDeltaCents: -c.cashbackCents })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">Usar todo o cashback</button></div></article>))}{(q.data?.customers ?? []).length === 0 && <p className="text-[var(--dim)]">Nenhum cliente cadastrado ainda.</p>}</div><LoyaltyPointsAdmin storeId={storeId} store={store} /></section>);
+}
+
+function DisparosTab({ storeId, store }: { storeId: number; store: Store }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["broadcasts", storeId], queryFn: () => api.listBroadcasts({ storeId }) });
+  const customers = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
+  const coupons = useQuery({ queryKey: ["coupons", storeId], queryFn: () => api.listCoupons({ storeId }) });
+  const TEMPLATES: Record<string, string> = {
+    plataforma: "Olá [nome do cliente]! Sempre que quiser pedir delivery, peça pelo link da nossa loja no MaiaFood: " + storeFullLink(store.slug) + " (toque no link para abrir o cardápio).",
+    desconto10: "Olá [nome do cliente]! Você ganhou 10% de desconto hoje na " + store.name + ". Peça pelo link da loja no MaiaFood: " + storeFullLink(store.slug),
+    novidade: "Olá [nome do cliente]! Tem novidade no cardápio da " + store.name + ". Confira pelo link da loja no MaiaFood: " + storeFullLink(store.slug),
+  };
+  const [templateKey, setTemplateKey] = useState("plataforma");
+  const [customMsg, setCustomMsg] = useState("");
+  const [imageName, setImageName] = useState("");
+  const [audience, setAudience] = useState<"todos" | "clientes" | "inativos" | "fieis">("todos");
+  const [loaded, setLoaded] = useState(false);
+  const [includeSent, setIncludeSent] = useState(false);
+  const [sentIds, setSentIds] = useState<Set<number>>(new Set());
+  const [consent, setConsent] = useState(false);
+  const [err, setErr] = useState("");
+  const baseMsg = customMsg.trim() ? customMsg.trim() : (TEMPLATES[templateKey] ?? "");
+  const preview = baseMsg.replaceAll("[nome do cliente]", "Maria");
+  const save = useMutation({
+    mutationFn: async () => api.saveBroadcast({ id: null, storeId, title: `Disparo — ${templateKey === "plataforma" ? "Peça online" : templateKey === "desconto10" ? "Desconto 10%" : "Novidade"}`, message: baseMsg, audience, status: "pronto" }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["broadcasts", storeId] }),
+    onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar campanha."),
+  });
+  const del = useMutation({ mutationFn: async (id: number) => api.deleteBroadcast({ id }), onSuccess: () => qc.invalidateQueries({ queryKey: ["broadcasts", storeId] }) });
+  const allCust = (customers.data?.customers ?? []).filter((c) => c.phone);
+  const filteredCust = allCust.filter((c) => audience === "todos" || audience === "clientes" ? true : audience === "fieis" ? c.totalOrders >= 3 : c.totalOrders === 0);
+  const visibleCust = loaded ? filteredCust.filter((c) => includeSent || !sentIds.has(c.id)).slice(0, 50) : [];
+  const personalize = (name: string) => baseMsg.replaceAll("[nome do cliente]", name.split(" ")[0] || name);
+  return (
+    <section className="mt-5">
+      <div className="rounded-2xl bg-[var(--surface-alt)] p-5">
+        <h3 className="font-display text-lg font-black flex items-center gap-2"><Megaphone size={20} /> Disparos no WhatsApp — em 4 passos</h3>
+        <p className="mt-1 text-sm text-[var(--dim)]">Prepare a campanha e envie um a um pelo WhatsApp (wa.me), com a mensagem personalizada. <strong>Não há envio em massa automático</strong> sem a API oficial do WhatsApp. Envie só para clientes que aceitaram receber mensagens (consentimento), respeite quem pedir para sair (opt-out: responda “SAIR”) e os limites e políticas do WhatsApp — disparos abusivos podem bloquear o número da loja.</p>
+      </div>
+
+      <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <h4 className="font-display font-black">Passo 1: Escolha o tipo de mensagem / desconto</h4>
+        <label htmlFor="dp-template" className={labelCls}>Mensagem / Desconto a ser enviado *</label>
+        <select id="dp-template" className={inputCls} value={templateKey} onChange={(e) => setTemplateKey(e.target.value)}>
+          <option value="plataforma">Peça online em nossa plataforma</option>
+          <option value="desconto10">Desconto de 10% hoje</option>
+          <option value="novidade">Novidade no cardápio</option>
+        </select>
+        {(coupons.data?.coupons ?? []).filter((c) => c.active).length > 0 && <p className="mt-1 text-xs text-[var(--dim)]">Cupons ativos da loja: {(coupons.data?.coupons ?? []).filter((c) => c.active).map((c) => c.code).join(", ")} — cite o código na mensagem personalizada.</p>}
+        <p className="mt-3 text-sm font-semibold">Prévia da Mensagem</p>
+        <p className="mt-1 whitespace-pre-wrap rounded-xl bg-emerald-600 p-4 text-sm text-white">{preview}</p>
+      </div>
+
+      <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <h4 className="font-display font-black">Passo 2 (opcional): Crie uma mensagem personalizada</h4>
+        <label htmlFor="dp-custom" className={labelCls}>Sua mensagem (use [nome do cliente] onde entra o nome)</label>
+        <textarea id="dp-custom" {...FIELDS.saveBroadcast.message} className={inputCls} rows={3} value={customMsg} onChange={(e) => setCustomMsg(e.target.value)} placeholder="Ex.: Olá [nome do cliente]! Hoje tem promoção especial…" />
+      </div>
+
+      <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <h4 className="font-display font-black">Passo 3 (opcional): Adicione uma imagem</h4>
+        <p className="text-sm text-[var(--dim)]">{imageName ? `Imagem escolhida: ${imageName}` : "Atualmente sem foto."} O link do WhatsApp (wa.me) não anexa a imagem automaticamente — envie a foto manualmente na conversa, logo após a mensagem.</p>
+        <div className="mt-2"><p className="text-sm font-semibold">Foto da Galeria</p><input type="file" accept="image/*" className="mt-1 block w-full cursor-pointer rounded-lg border border-[var(--border)] bg-white px-3 py-2.5 text-sm font-semibold text-black" aria-label="Escolher foto da galeria para o disparo" onChange={(e) => setImageName(e.target.files?.[0]?.name ?? "")} /></div>
+        {imageName && <button type="button" className="ml-2 text-sm font-semibold text-red-600" onClick={() => setImageName("")}>Remover</button>}
+      </div>
+
+      <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <h4 className="font-display font-black">Passo 4: Carregue os clientes e dispare</h4>
+        <p className="mt-2 text-sm font-semibold">Enviar escolhendo contato no WhatsApp</p>
+        <a href={`https://wa.me/?text=${encodeURIComponent(baseMsg.replaceAll("[nome do cliente]", "tudo bem"))}`} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-1`}>Enviar para Contato</a>
+        <p className="mt-4 text-sm font-semibold">Enviar para os clientes da loja no Maia Food</p>
+        <label htmlFor="dp-audience" className={labelCls}>Filtro para clientes *</label>
+        <select id="dp-audience" className={inputCls} value={audience} onChange={(e) => { setAudience(e.target.value as typeof audience); setLoaded(false); }}>
+          <option value="todos">Todos os Clientes</option>
+          <option value="clientes">Clientes cadastrados</option>
+          <option value="fieis">Clientes fiéis (3+ pedidos)</option>
+          <option value="inativos">Sem pedidos ainda</option>
+        </select>
+        <label className="mt-3 flex cursor-pointer items-center gap-3 text-sm font-semibold"><input type="checkbox" checked={includeSent} onChange={(e) => setIncludeSent(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Incluir números já disparados nesta sessão</label>
+        <label className="mt-2 flex cursor-pointer items-start gap-3 rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 text-sm font-semibold"><input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-5 w-5 accent-[var(--accent)]" /> Confirmo que estes clientes aceitaram receber mensagens da loja e que vou respeitar pedidos de saída (opt-out) e as políticas do WhatsApp.</label>
+        <button type="button" disabled={!consent} className={`${btnPrimary} mt-3`} onClick={() => { setLoaded(true); save.mutate(); }}>Carregar 50 Clientes</button>
+        {!consent && <p className="mt-1 text-xs text-[var(--dim)]">Marque a confirmação de consentimento para carregar a lista.</p>}
+        {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+        <p className="mt-3 font-display font-bold">Lista de Clientes: {loaded ? `${visibleCust.length} selecionados` : "Lista vazia"}</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          {visibleCust.map((c) => (
+            <a key={c.id} href={`https://wa.me/${waIntlPhone(c.phone)}?text=${encodeURIComponent(personalize(c.name))}`} target="_blank" rel="noreferrer" onClick={() => setSentIds((prev) => new Set(prev).add(c.id))} className="rounded-full bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white">Enviar p/ {c.name.split(" ")[0]}</a>
+          ))}
+          {loaded && visibleCust.length === 0 && <span className="text-sm text-[var(--dim)]">Nenhum cliente neste filtro (cadastre clientes na tela Fidelidade / Cashback{includeSent ? "" : " ou inclua os já disparados"}).</span>}
+        </div>
+      </div>
+
+      <h4 className="mt-6 font-display text-lg font-black">Campanhas salvas</h4>
+      <div className="mt-2 space-y-2">
+        {(q.data?.broadcasts ?? []).map((b) => (
+          <article key={b.id} className="flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+            <strong className="font-display">{b.title}</strong><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold capitalize">{b.audience} · {b.status}</span>
+            <span className="min-w-0 flex-1 truncate text-sm text-[var(--dim)]">{b.message}</span>
+            <button type="button" aria-label={`Excluir campanha ${b.title}`} onClick={() => del.mutate(b.id)} className="text-[var(--dim)]"><Trash2 size={16} /></button>
+          </article>
+        ))}
+        {(q.data?.broadcasts ?? []).length === 0 && <p className="text-sm text-[var(--dim)]">Nenhuma campanha salva ainda — ao carregar clientes no Passo 4, a campanha é salva aqui.</p>}
+      </div>
+    </section>
+  );
+}
+
+
+function IntegracoesTab({ store }: { store: Store }) {
+  const qc = useQueryClient();
+  const [merchantId, setMerchantId] = useState(store.ifoodMerchantId);
+  const [autoAccept, setAutoAccept] = useState(store.ifoodAutoAccept);
+  const [syncMenu, setSyncMenu] = useState(store.ifoodSyncMenu);
+  const [status, setStatus] = useState(store.ifoodStatus);
+  const [saved, setSaved] = useState(false); const [err, setErr] = useState("");
+  const save = useMutation({ mutationFn: async () => api.saveIfoodConfig({ storeId: store.id, merchantId: merchantId.trim(), autoAccept, syncMenu, status }), onSuccess: () => { setSaved(true); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar.") });
+  const badge = store.ifoodStatus === "conectado" ? "bg-emerald-100 text-emerald-800" : store.ifoodStatus === "aguardando" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800";
+  return (<section className="mt-5 max-w-2xl"><div className="rounded-2xl border-2 border-red-200 bg-red-50 p-5 dark:border-red-900 dark:bg-red-950"><div className="flex flex-wrap items-center gap-2"><h3 className="font-display text-xl font-black flex items-center gap-2"><Link2 size={20} /> Integração com iFood</h3><span className={`rounded-full px-3 py-1 text-sm font-bold ${badge}`}>{store.ifoodStatus === "conectado" ? "Configurado (aguardando validação iFood)" : store.ifoodStatus === "aguardando" ? "Aguardando credenciais" : "Não conectado"}</span></div>
+  <p className="mt-2 text-sm leading-relaxed">A conexão real com o iFood depende da <strong>conta de parceiro do iFood</strong> e das <strong>credenciais da API (Client ID / Client Secret)</strong> da sua loja no Portal do Parceiro iFood. Sem essas credenciais, nenhuma integração real fica ativa — esta tela guarda as configurações da loja e deixa tudo pronto para conectar. Não inventamos credenciais nem marcamos a integração como ativa sem elas.</p></div>
+  <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setSaved(false); setErr(""); save.mutate(); }}>
+  <div><label htmlFor="if-merchant" className={labelCls}>ID da loja no iFood (Merchant ID)</label><input id="if-merchant" {...FIELDS.saveIfoodConfig.merchantId} className={inputCls} value={merchantId} onChange={(e) => setMerchantId(e.target.value)} placeholder="Ex.: 00000000-0000-0000-0000-000000000000" /><p className="mt-1 text-xs text-[var(--dim)]">Você encontra no Portal do Parceiro iFood, na área de integrações da sua loja.</p></div>
+  <div><label htmlFor="if-status" className={labelCls}>Status desejado</label><select id="if-status" className={inputCls} value={status} onChange={(e) => setStatus(e.target.value as typeof status)}><option value="desconectado">Desconectado</option><option value="aguardando">Aguardando credenciais / validação</option><option value="conectado">Configurado — aguardando validação do iFood</option></select>{!merchantId.trim() && <p className="mt-1 text-xs font-semibold text-amber-600">Sem Merchant ID, o status volta para “Não conectado” ao salvar.</p>}</div>
+  <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"><input type="checkbox" checked={autoAccept} onChange={(e) => setAutoAccept(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Aceitar pedidos do iFood automaticamente (quando a conexão estiver ativa)</span></label>
+  <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"><input type="checkbox" checked={syncMenu} onChange={(e) => setSyncMenu(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Sincronizar cardápio do Maia Food com o iFood (quando ativo)</span></label>
+  <div className="rounded-xl bg-[var(--surface-alt)] p-4 text-sm"><p className="font-bold">Como os pedidos do iFood entram hoje</p><p className="mt-1 text-[var(--dim)]">Enquanto a API não está conectada, lance o pedido que chegou no app do iFood pelo <strong>PDV → origem “iFood”</strong>. Ele aparece em Pedidos com a etiqueta iFood, entra no caixa e nos relatórios junto com os demais canais.</p></div>
+  {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}{saved && <p role="status" className="text-sm font-semibold text-emerald-600">Configurações do iFood salvas.</p>}
+  <button type="submit" disabled={save.isPending} className={`${btnPrimary} w-full py-3`}>{save.isPending ? "Salvando…" : "Salvar integração iFood"}</button></form></section>);
+}
+
+
+function MarketingTab({ store }: { storeId: number; store: Store }) {
+  const [search, setSearch] = useState("");
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const [copied, setCopied] = useState("");
+  const menuLink = storeFullLink(store.slug);
+  const items: { key: string; title: string; desc: string; action?: string }[] = [
+    { key: "carrinho", title: "Recuperar carrinho abandonado", desc: "Envie um lembrete pelo WhatsApp para quem montou a sacola e não finalizou. Use a tela Disparos WhatsApp com a mensagem pronta.", action: "Ver a tela Disparos WhatsApp" },
+    { key: "clientes", title: "Cadastro de Clientes", desc: "Clientes são cadastrados no PDV e na tela Fidelidade / Cashback, com telefone, endereço, aniversário e e-mail.", action: "Ver a tela Fidelidade / Cashback" },
+    { key: "aniversariantes", title: "Cadastro de Aniversariantes", desc: "A data de aniversário fica no cadastro do cliente (PDV/Fidelidade). Filtre aniversariantes do mês na tela Fidelidade / Cashback.", action: "Ver a tela Fidelidade / Cashback" },
+    { key: "embaixadores", title: "Cadastro de Embaixadores", desc: "Marque clientes como embaixadores no cadastro (Fidelidade) e acompanhe indicados na tela Indicações.", action: "Ver a tela Fidelidade / Cashback / Mais" },
+    { key: "instagram", title: "Incentivos Instagram", desc: "Próximo módulo: cupom automático para quem postar e marcar a loja. Por enquanto, crie um cupom na tela Cupons e divulgue no Instagram da loja." },
+    { key: "google", title: "Avaliação no Google", desc: "Próximo módulo: link de avaliação automática pós-pedido. Dica: cole o link de avaliação do Google na descrição da loja em Configurações." },
+    { key: "qr-delivery", title: "QR Code Delivery", desc: `Aponte para o cardápio da loja: ${menuLink}`, action: "qr" },
+    { key: "qr-mesa", title: "QR Code Mesa", desc: `QR das mesas usa o mesmo link da loja: ${menuLink}. Imprima e cole nas mesas; o cliente abre o cardápio e pede.`, action: "qr" },
+    { key: "automacao", title: "Automação de Marketing", desc: "Próximo módulo: mensagens automáticas (aniversário, cliente sumido, pós-pedido). Hoje use Disparos WhatsApp manuais." },
+    { key: "bonus", title: "Bônus Novos Clientes", desc: "Crie um cupom de boas-vindas na tela Cupons (ex.: primeira compra) e ative o cashback de boas-vindas em Fidelidade.", action: "Ver a tela Cupons" },
+    { key: "pdf", title: "Gerar Cardápio PDF", desc: "Abra o cardápio da loja e use Imprimir/Salvar como PDF do navegador para gerar o PDF do cardápio.", action: "Abrir cardápio pelo botão Ver cardápio" },
+    { key: "ima", title: "Ímã de Geladeira", desc: "Próximo módulo: arte pronta do ímã com QR da loja. Use o QR Code Delivery acima para montar a arte na gráfica parceira (tela Parceiros)." },
+    { key: "redes", title: "Redes Sociais", desc: "Cadastre Instagram/Facebook da loja na descrição em Configurações e divulgue o link do cardápio nas bios." },
+    { key: "artes", title: "Exemplos de Artes", desc: "Próximo módulo: galeria de artes prontas para stories e feed com o link da loja." },
+    { key: "sorteio", title: "Sorteio", desc: "Próximo módulo: sorteio entre clientes que pediram no período. A base de clientes está na tela Fidelidade / Cashback." },
+    { key: "dicas", title: "Dicas de marketing", desc: "1) Cupom de primeira compra. 2) Disparo na sexta à tarde. 3) QR nas mesas e na embalagem. 4) Cashback para o cliente voltar. 5) Peça avaliação após a entrega." },
+  ];
+  const filtered = items.filter((i) => i.title.toLowerCase().includes(search.toLowerCase()));
+  return (
+    <section className="mt-5">
+      <h3 className="font-display text-xl font-black">Configurações de Marketing</h3>
+      <div className="mt-3"><label htmlFor="mk-search" className={labelCls}>Buscar funcionalidade</label><input id="mk-search" className={inputCls} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Ex.: QR Code, sorteio, aniversariantes…" /></div>
+      <div className="mt-3 space-y-2">
+        {filtered.map((i) => (
+          <div key={i.key} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+            <button type="button" aria-expanded={openKey === i.key} onClick={() => setOpenKey(openKey === i.key ? null : i.key)} className="flex w-full items-center justify-between px-4 py-3 text-left font-display font-bold">{i.title}<span aria-hidden>{openKey === i.key ? "−" : "›"}</span></button>
+            {openKey === i.key && (<div className="border-t border-[var(--border)] px-4 py-3 text-sm text-[var(--dim)]"><p>{i.desc}</p>
+              {i.action === "qr" && (<div className="mt-3 flex flex-wrap items-center gap-3"><div><p className="font-semibold text-[var(--text)]">{menuLink}</p><p className="text-sm">Copie o link e gere o QR Code na gráfica ou em qualquer gerador de QR — cole nas mesas e nas embalagens.</p><button type="button" className={`${btnGhost} mt-2`} onClick={() => { void copyTextToClipboard(menuLink).then((ok) => { if (ok) setCopied(i.key); }); }}>{copied === i.key ? "Link copiado!" : "Copiar link"}</button></div></div>)}
+              {i.action && i.action !== "qr" && <p className="mt-2 font-semibold text-[var(--accent)]">{i.action}</p>}
+            </div>)}
+          </div>
+        ))}
+        {filtered.length === 0 && <p className="text-[var(--dim)]">Nenhuma funcionalidade encontrada para essa busca.</p>}
+      </div>
+    </section>
+  );
+}
+
+function ContasTab({ storeId }: { storeId: number }) {
+  const qc = useQueryClient();
+  const [showDeleted, setShowDeleted] = useState(false);
+  const q = useQuery({ queryKey: ["bills", storeId, showDeleted], queryFn: () => api.listBills({ storeId, includeDeleted: showDeleted }) });
+  const [desc, setDesc] = useState(""); const [kind, setKind] = useState<"pagar" | "receber">("pagar"); const [amount, setAmount] = useState(""); const [due, setDue] = useState(""); const [category, setCategory] = useState(""); const [supplier, setSupplier] = useState(""); const [payMethod, setPayMethod] = useState("");
+  const [fStart, setFStart] = useState(""); const [fEnd, setFEnd] = useState(""); const [fCategory, setFCategory] = useState(""); const [fSupplier, setFSupplier] = useState(""); const [fPay, setFPay] = useState("");
+  const [err, setErr] = useState("");
+  const inv = () => qc.invalidateQueries({ queryKey: ["bills", storeId] });
+  const save = useMutation({ mutationFn: async () => api.saveBill({ id: null, storeId, kind, description: desc.trim(), category: category.trim(), supplier: supplier.trim(), amountCents: parseBRL(amount) ?? 0, dueDate: due, paid: false, paymentMethod: payMethod.trim() }), onSuccess: () => { setDesc(""); setAmount(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar conta.") });
+  const togglePaid = useMutation({ mutationFn: async (b: { id: number; kind: "pagar" | "receber"; description: string; category: string; supplier: string; amountCents: number; dueDate: string; paid: boolean; paymentMethod: string }) => api.saveBill({ id: b.id, storeId, kind: b.kind, description: b.description, category: b.category, supplier: b.supplier, amountCents: b.amountCents, dueDate: b.dueDate, paid: !b.paid, paymentMethod: b.paymentMethod }), onSuccess: inv });
+  const del = useMutation({ mutationFn: async (a: { id: number; deleted: boolean }) => api.setBillDeleted(a), onSuccess: inv });
+  const all = q.data?.bills ?? [];
+  const filtered = all.filter((b) => (!fStart || (b.dueDate && b.dueDate >= fStart)) && (!fEnd || (b.dueDate && b.dueDate <= fEnd)) && (!fCategory || b.category.toLowerCase().includes(fCategory.toLowerCase())) && (!fSupplier || b.supplier.toLowerCase().includes(fSupplier.toLowerCase())) && (!fPay || b.paymentMethod.toLowerCase().includes(fPay.toLowerCase())));
+  const cats = [...new Set(all.map((b) => b.category).filter(Boolean))];
+  const sups = [...new Set(all.map((b) => b.supplier).filter(Boolean))];
+  const renderList = (k: "pagar" | "receber") => (
+    <div className="mt-3 space-y-2">{filtered.filter((b) => b.kind === k).map((b) => (
+      <article key={b.id} className={`flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 ${b.deleted ? "opacity-50" : ""}`}>
+        <strong>{b.description}</strong><span className="text-sm text-[var(--dim)]">{b.category}{b.supplier ? ` · ${b.supplier}` : ""}{b.dueDate ? ` · vence ${b.dueDate}` : ""}</span>
+        <strong className="font-display">{fmt(b.amountCents)}</strong>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${b.paid ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{b.paid ? "Pago" : "Em aberto"}</span>
+        <span className="ml-auto flex gap-2"><button type="button" onClick={() => togglePaid.mutate(b)} className={btnGhost}>{b.paid ? "Reabrir" : "Marcar pago"}</button>
+        <button type="button" onClick={() => del.mutate({ id: b.id, deleted: !b.deleted })} className={btnGhost}>{b.deleted ? "Restaurar" : "Excluir"}</button></span>
+      </article>))}
+      {filtered.filter((b) => b.kind === k).length === 0 && <p className="text-sm text-[var(--dim)]">Nenhuma conta neste filtro.</p>}
+    </div>
+  );
+  return (
+    <section className="mt-5">
+      <h3 className="font-display text-xl font-black">Contas a Pagar e Receber</h3>
+      <form className="mt-3 grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); setErr(""); if (!desc.trim()) { setErr("Descreva a conta."); return; } if ((parseBRL(amount) ?? 0) <= 0) { setErr("Digite um valor válido."); return; } save.mutate(); }}>
+        <div><label htmlFor="bill-desc" className={labelCls}>Nova conta — descrição *</label><input id="bill-desc" {...FIELDS.saveBill.description} className={inputCls} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Ex.: Aluguel, Fornecedor de pães" /></div>
+        <div><label htmlFor="bill-kind" className={labelCls}>Tipo</label><select id="bill-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}><option value="pagar">A pagar</option><option value="receber">A receber</option></select></div>
+        <div><label htmlFor="bill-amount" className={labelCls}>Valor (R$) *</label><input id="bill-amount" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0,00" /></div>
+        <div><label htmlFor="bill-due" className={labelCls}>Vencimento</label><input id="bill-due" type="date" className={inputCls} value={due} onChange={(e) => setDue(e.target.value)} /></div>
+        <div><label htmlFor="bill-cat" className={labelCls}>Categoria</label><input id="bill-cat" {...FIELDS.saveBill.category} className={inputCls} value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Ex.: Insumos" list="bill-cats" /><datalist id="bill-cats">{cats.map((c) => <option key={c} value={c} />)}</datalist></div>
+        <div><label htmlFor="bill-sup" className={labelCls}>Fornecedor</label><input id="bill-sup" {...FIELDS.saveBill.supplier} className={inputCls} value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Nome do fornecedor" list="bill-sups" /><datalist id="bill-sups">{sups.map((s) => <option key={s} value={s} />)}</datalist></div>
+        <div><label htmlFor="bill-pay" className={labelCls}>Forma de pagamento</label><input id="bill-pay" {...FIELDS.saveBill.paymentMethod} className={inputCls} value={payMethod} onChange={(e) => setPayMethod(e.target.value)} placeholder="Pix, boleto…" /></div>
+        <button type="submit" disabled={save.isPending} className={`${btnPrimary} sm:col-span-2`}>Criar nova conta</button>
+        {err && <p role="alert" className="text-sm font-semibold text-red-600 sm:col-span-3">{err}</p>}
+        <p className="text-xs text-[var(--dim)] sm:col-span-3">Categorias e fornecedores são criados ao digitar em uma conta nova e ficam sugeridos aqui para as próximas (editar = usar o mesmo nome).</p>
+      </form>
+      <div className="mt-4 grid gap-3 rounded-2xl bg-[var(--surface-alt)] p-4 sm:grid-cols-5">
+        <div><label htmlFor="bf-start" className={labelCls}>Período início</label><input id="bf-start" type="date" className={inputCls} value={fStart} onChange={(e) => setFStart(e.target.value)} /></div>
+        <div><label htmlFor="bf-end" className={labelCls}>Período fim</label><input id="bf-end" type="date" className={inputCls} value={fEnd} onChange={(e) => setFEnd(e.target.value)} /></div>
+        <div><label htmlFor="bf-cat" className={labelCls}>Categoria</label><input id="bf-cat" className={inputCls} value={fCategory} onChange={(e) => setFCategory(e.target.value)} /></div>
+        <div><label htmlFor="bf-sup" className={labelCls}>Fornecedor</label><input id="bf-sup" className={inputCls} value={fSupplier} onChange={(e) => setFSupplier(e.target.value)} /></div>
+        <div><label htmlFor="bf-pay" className={labelCls}>Pagamento</label><input id="bf-pay" className={inputCls} value={fPay} onChange={(e) => setFPay(e.target.value)} /></div>
+        <label className="flex items-center gap-2 text-sm font-semibold sm:col-span-5"><input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Exibir contas excluídas</label>
+      </div>
+      <h4 className="mt-5 font-display text-lg font-black">Contas a pagar — total em aberto {fmt(filtered.filter((b) => b.kind === "pagar" && !b.paid && !b.deleted).reduce((s, b) => s + b.amountCents, 0))}</h4>
+      {renderList("pagar")}
+      <h4 className="mt-5 font-display text-lg font-black">Contas a receber — total em aberto {fmt(filtered.filter((b) => b.kind === "receber" && !b.paid && !b.deleted).reduce((s, b) => s + b.amountCents, 0))}</h4>
+      {renderList("receber")}
+    </section>
+  );
+}
+
+function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
+  const q = useQuery({ queryKey: ["invoices", storeId], queryFn: () => api.listInvoices({ storeId }) });
+  const platform = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
+  const [copiedId, setCopiedId] = useState<number | null>(null);
+  const s = platform.data?.settings ?? {};
+  const finWa = waIntlPhone(s.finance_whatsapp ?? "");
+  const tier = planForSalesClient(store.monthSalesCents);
+  const isCustom = store.tierKey === "sob_consulta" || tier.key === "sob_consulta";
+  return (
+    <section className="mt-5 max-w-2xl">
+      <h3 className="font-display text-xl font-black">Minha mensalidade — {store.name}</h3>
+      <div className="mt-3 rounded-2xl bg-[var(--ink)] p-5 text-[var(--on-ink)]">
+        <p className="text-sm opacity-85">Mensalidade de {store.billingMonthLabel} (fecha no último dia do mês)</p>
+        <p className="mt-1 font-display text-4xl font-black">{isCustom ? "A combinar" : store.suggestedFeeCents !== null ? fmt(store.suggestedFeeCents) : "A combinar"}</p>
+        <p className="mt-1 text-sm opacity-90">
+          Vencimento: <strong>dia 10 do mês seguinte — {new Date(`${store.billingDueDate}T12:00:00`).toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" })}</strong>
+        </p>
+        <p className="mt-1 text-sm font-semibold text-[var(--gold)]">
+          Status: {store.suggestedFeeCents === 0 ? "Grátis neste mês — nada a pagar" : (q.data?.invoices ?? []).some((i) => i.status === "pago") ? "Pago" : "A pagar — pague pelo PIX da fatura abaixo"}
+        </p>
+        <p className="mt-2 text-xs opacity-75">Como funciona: o sistema soma tudo que sua loja vende no mês, enquadra na faixa do plano e a mensalidade vence todo dia 10 do mês seguinte.</p>
+      </div>
+      <p className="mt-2 text-sm text-[var(--dim)]">Assinatura {store.subscriptionStatus} · mensalidade cadastrada {fmt(store.monthlyFeeCents)}.</p>
+      <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="font-display font-bold">Sua faixa neste mês</p>
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{fmt(store.monthSalesCents)}</p><p className="text-xs font-semibold text-[var(--dim)]">Faturamento do mês ({store.monthOrdersCount} pedidos)</p></div>
+          <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{store.tierLabel}</p><p className="text-xs font-semibold text-[var(--dim)]">{store.tierRangeLabel}</p></div>
+          <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{isCustom ? "A combinar" : store.suggestedFeeCents !== null ? fmt(store.suggestedFeeCents) : "A combinar"}</p><p className="text-xs font-semibold text-[var(--dim)]">{isCustom ? "Valor configurado pelo dono do Maia Food" : "Mensalidade pela faixa do mês"}</p></div>
+        </div>
+        <div className="mt-3 space-y-1">
+          {PLAN_TIERS.map((t) => (
+            <p key={t.key} className={`flex justify-between rounded-lg px-3 py-1.5 text-sm ${t.key === store.tierKey ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]" : "text-[var(--dim)]"}`}><span>{t.label} — {t.rangeLabel}</span><span>{t.feeCents === null ? "A combinar" : t.feeCents === 0 ? "Grátis" : fmt(t.feeCents) + "/mês"}</span></p>
+          ))}
+        </div>
+        {isCustom && <p className="mt-2 text-sm text-[var(--dim)]">Você passou de R$ 100.000/mês: o valor será decidido e configurado pelo dono do Maia Food. A mensalidade cadastrada hoje é {fmt(store.monthlyFeeCents)} — fale com o financeiro para combinar.</p>}
+        {!isCustom && store.suggestedFeeCents !== null && store.suggestedFeeCents !== store.monthlyFeeCents && <p className="mt-2 text-xs text-[var(--dim)]">Pela faixa atual, a mensalidade do mês seria {fmt(store.suggestedFeeCents)}. A fatura abaixo é a que o financeiro gerou.</p>}
+      </div>
+      {s.due_rule && <p className="mt-2 rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-sm"><strong>Regra de vencimento/bloqueio (definida pelo Maia Food):</strong> {s.due_rule}</p>}
+      <div className="mt-4 space-y-3">
+        {(q.data?.invoices ?? []).map((inv) => (
+          <article key={inv.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <div className="flex flex-wrap items-center gap-2"><strong className="font-display text-lg">{fmt(inv.amountCents)}</strong>
+              <span className="text-sm text-[var(--dim)]">Vencimento: {inv.dueDate || "a definir"}</span>
+              <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${inv.status === "pago" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{inv.status === "pago" ? "Pago" : "Em aberto"}</span></div>
+            {inv.status === "aberto" && (inv.pixCode ? (
+              <div className="mt-3"><p className="text-sm font-semibold">PIX copia e cola:</p>
+                <p className="mt-1 break-all rounded-lg bg-[var(--surface-alt)] p-3 font-mono text-xs">{inv.pixCode}</p>
+                <button type="button" className={`${btnPrimary} mt-2`} onClick={() => { void copyTextToClipboard(inv.pixCode).then((ok) => { if (ok) setCopiedId(inv.id); }); }}>{copiedId === inv.id ? "Código copiado!" : "Copiar código PIX"}</button>
+                <p className="mt-1 text-xs text-[var(--dim)]">Pague no app do seu banco colando o código. O QR Code é gerado pelo banco a partir deste código.</p></div>
+            ) : <p className="mt-2 text-sm text-[var(--dim)]">Código PIX ainda não gerado pelo financeiro do Maia Food para esta fatura.</p>)}
+          </article>
+        ))}
+        {(q.data?.invoices ?? []).length === 0 && <p className="rounded-2xl border border-dashed border-[var(--border)] p-5 text-[var(--dim)]">Nenhuma fatura gerada ainda. O dono do Maia Food gera as mensalidades no Painel do Dono.</p>}
+      </div>
+      {finWa ? (<a href={`https://wa.me/${finWa}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name} e preciso falar sobre minha mensalidade do Maia Food.`)}`} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-4`}>Falar com o financeiro no WhatsApp</a>)
+        : <p className="mt-4 text-sm text-[var(--dim)]">Contato financeiro: o dono do Maia Food ainda não configurou o WhatsApp financeiro (Painel do Dono → Configurações da plataforma).</p>}
+    </section>
+  );
+}
+
+function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only?: "suporte" | "parceiros" | "indicacoes" | "treinamento" | "sugestoes" }) {
+  const platform = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
+  const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners({}) });
+  const refs = useQuery({ queryKey: ["referrals", storeId], queryFn: () => api.listReferrals({ storeId }) });
+  const qc = useQueryClient();
+  const s = platform.data?.settings ?? {};
+  const [pixKey, setPixKey] = useState(""); const [bankName, setBankName] = useState(""); const [holder, setHolder] = useState(""); const [bankLoaded, setBankLoaded] = useState(false);
+  const [refName, setRefName] = useState(""); const [refStore, setRefStore] = useState(""); const [refMonth, setRefMonth] = useState(""); const [refComm, setRefComm] = useState(""); const [refErr, setRefErr] = useState("");
+  const [bug, setBug] = useState("");
+  if (refs.data && !bankLoaded) { setPixKey(refs.data.bank.pixKey); setBankName(refs.data.bank.bankName); setHolder(refs.data.bank.holderName); setBankLoaded(true); }
+  const saveBank = useMutation({ mutationFn: async () => api.saveReferralBank({ storeId, pixKey: pixKey.trim(), bankName: bankName.trim(), holderName: holder.trim() }), onSuccess: () => qc.invalidateQueries({ queryKey: ["referrals", storeId] }) });
+  const saveRef = useMutation({ mutationFn: async () => api.saveReferral({ storeId, referredName: refName.trim(), referredStore: refStore.trim(), month: refMonth.trim(), commissionCents: parseBRL(refComm) ?? 0, status: "pendente" }), onSuccess: () => { setRefName(""); setRefStore(""); qc.invalidateQueries({ queryKey: ["referrals", storeId] }); } });
+  const monthTotal = (refs.data?.referrals ?? []).filter((r) => !refMonth || r.month === refMonth).reduce((sum, r) => sum + r.commissionCents, 0);
+  const supportWa = (s.support_whatsapp ?? "").replace(/\D/g, "");
+  const waBtn = (num: string, text: string, label: string) => num ? <a href={`https://wa.me/${waIntlPhone(num)}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer" className={btnPrimary}>{label}</a> : <p className="text-sm text-[var(--dim)]">{label}: contato ainda não configurado pelo dono do Maia Food.</p>;
+  const roadmap = ["Upsell com sugestão de produtos no checkout", "Impressão customizada avançada por campo", "PIX automatizado com reconhecimento de pagamento", "Busca de motoboys na cidade", "Roteirização de pedidos para motoboys com login do entregador e melhor rota", "PDV lateral ao lado do WhatsApp/navegador", "Conexão real com iFood e 99Food (requer credenciais de parceiro)"];
+  return (
+    <section className="mt-5 space-y-8 max-w-3xl">
+      <div hidden={only != null && only !== "suporte"}>
+        <h3 className="font-display text-xl font-black">Suporte</h3>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Grupo de novidades</p>{s.news_group_url ? <a href={s.news_group_url} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-2`}>Entrar no grupo</a> : <p className="mt-1 text-sm text-[var(--dim)]">Link ainda não configurado pelo dono.</p>}</div>
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Grupo de lojistas</p>{s.stores_group_url ? <a href={s.stores_group_url} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-2`}>Entrar no grupo</a> : <p className="mt-1 text-sm text-[var(--dim)]">Link ainda não configurado pelo dono.</p>}</div>
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Suporte via WhatsApp</p><p className="text-sm text-[var(--dim)]">{s.support_hours ? `Horário: ${s.support_hours}` : "Horário a configurar pelo dono."}</p><div className="mt-2">{waBtn(supportWa, `Olá! Sou da loja ${store.name} e preciso de suporte no Maia Food.`, "Chamar suporte")}</div></div>
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Financeiro e comercial</p><div className="mt-2 flex flex-col gap-2">{waBtn((s.finance_whatsapp ?? "").replace(/\D/g, ""), `Olá! Sou da loja ${store.name}, assunto financeiro.`, "WhatsApp financeiro")}{waBtn((s.commercial_whatsapp ?? "").replace(/\D/g, ""), `Olá! Sou da loja ${store.name}, assunto comercial.`, "WhatsApp comercial")}</div></div>
+        </div>
+        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Reportar um bug</p>
+          <label htmlFor="bug-text" className={labelCls}>Descreva o problema</label><textarea id="bug-text" className={inputCls} rows={2} value={bug} onChange={(e) => setBug(e.target.value)} placeholder="O que aconteceu, em qual tela?" />
+          {supportWa && bug.trim() ? <a href={`https://wa.me/${waIntlPhone(supportWa)}?text=${encodeURIComponent(`[Bug Maia Food — ${store.name}] ${bug.trim()}`)}`} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-2`}>Enviar bug no WhatsApp</a> : <p className="mt-1 text-xs text-[var(--dim)]">Escreva a descrição{!supportWa ? " (o WhatsApp de suporte será configurado pelo dono)" : ""} para enviar.</p>}
+        </div>
+        <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] p-4 text-sm"><p className="font-display font-bold">Perguntas frequentes</p>
+          <p className="mt-2"><strong>Como recebo pedidos?</strong> Pelo cardápio da loja (link em Início do painel) e pelo PDV para pedidos de balcão/telefone.</p>
+          <p className="mt-1"><strong>Como pauso um item?</strong> Tela Pausar Itens, no Início do painel — o item some das vendas sem ser excluído.</p>
+          <p className="mt-1"><strong>O iFood já está conectado?</strong> Só com Merchant ID e credenciais de parceiro, na tela Integrações / iFood. Sem isso, lance pedidos do iFood pelo PDV.</p>
+        </div>
+      </div>
+      <div hidden={only != null}>
+        <h3 className="font-display text-xl font-black">Impressoras</h3>
+        <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
+          <p>Impressora atual: <strong>{store.printerName || "não definida"}</strong> · Impressão automática: <strong>{store.autoPrint ? "ligada" : "desligada"}</strong> (configure na tela Impressoras, no Início do painel).</p>
+          <p className="mt-1 text-[var(--dim)]">A comanda é impressa pela janela de impressão do navegador (Pedidos → Imprimir comanda), montada só com texto. Impressão customizada por linhas/campos, modo avançado, tamanho de fonte e busca de dispositivos Bluetooth estão no roadmap abaixo.</p>
+        </div>
+      </div>
+      <div hidden={only != null && only !== "indicacoes"}>
+        <h3 className="font-display text-xl font-black">Indique e ganhe / Revendedor</h3>
+        <form className="mt-3 grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); saveBank.mutate(); }}>
+          <div><label htmlFor="rb-pix" className={labelCls}>Chave PIX para comissões</label><input id="rb-pix" {...FIELDS.saveReferralBank.pixKey} className={inputCls} value={pixKey} onChange={(e) => setPixKey(e.target.value)} /></div>
+          <div><label htmlFor="rb-bank" className={labelCls}>Banco</label><input id="rb-bank" {...FIELDS.saveReferralBank.bankName} className={inputCls} value={bankName} onChange={(e) => setBankName(e.target.value)} /></div>
+          <div><label htmlFor="rb-holder" className={labelCls}>Titular</label><input id="rb-holder" {...FIELDS.saveReferralBank.holderName} className={inputCls} value={holder} onChange={(e) => setHolder(e.target.value)} /></div>
+          <button type="submit" disabled={saveBank.isPending} className={btnPrimary}>Salvar dados bancários</button>
+          {saveBank.isSuccess && <p role="status" className="text-sm font-semibold text-emerald-600">Dados salvos.</p>}
+        </form>
+        <form className="mt-3 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); if (!refName.trim()) { setRefErr("Digite o nome do indicado para registrar."); return; } setRefErr(""); saveRef.mutate(); }}>
+          <input aria-label="Nome do indicado" {...FIELDS.saveReferral.referredName} className={inputCls + " max-w-56"} value={refName} onChange={(e) => setRefName(e.target.value)} placeholder="Nome do indicado" />
+          <input aria-label="Loja do indicado" {...FIELDS.saveReferral.referredStore} className={inputCls + " max-w-56"} value={refStore} onChange={(e) => setRefStore(e.target.value)} placeholder="Loja do indicado" />
+          <input aria-label="Mês da comissão" {...FIELDS.saveReferral.month} className={inputCls + " max-w-36"} value={refMonth} onChange={(e) => setRefMonth(e.target.value)} placeholder="Mês (ex.: 2026-12)" />
+          <input aria-label="Comissão em reais" className={inputCls + " max-w-36"} value={refComm} onChange={(e) => setRefComm(e.target.value)} placeholder="Comissão R$" inputMode="decimal" />
+          <button type="submit" disabled={saveRef.isPending} className={btnPrimary}>Registrar indicado</button>
+          {refErr && <p role="alert" className="w-full text-sm font-semibold text-red-600">{refErr}</p>}
+        </form>
+        <p className="mt-3 font-display text-lg font-black">Total de comissões{refMonth ? ` em ${refMonth}` : ""}: {fmt(monthTotal)}</p>
+        <ul className="mt-2 space-y-1 text-sm">{(refs.data?.referrals ?? []).map((r) => (<li key={r.id} className="flex justify-between rounded-xl bg-[var(--surface)] px-3 py-2"><span>{r.referredName}{r.referredStore ? ` — ${r.referredStore}` : ""} · {r.month || "sem mês"} · {r.status}</span><strong>{fmt(r.commissionCents)}</strong></li>))}{(refs.data?.referrals ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhum indicado registrado ainda.</li>}</ul>
+      </div>
+      <div hidden={only != null && only !== "treinamento"}>
+        <h3 className="font-display text-xl font-black">Treinamento + Montagem de Cardápio</h3>
+        <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
+          {s.training_enabled === "1" ? (<><p>Serviço opcional: nossa equipe monta seu cardápio e treina você para operar o Maia Food.{s.training_price_cents && Number(s.training_price_cents) > 0 ? <> Valor: <strong>{fmt(Number(s.training_price_cents))}</strong> (pagamento único, definido pelo Maia Food).</> : null}</p><div className="mt-2">{waBtn(supportWa, `Olá! Sou da loja ${store.name} e quero o Treinamento + Montagem de Cardápio do Maia Food.`, "Chamar no WhatsApp para começar")}</div></>)
+          : <p className="text-[var(--dim)]">Serviço opcional ainda não ativado pelo dono do Maia Food (ele define ativação e valor no Painel do Dono).</p>}
+        </div>
+      </div>
+      <div hidden={only != null && only !== "sugestoes"}>
+        <h3 className="font-display text-xl font-black">Sugestões e Atualizações</h3>
+        <div className="mt-2 space-y-2">
+          <article className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm"><p className="font-display font-bold">Gestão do lojista completa no painel</p><p className="mt-1 text-[var(--dim)]">PDV com busca de cliente, caixa detalhado, contas a pagar/receber, marketing, indique e ganhe e parceiros — tudo dentro do painel da loja.</p></article>
+          <article className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm"><p className="font-display font-bold">No roadmap do Maia Food</p><ul className="mt-1 list-disc pl-5 text-[var(--dim)]">{roadmap.map((r) => <li key={r}>{r}</li>)}</ul></article>
+          {s.news_group_url ? <a href={s.news_group_url} target="_blank" rel="noreferrer" className={btnPrimary}>Grupo de novidades no WhatsApp</a> : <p className="text-sm text-[var(--dim)]">Grupo de novidades: link a configurar pelo dono. Sugestões podem ser enviadas pelo WhatsApp da tela Suporte.</p>}
+        </div>
+      </div>
+      <div hidden={only != null && only !== "parceiros"}>
+        <h3 className="font-display text-xl font-black">Parceiros</h3>
+        <div className="mt-2 grid gap-3 sm:grid-cols-2">
+          {(partners.data?.partners ?? []).filter((pt) => pt.active).map((pt) => (
+            <article key={pt.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">{pt.name}</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">{pt.category}</p><p className="mt-1 text-sm text-[var(--dim)]">{pt.description}</p>
+              <div className="mt-2 flex flex-wrap gap-2">{pt.siteUrl && <a href={pt.siteUrl} target="_blank" rel="noreferrer" className={btnGhost}>Acessar site</a>}{pt.whatsapp && <a href={`https://wa.me/${waIntlPhone(pt.whatsapp)}`} target="_blank" rel="noreferrer" className={btnPrimary}>Chamar no WhatsApp</a>}</div>
+            </article>))}
+          {(partners.data?.partners ?? []).length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum parceiro cadastrado ainda. O dono do Maia Food cadastra parceiros (maquininha, gráfica, tablets, nota fiscal, crédito para fornecedores, logística) no Painel do Dono.</p>}
+        </div>
+      </div>
+    </section>
+  );
+}
+
+
+/* -------------------------------- Owner panel ------------------------------ */
+
+function PlatformAdmin() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
+  const KEYS: { key: string; label: string; placeholder?: string }[] = [
+    { key: "support_whatsapp", label: "WhatsApp do suporte (com DDD)" },
+    { key: "support_hours", label: "Horários do suporte", placeholder: "Ex.: Seg a Sáb, 8h às 23h" },
+    { key: "finance_whatsapp", label: "WhatsApp financeiro (com DDD)" },
+    { key: "commercial_whatsapp", label: "WhatsApp comercial (com DDD)" },
+    { key: "due_rule", label: "Regra de vencimento/bloqueio da mensalidade", placeholder: "Você define: ex. vence dia 10, bloqueio após X dias" },
+    { key: "platform_pix_key", label: "Chave PIX da plataforma (para gerar códigos das faturas)" },
+    { key: "training_enabled", label: "Treinamento + Montagem ativo? (1 = sim, 0 = não)" },
+    { key: "training_price_cents", label: "Valor do Treinamento + Montagem (em centavos)", placeholder: "Ex.: 5000 = R$ 50,00 — você define" },
+    { key: "news_group_url", label: "Link do grupo de novidades (WhatsApp)" },
+    { key: "stores_group_url", label: "Link do grupo de lojistas (WhatsApp)" },
+  ];
+  const [vals, setVals] = useState<Record<string, string>>({});
+  const [loaded, setLoaded] = useState(false);
+  const [saved, setSaved] = useState(false);
+  if (q.data && !loaded) { setVals(q.data.settings); setLoaded(true); }
+  const save = useMutation({
+    mutationFn: async () => api.savePlatformSettings({ entries: KEYS.map((k) => ({ key: k.key, value: (vals[k.key] ?? "").trim() })) }),
+    onSuccess: () => { setSaved(true); qc.invalidateQueries({ queryKey: ["platform"] }); },
+  });
+  const [invStore, setInvStore] = useState("");
+  const [invDue, setInvDue] = useState("");
+  const [invAmount, setInvAmount] = useState("");
+  const [invPix, setInvPix] = useState("");
+  const [invMsg, setInvMsg] = useState("");
+  const storesQ = useQuery({ queryKey: ["stores"], queryFn: () => api.listStores({}) });
+  const genInvoice = useMutation({
+    mutationFn: async () => api.saveInvoice({ id: null, storeId: Number(invStore), dueDate: invDue, amountCents: parseBRL(invAmount) ?? 0, status: "aberto", pixCode: invPix.trim() }),
+    onSuccess: () => { setInvMsg("Mensalidade gerada — a loja vê na tela Pagamento Mensalidade do painel dela."); qc.invalidateQueries({ queryKey: ["invoices"] }); },
+    onError: (e) => setInvMsg(e instanceof Error ? e.message : "Erro ao gerar mensalidade."),
+  });
+  const partnersQ = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners({}) });
+  const [pName, setPName] = useState(""); const [pCat, setPCat] = useState(""); const [pDesc, setPDesc] = useState(""); const [pSite, setPSite] = useState(""); const [pWa, setPWa] = useState(""); const [pErr, setPErr] = useState("");
+  const savePartner = useMutation({
+    mutationFn: async () => api.savePartner({ id: null, name: pName.trim(), category: pCat.trim(), description: pDesc.trim(), siteUrl: pSite.trim(), whatsapp: pWa.trim(), active: true }),
+    onSuccess: () => { setPName(""); setPDesc(""); qc.invalidateQueries({ queryKey: ["partners"] }); },
+  });
+  const delPartner = useMutation({ mutationFn: async (id: number) => api.deletePartner({ id }), onSuccess: () => qc.invalidateQueries({ queryKey: ["partners"] }) });
+  return (
+    <div className="mt-8 space-y-6">
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-black">Configurações da plataforma (você define)</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">Contatos de suporte/financeiro/comercial, regra de vencimento e bloqueio, treinamento e grupos. Nada aqui vem de outro sistema — é você quem define.</p>
+        <form className="mt-3 grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); setSaved(false); save.mutate(); }}>
+          {KEYS.map((k) => (
+            <div key={k.key}><label htmlFor={`pf-${k.key}`} className={labelCls}>{k.label}</label><input id={`pf-${k.key}`} {...FIELDS.savePlatformSettings.entries.value} className={inputCls} value={vals[k.key] ?? ""} placeholder={k.placeholder ?? ""} onChange={(e) => setVals((prev) => ({ ...prev, [k.key]: e.target.value }))} /></div>
+          ))}
+          <button type="submit" disabled={save.isPending} className={`${btnPrimary} sm:col-span-2`}>Salvar configurações da plataforma</button>
+          {saved && <p role="status" className="text-sm font-semibold text-emerald-600 sm:col-span-2">Configurações salvas.</p>}
+        </form>
+      </section>
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-black">Gerar mensalidade de uma loja</h2>
+        <form className="mt-3 grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); setInvMsg(""); if (!invStore) { setInvMsg("Escolha a loja."); return; } if ((parseBRL(invAmount) ?? 0) <= 0) { setInvMsg("Digite o valor da mensalidade."); return; } genInvoice.mutate(); }}>
+          <div><label htmlFor="inv-store" className={labelCls}>Loja</label><select id="inv-store" className={inputCls} value={invStore} onChange={(e) => setInvStore(e.target.value)}><option value="">Selecione…</option>{(storesQ.data?.stores ?? []).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+          <div><label htmlFor="inv-due" className={labelCls}>Vencimento</label><input id="inv-due" type="date" className={inputCls} value={invDue} onChange={(e) => setInvDue(e.target.value)} /></div>
+          <div><label htmlFor="inv-amount" className={labelCls}>Valor (R$)</label><input id="inv-amount" className={inputCls} value={invAmount} onChange={(e) => setInvAmount(e.target.value)} inputMode="decimal" placeholder="Ex.: 89,90" /></div>
+          <div><label htmlFor="inv-pix" className={labelCls}>Código PIX copia e cola</label><input id="inv-pix" {...FIELDS.saveInvoice.pixCode} className={inputCls} value={invPix} onChange={(e) => setInvPix(e.target.value)} placeholder="Cole o código gerado no seu banco" /></div>
+          <button type="submit" disabled={genInvoice.isPending} className={`${btnPrimary} sm:col-span-2`}>Gerar mensalidade</button>
+          {invMsg && <p role="status" className="text-sm font-semibold sm:col-span-2">{invMsg}</p>}
+        </form>
+      </section>
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-black">Parceiros (cadastráveis por você)</h2>
+        <form className="mt-3 grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (!pName.trim()) { setPErr("Digite o nome do parceiro para cadastrar."); return; } setPErr(""); savePartner.mutate(); }}>
+          <div><label htmlFor="pt-name" className={labelCls}>Nome do parceiro</label><input id="pt-name" {...FIELDS.savePartner.name} className={inputCls} value={pName} onChange={(e) => setPName(e.target.value)} /></div>
+          <div><label htmlFor="pt-cat" className={labelCls}>Categoria</label><input id="pt-cat" {...FIELDS.savePartner.category} className={inputCls} value={pCat} onChange={(e) => setPCat(e.target.value)} placeholder="Maquininha, gráfica, tablets, nota fiscal, crédito, logística…" /></div>
+          <div className="sm:col-span-2"><label htmlFor="pt-desc" className={labelCls}>Descrição</label><input id="pt-desc" {...FIELDS.savePartner.description} className={inputCls} value={pDesc} onChange={(e) => setPDesc(e.target.value)} /></div>
+          <div><label htmlFor="pt-site" className={labelCls}>Site</label><input id="pt-site" {...FIELDS.savePartner.siteUrl} className={inputCls} value={pSite} onChange={(e) => setPSite(e.target.value)} placeholder="https://…" /></div>
+          <div><label htmlFor="pt-wa" className={labelCls}>WhatsApp</label><input id="pt-wa" {...FIELDS.savePartner.whatsapp} className={inputCls} value={pWa} onChange={(e) => setPWa(e.target.value)} /></div>
+          <button type="submit" disabled={savePartner.isPending} className={`${btnPrimary} sm:col-span-2`}>Cadastrar parceiro</button>
+          {pErr && <p role="alert" className="text-sm font-semibold text-red-600 sm:col-span-2">{pErr}</p>}
+        </form>
+        <ul className="mt-3 space-y-1.5 text-sm">{(partnersQ.data?.partners ?? []).map((pt) => (<li key={pt.id} className="flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-alt)] px-3 py-2"><span><strong>{pt.name}</strong> · {pt.category}</span><button type="button" aria-label={`Excluir parceiro ${pt.name}`} onClick={() => delPartner.mutate(pt.id)} className="text-[var(--dim)]"><Trash2 size={16} /></button></li>))}</ul>
+      </section>
+    </div>
+  );
+}
+
+/* ------------------------- Cardápio: opções do item ------------------------ */
+
+export type ItemOptionsData = {
+  sizes: { name: string; priceCents: number }[];
+  flavors: { mode: "single" | "multi"; options: { name: string; priceCents: number }[] };
+  extras: { name: string; priceCents: number }[];
+  compGroups: { name: string; min: number; max: number; required: boolean; options: { name: string; priceCents: number }[] }[];
+};
+export type ItemSelections = { sizeName: string; flavorNames: string[]; extraNames: string[]; compSelections: { group: string; names: string[] }[] };
+
+export function parseItemOptionsClient(raw: string | null | undefined): ItemOptionsData {
+  const empty: ItemOptionsData = { sizes: [], flavors: { mode: "single", options: [] }, extras: [], compGroups: [] };
+  if (!raw) return empty;
+  try {
+    const j = JSON.parse(raw) as Partial<ItemOptionsData>;
+    return {
+      sizes: Array.isArray(j.sizes) ? j.sizes : [],
+      flavors: { mode: j.flavors?.mode === "multi" ? "multi" : "single", options: Array.isArray(j.flavors?.options) ? j.flavors.options : [] },
+      extras: Array.isArray(j.extras) ? j.extras : [],
+      compGroups: Array.isArray(j.compGroups) ? j.compGroups : [],
+    };
+  } catch { return empty; }
+}
+export function itemHasOptions(item: MenuItem): boolean {
+  const o = parseItemOptionsClient(item.optionsJson);
+  return o.sizes.length > 0 || o.flavors.options.length > 0 || o.extras.length > 0 || o.compGroups.length > 0;
+}
+export function selectionsUnitPrice(item: MenuItem, sel: ItemSelections): number {
+  const o = parseItemOptionsClient(item.optionsJson);
+  let unit = item.priceCents;
+  if (sel.sizeName) { const sz = o.sizes.find((s) => s.name === sel.sizeName); if (sz) unit = sz.priceCents; }
+  for (const n of sel.flavorNames) { const f = o.flavors.options.find((x) => x.name === n); if (f) unit += f.priceCents; }
+  for (const n of sel.extraNames) { const e = o.extras.find((x) => x.name === n); if (e) unit += e.priceCents; }
+  for (const cs of sel.compSelections) { const g = o.compGroups.find((x) => x.name === cs.group); if (g) for (const n of cs.names) { const op = g.options.find((x) => x.name === n); if (op) unit += op.priceCents; } }
+  return unit;
+}
+export function selectionsText(sel: ItemSelections): string {
+  const parts: string[] = [];
+  if (sel.sizeName) parts.push(`Tamanho: ${sel.sizeName}`);
+  for (const n of sel.flavorNames) parts.push(`Sabor: ${n}`);
+  for (const n of sel.extraNames) parts.push(`Adicional: ${n}`);
+  for (const cs of sel.compSelections) for (const n of cs.names) parts.push(`${cs.group}: ${n}`);
+  return parts.join(" · ");
+}
+
+export function OptionsSheet({ item, onClose, onAdd }: { item: MenuItem; onClose: () => void; onAdd: (sel: ItemSelections, qty: number, note: string) => void }) {
+  const opts = parseItemOptionsClient(item.optionsJson);
+  const [sizeName, setSizeName] = useState(opts.sizes[0]?.name ?? "");
+  const [flavorNames, setFlavorNames] = useState<string[]>([]);
+  const [extraNames, setExtraNames] = useState<string[]>([]);
+  const [compSel, setCompSel] = useState<Record<string, string[]>>({});
+  const [qty, setQty] = useState(1);
+  const [note, setNote] = useState("");
+  const [err, setErr] = useState("");
+  const sel: ItemSelections = { sizeName, flavorNames, extraNames, compSelections: Object.entries(compSel).map(([group, names]) => ({ group, names })) };
+  const unit = selectionsUnitPrice(item, sel);
+  const toggleList = (list: string[], name: string, single: boolean) => (single ? (list.includes(name) ? [] : [name]) : (list.includes(name) ? list.filter((x) => x !== name) : [...list, name]));
+  const confirm = () => {
+    for (const g of opts.compGroups) {
+      const chosen = compSel[g.name] ?? [];
+      const minNeeded = Math.max(g.min, g.required ? 1 : 0);
+      if (chosen.length < minNeeded) { setErr(`Escolha pelo menos ${minNeeded} em "${g.name}".`); return; }
+      if (g.max > 0 && chosen.length > g.max) { setErr(`Em "${g.name}" você pode escolher no máximo ${g.max}.`); return; }
+    }
+    if (opts.flavors.options.length > 0 && flavorNames.length === 0) { setErr("Escolha um sabor."); return; }
+    onAdd(sel, qty, note.trim());
+  };
+  const optRow = (name: string, priceCents: number, checked: boolean, onToggle: () => void, kind: "radio" | "checkbox", groupName: string) => (
+    <label key={`${groupName}-${name}`} className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border)] px-3 py-2.5">
+      <span className="flex items-center gap-2 font-semibold">
+        <input type={kind} checked={checked} onChange={onToggle} className="h-5 w-5 accent-[var(--accent)]" aria-label={`${groupName}: ${name}`} />
+        {name}
+      </span>
+      <span className="text-sm font-bold text-[var(--dim)]">{priceCents > 0 ? `+ ${fmt(priceCents)}` : "Grátis"}</span>
+    </label>
+  );
+  return (
+    <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-label={`Opções de ${item.name}`}>
+      <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-[var(--surface)] p-5 pb-safe sm:rounded-3xl">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="font-display text-xl font-black">{item.name}</h3>
+            <p className="text-sm text-[var(--dim)]">Monte do seu jeito — o preço atualiza na hora.</p>
+          </div>
+          <button type="button" aria-label="Fechar opções" onClick={onClose} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border)]"><X size={18} /></button>
+        </div>
+        {opts.sizes.length > 0 && (
+          <div className="mt-4">
+            <p className="font-display font-black">Tamanho</p>
+            <div className="mt-2 grid gap-2">
+              {opts.sizes.map((s) => (
+                <label key={s.name} className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-[var(--border)] px-3 py-2.5">
+                  <span className="flex items-center gap-2 font-semibold"><input type="radio" name={`size-${item.id}`} checked={sizeName === s.name} onChange={() => setSizeName(s.name)} className="h-5 w-5 accent-[var(--accent)]" aria-label={`Tamanho ${s.name}`} />{s.name}</span>
+                  <span className="font-display font-bold">{fmt(s.priceCents)}</span>
+                </label>
+              ))}
+            </div>
+          </div>
+        )}
+        {opts.flavors.options.length > 0 && (
+          <div className="mt-4">
+            <p className="font-display font-black">Sabor{opts.flavors.mode === "multi" ? "es" : ""}</p>
+            <div className="mt-2 grid gap-2">
+              {opts.flavors.options.map((f) => optRow(f.name, f.priceCents, flavorNames.includes(f.name), () => setFlavorNames((prev) => toggleList(prev, f.name, opts.flavors.mode === "single")), opts.flavors.mode === "single" ? "radio" : "checkbox", "Sabor"))}
+            </div>
+          </div>
+        )}
+        {opts.extras.length > 0 && (
+          <div className="mt-4">
+            <p className="font-display font-black">Adicionais</p>
+            <div className="mt-2 grid gap-2">
+              {opts.extras.map((e) => optRow(e.name, e.priceCents, extraNames.includes(e.name), () => setExtraNames((prev) => toggleList(prev, e.name, false)), "checkbox", "Adicional"))}
+            </div>
+          </div>
+        )}
+        {opts.compGroups.map((g) => (
+          <div key={g.name} className="mt-4">
+            <p className="font-display font-black">{g.name} {g.required && <span className="text-sm font-bold text-[var(--accent)]">(obrigatório)</span>}</p>
+            <p className="text-xs text-[var(--dim)]">{g.min > 0 ? `Mínimo ${g.min}` : "Sem mínimo"}{g.max > 0 ? ` · Máximo ${g.max}` : ""}</p>
+            <div className="mt-2 grid gap-2">
+              {g.options.map((op) => optRow(op.name, op.priceCents, (compSel[g.name] ?? []).includes(op.name), () => setCompSel((prev) => ({ ...prev, [g.name]: toggleList(prev[g.name] ?? [], op.name, false) })), "checkbox", g.name))}
+            </div>
+          </div>
+        ))}
+        <div className="mt-4">
+          <label htmlFor={`opt-note-${item.id}`} className={labelCls}>Observação deste item</label>
+          <input id={`opt-note-${item.id}`} {...FIELDS.placeOrder.lines.note} className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex.: bem passado, sem cebola…" />
+        </div>
+        {err && <p role="alert" className="mt-3 text-sm font-semibold text-red-600">{err}</p>}
+        <div className="mt-4 flex items-center gap-3">
+          <span className="inline-flex items-center gap-1">
+            <button type="button" aria-label="Diminuir quantidade" onClick={() => setQty(Math.max(1, qty - 1))} className="flex h-10 w-10 items-center justify-center rounded-full border border-[var(--border)]"><Minus size={16} /></button>
+            <span className="min-w-6 text-center font-display font-black">{qty}</span>
+            <button type="button" aria-label="Aumentar quantidade" onClick={() => setQty(Math.min(50, qty + 1))} className="flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]"><Plus size={16} /></button>
+          </span>
+          <button type="button" onClick={confirm} className="flex-1 rounded-xl bg-[var(--accent)] px-4 py-3 font-display font-black text-[var(--on-accent)]">Adicionar · {fmt(unit * qty)}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------- Acompanhamento do pedido ------------------------ */
+
+/* ------------------------- Atendimento IA (cliente) ------------------------- */
+
+type AiChatData = ApiResponse<typeof api, "getAiChat">;
+
+export function AiChatView({ storeId, onBack }: { storeId: number; onBack: () => void }) {
+  const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
+  const store = menu.data?.store;
+  const deviceKey = useMemo(() => getDeviceKey(), []);
+  const [name, setName] = useState(() => { try { return window.localStorage.getItem("maia-food:customer-name") ?? ""; } catch { return ""; } });
+  const [phone, setPhone] = useState(() => { try { return window.localStorage.getItem("maia-food:customer-phone") ?? ""; } catch { return ""; } });
+  const [started, setStarted] = useState(false);
+  const [identityError, setIdentityError] = useState("");
+  const [chat, setChat] = useState<AiChatData | null>(null);
+  const [loadingChat, setLoadingChat] = useState(false);
+  const [text, setText] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState("");
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const messages = chat?.messages ?? [];
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" }); }, [messages.length, sending]);
+
+  const start = async () => {
+    setIdentityError("");
+    if (name.trim().length < 2) { setIdentityError("Digite seu nome para a loja te identificar na conversa."); return; }
+    if (phone.replace(/\D/g, "").length < 10) { setIdentityError("Digite seu WhatsApp com DDD — é com ele que o atendimento acha seus pedidos e fecha seu pedido."); return; }
+    try { window.localStorage.setItem("maia-food:customer-name", name.trim()); window.localStorage.setItem("maia-food:customer-phone", phone.trim()); } catch { /* segue sem salvar */ }
+    setLoadingChat(true);
+    try {
+      const r = await api.getAiChat({ storeId, deviceKey, customerName: name.trim(), customerPhone: phone.trim() });
+      setChat(r);
+      setStarted(true);
+    } catch (e) {
+      setIdentityError(e instanceof Error ? e.message : "Não foi possível abrir a conversa agora. Tente de novo.");
+    } finally { setLoadingChat(false); }
+  };
+
+  const send = async (raw?: string) => {
+    const msg = (raw ?? text).trim();
+    if (!msg || !chat?.chatId || sending) return;
+    setText("");
+    setSendError("");
+    setSending(true);
+    // Mostra a mensagem do cliente na hora; a resposta oficial vem do servidor.
+    setChat((prev) => prev ? { ...prev, messages: [...prev.messages, { id: -Date.now(), role: "cliente" as const, text: msg, createdAt: new Date().toISOString() }] } : prev);
+    try {
+      const r = await api.sendAiChatMessage({ storeId, chatId: chat.chatId, deviceKey, text: msg });
+      setChat(r);
+    } catch (e) {
+      setSendError(e instanceof Error ? e.message : "Não consegui enviar agora. Confira sua conexão e tente de novo — sua conversa não se perde.");
+      try { const r = await api.getAiChat({ storeId, deviceKey, customerName: name.trim(), customerPhone: phone.trim() }); setChat(r); } catch { /* mantém o que está na tela */ }
+    } finally { setSending(false); }
+  };
+
+  const chips = ["Quero fazer um pedido", "Me sugere um lanche?", "Meu pedido já saiu?", "Qual o horário de funcionamento?", "Qual a taxa de entrega?", "Quero falar com o lojista"];
+
+  return (
+    <section className="mx-auto max-w-2xl pt-4">
+      <button type="button" onClick={onBack} className="inline-flex items-center gap-1 text-sm font-semibold text-[var(--dim)]">
+        <ChevronLeft size={16} /> Voltar ao cardápio
+      </button>
+      <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Bot size={26} className="text-[#7c3aed]" /> Atendimento {store ? `— ${store.name}` : ""}</h1>
+        <p className="mt-1 text-sm text-[var(--dim)]">Atendimento virtual desta loja, aqui dentro do MaiaFood. Ele responde com o cardápio, os preços e os pedidos reais da loja — e monta seu pedido pela conversa. Se precisar de uma pessoa, é só pedir: ele chama o lojista, que vê toda a conversa.</p>
+
+        {!started ? (
+          <div className="mt-4 grid gap-3">
+            <p className="text-sm font-semibold">Para começar, me diga quem está falando:</p>
+            <div>
+              <label htmlFor="ai-name" className={labelCls}>Seu nome</label>
+              <input id="ai-name" {...FIELDS.getAiChat.customerName} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Maria" autoComplete="name" />
+            </div>
+            <div>
+              <label htmlFor="ai-phone" className={labelCls}>Seu WhatsApp (com DDD)</label>
+              <input id="ai-phone" {...FIELDS.getAiChat.customerPhone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(00) 00000-0000" inputMode="tel" autoComplete="tel" />
+              <p className="mt-1 text-xs text-[var(--dim)]">É o mesmo número dos seus pedidos — assim o atendimento acha seu pedido e fecha o novo com seus dados certos.</p>
+            </div>
+            {identityError && <p role="alert" className="text-sm font-semibold text-red-600">{identityError}</p>}
+            <button type="button" disabled={loadingChat} onClick={() => { void start(); }} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#7c3aed] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
+              {loadingChat ? "Abrindo a conversa…" : "Começar a conversa"}
+            </button>
+          </div>
+        ) : chat && !chat.enabled ? (
+          <p className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4 text-sm font-semibold">O atendimento virtual desta loja está desligado no momento. Você pode chamar a loja direto no WhatsApp {store?.whatsapp || ""}.</p>
+        ) : (
+          <>
+            <div className="mt-4 grid max-h-[52vh] gap-2 overflow-y-auto pr-1" aria-live="polite">
+              {messages.map((m) => (
+                <div key={m.id} className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3.5 py-2.5 text-[15px] leading-snug ${m.role === "cliente" ? "justify-self-end bg-[#7c3aed] text-white" : "justify-self-start bg-[var(--surface-alt)] text-[var(--text)]"}`}>
+                  {m.text}
+                </div>
+              ))}
+              {sending && <p className="justify-self-start rounded-2xl bg-[var(--surface-alt)] px-3.5 py-2.5 text-sm text-[var(--dim)]" role="status">Digitando…</p>}
+              <div ref={bottomRef} />
+            </div>
+            {chat?.needsHuman && <p role="status" className="mt-3 rounded-xl bg-amber-100 px-3 py-2 text-sm font-bold text-amber-900">O lojista foi chamado e vai continuar seu atendimento por aqui. Pode continuar escrevendo — ele vê tudo.</p>}
+            <div className="mt-3 flex flex-wrap gap-1.5">
+              {chips.map((c) => (
+                <button key={c} type="button" disabled={sending} onClick={() => { void send(c); }} className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-[13px] font-bold text-[var(--text)] disabled:opacity-50">{c}</button>
+              ))}
+            </div>
+            {sendError && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{sendError}</p>}
+            <form className="mt-3 flex items-stretch gap-2" onSubmit={(e) => { e.preventDefault(); void send(); }}>
+              <label htmlFor="ai-msg" className="sr-only">Sua mensagem para o atendimento da loja</label>
+              <input id="ai-msg" {...FIELDS.sendAiChatMessage.text} className={`${inputCls} min-w-0 flex-1`} value={text} onChange={(e) => setText(e.target.value)} placeholder="Escreva aqui… ex.: quero um burguer e uma salada" />
+              <button type="submit" disabled={sending || !text.trim()} className="inline-flex items-center gap-1.5 rounded-xl bg-[#7c3aed] px-4 font-display font-black text-white disabled:opacity-50">
+                <Send size={17} /> Enviar
+              </button>
+            </form>
+            <p className="mt-2 text-xs text-[var(--dim)]">Este atendimento funciona dentro do MaiaFood. Responder direto no seu WhatsApp depende da integração oficial do WhatsApp Business, que ainda não está conectada — nada é enviado para o seu WhatsApp por aqui.</p>
+          </>
+        )}
+      </div>
+    </section>
+  );
+}
+
+export function OrderTracking({ orderId, phone }: { orderId: number; phone: string }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["order-status", orderId, phone], queryFn: () => api.getOrderStatus({ orderId, phone }), refetchInterval: 4000 });
+  const [notice, setNotice] = useState("");
+  const [stars, setStars] = useState(0);
+  const [comment, setComment] = useState("");
+  const [rateMsg, setRateMsg] = useState("");
+  const rate = useMutation({
+    mutationFn: async () => api.rateOrder({ orderId, phone, stars, comment: comment.trim() }),
+    onSuccess: () => { setRateMsg("Obrigado pela avaliação! Ela ajuda a loja a melhorar."); qc.invalidateQueries({ queryKey: ["order-status", orderId, phone] }); qc.invalidateQueries({ queryKey: ["stores"] }); },
+    onError: (e) => setRateMsg(e instanceof Error ? e.message : "Não foi possível salvar a avaliação."),
+  });
+  const prevStatus = useRef<string | null>(null);
+  useEffect(() => {
+    const st = q.data?.status;
+    if (st && prevStatus.current && prevStatus.current !== st) {
+      const label = ORDER_STATUS.find((s) => s.key === st)?.label ?? st;
+      setNotice(`Atualização do seu pedido: agora está "${label}".`);
+    }
+    if (st) prevStatus.current = st;
+  }, [q.data?.status]);
+  if (q.isPending) return <p className="mt-3 text-sm text-[var(--dim)]">Buscando seu pedido…</p>;
+  if (q.error || !q.data) return <p className="mt-3 text-sm font-semibold text-red-600">Não encontramos esse pedido com esse telefone. Confira o número do pedido e o telefone usado na compra.</p>;
+  const data = q.data;
+  const steps: Order["status"][] = ["novo", "preparando", "pronto", "saiu", "entregue"];
+  const currentIdx = steps.indexOf(data.status as Order["status"]);
+  const finalBad = data.status === "cancelado" || data.status === "recusado";
+  return (
+    <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-left">
+      <p className="font-display font-black">Pedido #{data.id} · {data.storeName}</p>
+      <p className="text-sm text-[var(--dim)]">Total {fmt(data.totalCents)} · feito às {new Date(data.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</p>
+      {notice && <p role="status" className="mt-2 rounded-xl bg-[var(--gold)] px-3 py-2 font-display text-sm font-black text-black">{notice}</p>}
+      {data.status === "saiu" && (
+        <p role="status" className="mt-2 flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 font-display text-sm font-black text-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
+          <Bike size={18} /> Seu pedido saiu para entrega!{data.courierName ? ` Motoboy: ${data.courierName}.` : ""}{data.dispatchedAt ? ` Saiu às ${new Date(data.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.` : ""}
+        </p>
+      )}
+      {finalBad ? (
+        <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 font-semibold text-red-700 dark:bg-red-950 dark:text-red-200">Pedido {data.status === "recusado" ? "recusado" : "cancelado"} pela loja.{data.refusalReason ? ` Motivo: ${data.refusalReason}` : ""}</p>
+      ) : (
+        <ol className="mt-3 space-y-2">
+          {steps.map((s, i) => (
+            <li key={s} className={`flex items-center gap-2 font-display font-bold ${i <= currentIdx ? "text-[var(--text)]" : "text-[var(--dim)] opacity-60"}`}>
+              <span className={`flex h-6 w-6 items-center justify-center rounded-full text-xs ${i < currentIdx ? "bg-emerald-500 text-white" : i === currentIdx ? "bg-[var(--accent)] text-white" : "bg-[var(--surface-alt)]"}`}>{i < currentIdx ? <Check size={14} /> : i + 1}</span>
+              {ORDER_STATUS.find((x) => x.key === s)?.label}
+              {i === currentIdx && <span className="text-xs font-black text-[var(--accent)]">agora</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+      <ul className="mt-3 space-y-1 border-t border-[var(--border)] pt-2 text-sm">
+        {data.lines.map((l, i) => (<li key={i}>{l.qty}x {l.itemName}{l.optionsText && <em className="block text-xs font-semibold text-[var(--accent)]">{l.optionsText}</em>}</li>))}
+      </ul>
+      {data.status === "entregue" && (
+        <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] p-3">
+          {data.reviewStars !== null && !rateMsg ? (
+            <p className="text-sm font-bold">Você avaliou este pedido com {data.reviewStars} {data.reviewStars === 1 ? "estrela" : "estrelas"}. Obrigado!</p>
+          ) : (
+            <>
+              <p className="font-display font-black">Como foi seu pedido?</p>
+              <div className="mt-1.5 flex gap-1" role="radiogroup" aria-label="Avaliar o pedido de 1 a 5 estrelas">
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <button key={n} type="button" role="radio" aria-checked={stars === n} aria-label={`${n} ${n === 1 ? "estrela" : "estrelas"}`} onClick={() => setStars(n)} className="flex h-11 w-11 items-center justify-center rounded-full border border-[var(--border)] bg-white">
+                    <Star size={24} className={n <= stars ? "text-amber-500" : "text-[#c9c9c2]"} fill={n <= stars ? "currentColor" : "none"} />
+                  </button>
+                ))}
+              </div>
+              <label htmlFor={`rate-comment-${orderId}`} className={labelCls}>Comentário (opcional)</label>
+              <input id={`rate-comment-${orderId}`} {...FIELDS.rateOrder.comment} className={inputCls} value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Ex.: chegou quentinho e rápido" />
+              {rateMsg && <p role="status" className="mt-2 text-sm font-semibold">{rateMsg}</p>}
+              <button type="button" disabled={rate.isPending} onClick={() => { if (stars < 1) { setRateMsg("Toque nas estrelas para dar a nota primeiro."); return; } rate.mutate(); }} className={`${btnPrimary} mt-2 w-full`}>
+                {rate.isPending ? "Enviando avaliação…" : "Enviar avaliação"}
+              </button>
+            </>
+          )}
+          {data.reviewStars !== null && rateMsg && <p role="status" className="text-sm font-bold">{rateMsg}</p>}
+        </div>
+      )}
+      <p className="mt-3 text-xs text-[var(--dim)]">Esta tela atualiza sozinha a cada poucos segundos — não precisa recarregar. Notificação push fora do aplicativo ainda não está ativa no MaiaFood; o aviso aparece aqui dentro, na hora da mudança.</p>
+    </div>
+  );
+}
+
+/* ------------------------------- Motoboy ------------------------------- */
+
+const LS_COURIER_KEY = "maia-food:courier-session";
+type CourierSession = { courierId: number; password: string };
+type CourierDelivery = ApiResponse<typeof api, "listCourierDeliveries">["deliveries"][number];
+
+function readCourierSession(): CourierSession | null {
+  try {
+    const raw = window.localStorage.getItem(LS_COURIER_KEY);
+    if (!raw) return null;
+    const j = JSON.parse(raw) as { courierId?: number; password?: string; accessCode?: string };
+    // Sessões antigas guardavam a senha no campo accessCode (era o código de acesso).
+    const password = j.password ?? j.accessCode ?? "";
+    return j.courierId && j.courierId > 0 && password ? { courierId: j.courierId, password } : null;
+  } catch { return null; }
+}
+
+function CourierDeliveryCard({ delivery, session, first, position, total, onMoveUp, onMoveDown }: { delivery: CourierDelivery; session: CourierSession; first: boolean; position: number; total: number; onMoveUp?: () => void; onMoveDown?: () => void }) {
+  const qc = useQueryClient();
+  const [showProblem, setShowProblem] = useState(false);
+  const [problemType, setProblemType] = useState("Cliente ausente");
+  const [problemDetail, setProblemDetail] = useState("");
+  const [msg, setMsg] = useState("");
+  const inv = () => qc.invalidateQueries({ queryKey: ["courier-deliveries", session.courierId] });
+  const confirm = useMutation({
+    mutationFn: async () => api.courierConfirmDelivery({ courierId: session.courierId, password: session.password, orderId: delivery.id }),
+    onSuccess: inv,
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível confirmar a entrega."),
+  });
+  const report = useMutation({
+    mutationFn: async () => api.courierReportProblem({ courierId: session.courierId, password: session.password, orderId: delivery.id, problem: problemDetail.trim() ? `${problemType}: ${problemDetail.trim()}` : problemType }),
+    onSuccess: () => { setShowProblem(false); setMsg(""); inv(); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível avisar a loja."),
+  });
+  const phoneDigits = delivery.customerPhone.replace(/\D/g, "");
+  const mapsUrl = delivery.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(delivery.address)}` : "";
+  return (
+    <article className={`rounded-3xl border-2 bg-[var(--surface)] p-4 ${first ? "border-[var(--accent)] shadow-lg" : "border-[var(--border)]"}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="font-display text-xl font-black">Pedido #{delivery.id}</h3>
+        {first && <span className="rounded-full bg-[var(--accent)] px-3 py-1 text-xs font-black text-white">PRÓXIMA ENTREGA</span>}
+        {delivery.dispatchedAt && <span className="ml-auto text-sm text-[var(--dim)]">Saiu às {new Date(delivery.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>}
+      </div>
+      {total > 1 && (
+        <div className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="text-xs font-black uppercase tracking-wide text-[var(--dim)]">{position}ª entrega da sua rota</span>
+          <span className="ml-auto flex gap-1.5">
+            <button type="button" aria-label={`Subir o pedido ${delivery.id} na minha rota`} disabled={!onMoveUp} onClick={onMoveUp} className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-black disabled:opacity-40"><ChevronUp size={14} /> Subir</button>
+            <button type="button" aria-label={`Descer o pedido ${delivery.id} na minha rota`} disabled={!onMoveDown} onClick={onMoveDown} className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-black disabled:opacity-40"><ChevronDown size={14} /> Descer</button>
+          </span>
+        </div>
+      )}
+      <p className="mt-2 font-display text-lg font-bold leading-tight">{delivery.customerName}</p>
+      {delivery.address
+        ? <p className="mt-0.5 flex items-start gap-1.5 text-base"><MapPin size={18} className="mt-0.5 shrink-0 text-[var(--accent)]" /> {delivery.address}</p>
+        : <p className="mt-0.5 text-base text-[var(--dim)]">Sem endereço (retirada/entrega combinada com a loja).</p>}
+      {delivery.notes && <p className="mt-1 text-sm text-[var(--dim)]">Obs do pedido: {delivery.notes}</p>}
+      <ul className="mt-3 space-y-1 border-t border-[var(--border)] pt-2 text-sm">
+        {delivery.lines.map((l, i) => (<li key={i}>{l.qty}x {l.itemName}{l.optionsText && <em className="block text-xs font-semibold text-[var(--accent)]">{l.optionsText}</em>}</li>))}
+      </ul>
+      <p className="mt-3 rounded-xl bg-[var(--surface-alt)] px-3 py-2 font-display text-base font-black">
+        {delivery.paid
+          ? <>Já pago no {delivery.paymentMethod} — nada a receber</>
+          : <>Receber {fmt(delivery.totalCents)} · {delivery.paymentMethod}{delivery.changeForCents != null && delivery.changeForCents > 0 ? ` · troco para ${fmt(delivery.changeForCents)}` : ""}</>}
+      </p>
+      {delivery.deliveryProblem && <p role="status" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-bold text-amber-900 dark:bg-amber-950 dark:text-amber-100">Problema avisado para a loja: {delivery.deliveryProblem}</p>}
+      <div className="mt-3 grid grid-cols-3 gap-2">
+        {phoneDigits
+          ? <a href={`tel:+${waIntlPhone(phoneDigits)}`} className={btnGhost}><Phone size={16} /> Ligar</a>
+          : <span className={`${btnGhost} opacity-50`} aria-disabled="true"><Phone size={16} /> Ligar</span>}
+        {phoneDigits
+          ? <a href={`https://wa.me/${waIntlPhone(phoneDigits)}?text=${encodeURIComponent(`Olá, ${delivery.customerName.split(" ")[0]}! Sou o motoboy da entrega do seu pedido #${delivery.id} e já estou a caminho.`)}`} target="_blank" rel="noreferrer" className={btnGhost}><MessageCircle size={16} /> WhatsApp</a>
+          : <span className={`${btnGhost} opacity-50`} aria-disabled="true"><MessageCircle size={16} /> WhatsApp</span>}
+        {mapsUrl
+          ? <a href={mapsUrl} target="_blank" rel="noreferrer" className={btnGhost}><MapPin size={16} /> Mapa</a>
+          : <span className={`${btnGhost} opacity-50`} aria-disabled="true"><MapPin size={16} /> Mapa</span>}
+      </div>
+      {msg && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{msg}</p>}
+      <button type="button" disabled={confirm.isPending} onClick={() => { setMsg(""); confirm.mutate(); }} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 px-5 py-4 font-display text-lg font-black text-white disabled:opacity-50">
+        <Check size={22} /> {confirm.isPending ? "Confirmando…" : "Confirmar entrega"}
+      </button>
+      {!showProblem ? (
+        <button type="button" onClick={() => setShowProblem(true)} className="mt-2 w-full rounded-xl border border-amber-300 px-4 py-2.5 font-display text-sm font-bold text-amber-700 dark:text-amber-300">Tive um problema nesta entrega</button>
+      ) : (
+        <div className="mt-2 rounded-xl border border-amber-300 p-3">
+          <label htmlFor={`prob-type-${delivery.id}`} className={labelCls}>O que aconteceu?</label>
+          <select id={`prob-type-${delivery.id}`} className={inputCls} value={problemType} onChange={(e) => setProblemType(e.target.value)}>
+            <option>Cliente ausente</option>
+            <option>Endereço errado</option>
+            <option>Cliente não atende o telefone</option>
+            <option>Outro problema</option>
+          </select>
+          <label htmlFor={`prob-detail-${delivery.id}`} className={`${labelCls} mt-2`}>Detalhe (opcional)</label>
+          <input id={`prob-detail-${delivery.id}`} {...FIELDS.courierReportProblem.problem} className={inputCls} value={problemDetail} onChange={(e) => setProblemDetail(e.target.value)} placeholder="Ex.: portão fechado, ninguém atende" />
+          <div className="mt-2 flex gap-2">
+            <button type="button" disabled={report.isPending} onClick={() => { setMsg(""); report.mutate(); }} className="flex-1 rounded-xl bg-amber-500 px-4 py-2.5 font-display font-bold text-white disabled:opacity-50">{report.isPending ? "Avisando…" : "Avisar a loja"}</button>
+            <button type="button" onClick={() => setShowProblem(false)} className={btnGhost}>Voltar</button>
+          </div>
+        </div>
+      )}
+    </article>
+  );
+}
+
+function CourierView() {
+  const [session, setSession] = useState<CourierSession | null>(() => readCourierSession());
+  const [checkingSaved, setCheckingSaved] = useState<boolean>(() => readCourierSession() === null);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [loginErr, setLoginErr] = useState("");
+  const [entering, setEntering] = useState(false);
+  const resumedRef = useRef(false);
+
+  // Sem sessão no armazenamento comum, tenta reabrir a sessão salva: primeiro a
+  // amarrada à CONTA de quem está usando (o servidor identifica a pessoa pelo
+  // próprio Muse — não depende de nada guardado no aparelho, então vale mesmo
+  // com o armazenamento do celular zerado); depois o token durável do aparelho.
+  // Fechar o app NÃO desloga o motoboy.
+  useEffect(() => {
+    if (session) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const v = await api.getViewerSession({});
+        if (cancelled) return;
+        if (v.courierId && v.courierCredential) {
+          resumedRef.current = true;
+          const s = { courierId: v.courierId, password: v.courierCredential };
+          try { window.localStorage.setItem(LS_COURIER_KEY, JSON.stringify(s)); } catch { /* armazenamento indisponível */ }
+          setSession(s);
+          return;
+        }
+      } catch { /* sem rede agora: tenta o token guardado no aparelho */ }
+      if (cancelled) return;
+      const token = await readSessionToken("courier");
+      if (!token) { if (!cancelled) setCheckingSaved(false); return; }
+      try {
+        const r = await api.resumeCourierSession({ deviceKey: getDeviceKey(), token });
+        if (cancelled) return;
+        if (r.courierId && r.credential) {
+          resumedRef.current = true;
+          const s = { courierId: r.courierId, password: r.credential };
+          try { window.localStorage.setItem(LS_COURIER_KEY, JSON.stringify(s)); } catch { /* armazenamento indisponível */ }
+          setSession(s);
+          return;
+        }
+        // O servidor não reconheceu a sessão salva (saiu em outro momento, a loja
+        // trocou a senha ou desativou o cadastro): limpa o token e mostra o login.
+        saveSessionToken("courier", "");
+      } catch { /* sem rede agora: mostra o login; a sessão salva continua guardada no aparelho */ }
+      if (!cancelled) setCheckingSaved(false);
+    })();
+    return () => { cancelled = true; };
+  }, [session]);
+
+  const loginAndSave = async (e: FormEvent) => {
+    e.preventDefault();
+    setLoginErr("");
+    setEntering(true);
+    try {
+      const r = await api.courierLogin({ email: email.trim(), password: password.trim() });
+      const s = { courierId: r.courierId, password: password.trim() };
+      try { window.localStorage.setItem(LS_COURIER_KEY, JSON.stringify(s)); } catch { /* armazenamento indisponível */ }
+      setSession(s);
+      // Deixa a sessão durável gravada: fechar e reabrir o app volta direto para as entregas.
+      try {
+        const rem = await api.rememberCourierSession({ deviceKey: getDeviceKey(), courierId: r.courierId, password: password.trim() });
+        saveSessionToken("courier", rem.token);
+      } catch { /* a sessão deste aparelho continua valendo no armazenamento comum */ }
+    } catch (err) {
+      setLoginErr(err instanceof Error ? err.message : "Não foi possível entrar. Confira seu e-mail e senha com a loja.");
+    } finally {
+      setEntering(false);
+    }
+  };
+  const clearLocalSession = useCallback(() => {
+    try { window.localStorage.removeItem(LS_COURIER_KEY); } catch { /* armazenamento indisponível */ }
+    setSession(null);
+  }, []);
+  const logout = useCallback(() => {
+    // Sair é a ÚNICA coisa que encerra a sessão do motoboy: apaga o token do aparelho e do servidor.
+    clearLocalSession();
+    void (async () => {
+      const token = await readSessionToken("courier");
+      saveSessionToken("courier", "");
+      try { await api.forgetCourierSession({ deviceKey: getDeviceKey(), token }); } catch { /* o aparelho já esqueceu a sessão */ }
+    })();
+  }, [clearLocalSession]);
+  const handleInvalid = useCallback(() => {
+    setLoginErr("Sua sessão não vale mais (a loja trocou sua senha ou desativou seu cadastro). Entre de novo.");
+    // Se a sessão tinha acabado de ser reaberta pela sessão salva (da conta ou do
+    // token do aparelho) e mesmo assim não vale, ela é encerrada no servidor
+    // também — sem loop de tentar reabrir para sempre.
+    if (resumedRef.current) {
+      saveSessionToken("courier", "");
+      resumedRef.current = false;
+      void (async () => { try { await api.forgetCourierSession({ deviceKey: getDeviceKey(), token: "" }); } catch { /* o login aparece de qualquer jeito */ } })();
+    }
+    clearLocalSession();
+  }, [clearLocalSession]);
+
+  if (!session && checkingSaved) {
+    return (
+      <section className="mx-auto max-w-md pt-6">
+        <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Bike size={26} className="text-[var(--accent)]" /> Minhas entregas</h1>
+          <p className="mt-2 text-[var(--dim)]" role="status">Reabrindo a sua sessão salva neste aparelho…</p>
+        </div>
+      </section>
+    );
+  }
+
+  if (!session) {
+    return (
+      <section className="mx-auto max-w-md pt-6">
+        <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Bike size={26} className="text-[var(--accent)]" /> Sou motoboy — entrar</h1>
+          <p className="mt-1 text-sm text-[var(--dim)]">Entre com o seu e-mail e a sua senha — a conta que a sua loja criou para você em Configurações &gt; Motoboys. Você cai direto no seu painel, e aqui só aparecem as entregas despachadas para você. Depois de entrar, você fica conectado neste aparelho: ao abrir de novo, cai direto nas suas entregas, sem pedir a senha de novo — só sai se tocar em Sair.</p>
+          <form className="mt-4 grid gap-3" onSubmit={(e) => { void loginAndSave(e); }}>
+            <div><label htmlFor="courier-email" className={labelCls}>Seu e-mail</label><input id="courier-email" {...FIELDS.courierLogin.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: voce@email.com.br" autoComplete="email" /></div>
+            <div><label htmlFor="courier-password" className={labelCls}>Sua senha</label><input id="courier-password" {...FIELDS.courierLogin.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="A senha do seu cadastro" autoComplete="current-password" /></div>
+            {loginErr && <p role="alert" className="text-sm font-semibold text-red-600">{loginErr}</p>}
+            <button type="submit" disabled={entering} className={`${btnPrimary} py-3`}>{entering ? "Entrando…" : "Entrar nas minhas entregas"}</button>
+          </form>
+          <p className="mt-3 text-xs text-[var(--dim)]">Ainda não tem conta? Peça para a loja cadastrar você em Configurações &gt; Motoboys — leva menos de um minuto. Cadastro antigo, feito só com código? Digite seu telefone no lugar do e-mail e o código antigo como senha — e peça para a loja completar seu e-mail no cadastro.</p>
+        </div>
+      </section>
+    );
+  }
+
+  return <CourierDeliveries session={session} onLogout={logout} onInvalid={handleInvalid} />;
+}
+
+function CourierDeliveries({ session, onLogout, onInvalid }: { session: CourierSession; onLogout: () => void; onInvalid: () => void }) {
+  const deliveries = useQuery({
+    queryKey: ["courier-deliveries", session.courierId],
+    queryFn: () => api.listCourierDeliveries({ courierId: session.courierId, password: session.password }),
+    refetchInterval: 5000,
+  });
+  const orderKey = `maia-food:courier-order-${session.courierId}`;
+  const [customOrder, setCustomOrder] = useState<number[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(orderKey);
+      const arr = raw ? (JSON.parse(raw) as unknown) : [];
+      return Array.isArray(arr) ? arr.filter((n): n is number => typeof n === "number") : [];
+    } catch { return []; }
+  });
+  const [dragId, setDragId] = useState<number | null>(null);
+  useEffect(() => { if (deliveries.error) onInvalid(); }, [deliveries.error, onInvalid]);
+
+  const serverList = deliveries.data?.deliveries ?? [];
+  // TODAS as entregas dele de uma vez: a ordem dele (customOrder) manda; entregas novas
+  // despachadas entram no fim, sem apagar nem reordenar as que já estavam na lista.
+  const list = useMemo(() => {
+    const byId = new Map(serverList.map((d) => [d.id, d]));
+    const ordered: CourierDelivery[] = [];
+    for (const id of customOrder) { const d = byId.get(id); if (d) { ordered.push(d); byId.delete(id); } }
+    for (const d of serverList) if (byId.has(d.id)) ordered.push(d);
+    return ordered;
+  }, [serverList, customOrder]);
+
+  const saveOrder = (ids: number[]) => {
+    setCustomOrder(ids);
+    try { window.localStorage.setItem(orderKey, JSON.stringify(ids)); } catch { /* armazenamento indisponível */ }
+  };
+  const move = (id: number, dir: -1 | 1) => {
+    const ids = list.map((d) => d.id);
+    const i = ids.indexOf(id);
+    const j = i + dir;
+    if (i < 0 || j < 0 || j >= ids.length) return;
+    const a = ids[i]!;
+    ids[i] = ids[j]!;
+    ids[j] = a;
+    saveOrder(ids);
+  };
+  const dropOn = (targetId: number) => {
+    if (dragId === null || dragId === targetId) return;
+    const ids = list.map((d) => d.id);
+    const from = ids.indexOf(dragId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    ids.splice(from, 1);
+    ids.splice(to, 0, dragId);
+    saveOrder(ids);
+    setDragId(null);
+  };
+
+  return (
+    <section className="mx-auto max-w-2xl pt-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Bike size={26} className="text-[var(--accent)]" /> Minhas entregas</h1>
+        <button type="button" onClick={onLogout} className="ml-auto text-sm font-semibold text-[var(--dim)] underline underline-offset-2">Sair</button>
+      </div>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {deliveries.data ? <>{deliveries.data.courierName} · {deliveries.data.storeName} · hoje você já entregou <strong className="text-[var(--text)]">{deliveries.data.deliveredTodayCount}</strong> {deliveries.data.deliveredTodayCount === 1 ? "pedido" : "pedidos"}. A lista atualiza sozinha quando a loja despacha.</> : "Carregando suas entregas…"}
+      </p>
+      {deliveries.isPending && <p className="mt-6 text-[var(--dim)]">Buscando suas entregas…</p>}
+      {!deliveries.isPending && list.length === 0 && (
+        <p className="mt-6 rounded-3xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhuma entrega para você agora. Quando a loja despachar um pedido para você, ele aparece aqui na hora.</p>
+      )}
+      {list.length === 1 && (
+        <p className="mt-3 text-sm text-[var(--dim)]">Quando a loja despachar mais entregas para você, elas entram nesta mesma lista — todas de uma vez, sem esconder esta.</p>
+      )}
+      {list.length > 1 && (
+        <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] px-4 py-3 text-sm">
+          <p><strong>Todas as suas {list.length} entregas estão aqui, de uma vez</strong> — nenhuma fica escondida.</p>
+          <p className="mt-1">A ordem inicial é a ordem em que a loja despachou: a 1ª é a próxima sugerida. Ainda não há cálculo de distância, então monte o seu caminho: toque em <strong>Subir</strong>/<strong>Descer</strong> em cada entrega (ou arraste no computador) para deixar as de perto juntas e a mais longe por último. Você pode confirmar a entrega de qualquer uma, em qualquer ordem. Entrega nova que a loja despachar entra no fim da lista, sem mexer na sua ordem.</p>
+        </div>
+      )}
+      <div className="mt-4 grid gap-4 pb-6">
+        {list.map((d, i) => (
+          <div key={d.id} draggable onDragStart={() => setDragId(d.id)} onDragEnd={() => setDragId(null)} onDragOver={(e) => e.preventDefault()} onDrop={() => dropOn(d.id)} className={dragId === d.id ? "opacity-60" : ""}>
+            <CourierDeliveryCard delivery={d} session={session} first={i === 0} position={i + 1} total={list.length} onMoveUp={i > 0 ? () => move(d.id, -1) : undefined} onMoveDown={i < list.length - 1 ? () => move(d.id, 1) : undefined} />
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/* ------------------------------- Rede social ------------------------------- */
+
+type SocialPost = ApiResponse<typeof api, "listSocialFeed">["posts"][number];
+
+export function SocialPostCard({ post, deviceKey, onOpenStore, adminRemove }: { post: SocialPost; deviceKey: string; onOpenStore?: (id: number) => void; adminRemove?: boolean }) {
+  const qc = useQueryClient();
+  const [author, setAuthor] = useState(() => { try { return window.localStorage.getItem("maia-food:customer-name") ?? ""; } catch { return ""; } });
+  const [comment, setComment] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [err, setErr] = useState("");
+  const inv = () => qc.invalidateQueries({ queryKey: ["social-feed"] });
+  const like = useMutation({ mutationFn: async () => api.toggleSocialLike({ postId: post.id, deviceKey }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
+  const follow = useMutation({ mutationFn: async () => api.toggleSocialFollow({ storeId: post.storeId, deviceKey }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
+  const addComment = useMutation({ mutationFn: async () => api.addSocialComment({ postId: post.id, authorName: author.trim() || "Cliente", text: comment.trim() }), onSuccess: () => { setComment(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
+  const remove = useMutation({ mutationFn: async () => api.deleteSocialPost({ id: post.id }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
+  const kindLabel = post.kind === "promocao" ? "Promoção" : post.kind === "novidade" ? "Novidade" : post.kind === "video" ? "Vídeo" : "Foto";
+  const shareText = encodeURIComponent(`${post.storeName} no MaiaFood: ${post.text || kindLabel}${post.couponCode ? ` · Cupom: ${post.couponCode}` : ""}`);
+  return (
+    <article className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={() => onOpenStore?.(post.storeId)} className="font-display font-black underline-offset-2 hover:underline">{post.storeName}</button>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${post.kind === "promocao" ? "bg-[var(--gold)] text-black" : "bg-[var(--surface-alt)]"}`}>{kindLabel}{post.isOfferToday && post.kind === "promocao" ? " · oferta do dia" : ""}</span>
+        <span className="ml-auto text-xs text-[var(--dim)]">{post.followerCount} seguidores</span>
+        <button type="button" disabled={follow.isPending} onClick={() => follow.mutate()} className={`rounded-full px-3 py-1.5 text-xs font-black ${post.following ? "bg-[var(--surface-alt)]" : "bg-[var(--accent)] text-[var(--on-accent)]"}`}>{post.following ? "Seguindo" : "Seguir"}</button>
+      </div>
+      {post.imageUrl && <img src={post.imageUrl} alt={`Publicação de ${post.storeName}`} className="mt-3 max-h-80 w-full rounded-2xl object-cover" loading="lazy" />}
+      {post.videoUrl && <p className="mt-3"><a href={post.videoUrl} target="_blank" rel="noreferrer" className="font-semibold text-[var(--accent)] underline underline-offset-2">Assistir ao vídeo da publicação</a> <span className="text-xs text-[var(--dim)]">(abre o link do vídeo)</span></p>}
+      {post.text && <p className="mt-3 whitespace-pre-wrap">{post.text}</p>}
+      {post.itemName && <p className="mt-2 text-sm font-semibold">Produto do cardápio: {post.itemName}</p>}
+      {post.couponCode && (
+        <p className="mt-2 flex flex-wrap items-center gap-2">
+          <span className="rounded-lg bg-[var(--gold)] px-2.5 py-1 font-display text-sm font-black text-black">Cupom: {post.couponCode}</span>
+          <span className="text-xs text-[var(--dim)]">Use este código no carrinho desta loja.</span>
+        </p>
+      )}
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <button type="button" disabled={like.isPending} onClick={() => like.mutate()} aria-pressed={post.liked} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 text-sm font-bold ${post.liked ? "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300" : "border border-[var(--border)]"}`}>
+          <Heart size={16} fill={post.liked ? "currentColor" : "none"} /> {post.likeCount}
+        </button>
+        <button type="button" onClick={() => { void copyTextToClipboard(storeFullLink(post.storeSlug)).then((ok) => setCopied(ok)); }} className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-sm font-bold"><Share2 size={15} /> {copied ? "Link copiado!" : "Compartilhar"}</button>
+        <a href={`https://wa.me/?text=${shareText}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] px-3 py-2 text-sm font-bold"><Send size={15} /> WhatsApp</a>
+        {onOpenStore && <button type="button" onClick={() => onOpenStore(post.storeId)} className="rounded-full bg-[var(--ink)] px-3 py-2 text-sm font-bold text-[var(--on-ink)]">Ver a loja</button>}
+        {adminRemove && <button type="button" disabled={remove.isPending} onClick={() => remove.mutate()} className="rounded-full border border-red-300 px-3 py-2 text-sm font-bold text-red-700">Remover (admin)</button>}
+      </div>
+      {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+      <div className="mt-3 space-y-2 border-t border-[var(--border)] pt-3">
+        {post.comments.map((c) => (<p key={c.id} className="text-sm"><strong>{c.authorName}:</strong> {c.text}</p>))}
+        <div className="flex flex-wrap gap-2">
+          <input aria-label="Seu nome para comentar" {...FIELDS.addSocialComment.authorName} className="w-36 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-sm" placeholder="Seu nome" value={author} onChange={(e) => { setAuthor(e.target.value); try { window.localStorage.setItem("maia-food:customer-name", e.target.value); } catch { /* ignore */ } }} />
+          <input aria-label={`Comentar na publicação de ${post.storeName}`} {...FIELDS.addSocialComment.text} className="min-w-44 flex-1 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-2 text-sm" placeholder="Escreva um comentário…" value={comment} onChange={(e) => setComment(e.target.value)} />
+          <button type="button" disabled={!comment.trim() || addComment.isPending} onClick={() => addComment.mutate()} className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-bold text-[var(--on-accent)] disabled:opacity-40">Comentar</button>
+        </div>
+      </div>
+    </article>
+  );
+}
+
+export function SocialFeedView({ onLoja }: { onLoja: (id: number) => void }) {
+  const deviceKey = useMemo(() => getDeviceKey(), []);
+  const feed = useQuery({ queryKey: ["social-feed", deviceKey], queryFn: () => api.listSocialFeed({ deviceKey }), refetchInterval: 20000 });
+  const [notifOn, setNotifOn] = useState(() => { try { return window.localStorage.getItem("maia-food:social-notif") !== "off"; } catch { return true; } });
+  const posts = feed.data?.posts ?? [];
+  const offers = posts.filter((p) => p.isOfferToday);
+  const news = posts.filter((p) => p.following && (p.kind === "promocao" || p.kind === "novidade"));
+  return (
+    <div className="pt-4">
+      <h1 className="font-display text-3xl font-black">Rede social do MaiaFood</h1>
+      <p className="mt-1 max-w-2xl text-[var(--dim)]">Fotos, vídeos, promoções e novidades dos restaurantes. Siga suas lojas favoritas para ver as novidades delas primeiro.</p>
+      <label className="mt-4 flex max-w-md cursor-pointer items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+        <span className="font-display text-sm font-bold">Avisar novidades das lojas que sigo (aqui no app)</span>
+        <input type="checkbox" checked={notifOn} onChange={(e) => { setNotifOn(e.target.checked); try { window.localStorage.setItem("maia-food:social-notif", e.target.checked ? "on" : "off"); } catch { /* ignore */ } }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" aria-label="Receber avisos de novidades das lojas seguidas" />
+      </label>
+      {feed.isPending && <p className="mt-6 text-[var(--dim)]">Carregando o feed…</p>}
+      {offers.length > 0 && (
+        <section className="mt-6">
+          <h2 className="font-display text-2xl font-black">Ofertas do dia</h2>
+          <div className="mt-3 grid gap-4 lg:grid-cols-2">{offers.map((p) => (<SocialPostCard key={p.id} post={p} deviceKey={deviceKey} onOpenStore={onLoja} />))}</div>
+        </section>
+      )}
+      {notifOn && news.length > 0 && (
+        <section className="mt-6">
+          <h2 className="font-display text-2xl font-black">Novidades das lojas que você segue</h2>
+          <div className="mt-3 grid gap-4 lg:grid-cols-2">{news.slice(0, 4).map((p) => (<SocialPostCard key={p.id} post={p} deviceKey={deviceKey} onOpenStore={onLoja} />))}</div>
+        </section>
+      )}
+      <section className="mt-6">
+        <h2 className="font-display text-2xl font-black">Feed</h2>
+        {!feed.isPending && posts.length === 0 && <p className="mt-3 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Ainda não há publicações. Quando um restaurante aprovado publicar uma foto, promoção ou novidade, aparece aqui.</p>}
+        <div className="mt-3 grid gap-4 lg:grid-cols-2">{posts.map((p) => (<SocialPostCard key={p.id} post={p} deviceKey={deviceKey} onOpenStore={onLoja} />))}</div>
+      </section>
+    </div>
+  );
+}
+
+export function SocialStoreTab({ storeId, store, menu }: { storeId: number; store: Store; menu: Menu | undefined }) {
+  const qc = useQueryClient();
+  const deviceKey = useMemo(() => getDeviceKey(), []);
+  const feed = useQuery({ queryKey: ["social-feed", deviceKey], queryFn: () => api.listSocialFeed({ deviceKey }) });
+  const coupons = useQuery({ queryKey: ["coupons", storeId], queryFn: () => api.listCoupons({ storeId }) });
+  const [kind, setKind] = useState<"foto" | "video" | "promocao" | "novidade">("promocao");
+  const [text, setText] = useState("");
+  const [videoUrl, setVideoUrl] = useState("");
+  const [imageKey, setImageKey] = useState<string | null>(null);
+  const [imageUrl, setImageUrl] = useState<string | null>(null);
+  const [itemId, setItemId] = useState<number | null>(null);
+  const [couponCode, setCouponCode] = useState("");
+  const [msg, setMsg] = useState("");
+  const inv = () => qc.invalidateQueries({ queryKey: ["social-feed"] });
+  const publish = useMutation({
+    mutationFn: async () => api.createSocialPost({ storeId, kind, text: text.trim(), imageKey, videoUrl: videoUrl.trim(), itemId, couponCode: couponCode.trim() }),
+    onSuccess: () => { setText(""); setVideoUrl(""); setImageKey(null); setImageUrl(null); setItemId(null); setCouponCode(""); setMsg("Publicado! Já aparece no feed e no perfil da sua loja."); inv(); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível publicar."),
+  });
+  const removePost = useMutation({ mutationFn: async (id: number) => api.deleteSocialPost({ id, storeId }), onSuccess: inv, onError: (e) => setMsg(e instanceof Error ? e.message : "Erro ao remover.") });
+  const removeComment = useMutation({ mutationFn: async (id: number) => api.deleteSocialComment({ id }), onSuccess: inv, onError: (e) => setMsg(e instanceof Error ? e.message : "Erro ao remover comentário.") });
+  const onPhoto = async (file: File | undefined) => {
+    if (!file) return;
+    try { const { dataBase64, mimeType } = await preparePhotoUpload(file); const r = await api.uploadItemImage({ dataBase64, mimeType, storeId }); setImageKey(r.imageKey); setImageUrl(r.imageUrl); setMsg(""); }
+    catch (e) { setMsg(e instanceof Error ? e.message : "Não foi possível enviar a foto. Tente de novo."); }
+  };
+  const myPosts = (feed.data?.posts ?? []).filter((p) => p.storeId === storeId);
+  const allItems = (menu?.categories ?? []).flatMap((c) => c.items.filter((i) => !i.deleted));
+  return (
+    <section className="mt-5">
+      <p className="text-sm text-[var(--dim)]">Publique para seus clientes no feed do MaiaFood. Seguidores: <strong className="text-[var(--text)]">{myPosts[0]?.followerCount ?? 0}</strong>. Vídeo nesta etapa é por link (cole o link de um vídeo curto, até ~60 segundos) — upload de vídeo direto entra depois.</p>
+      {store.approvalStatus !== "aprovada" && <p className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">Sua loja ainda não foi aprovada — as publicações abrem depois da aprovação do Maia Food.</p>}
+      <div className="mt-4 grid gap-3 rounded-2xl border border-[var(--border)] bg-white p-4">
+        <div>
+          <label htmlFor="soc-kind" className={labelCls}>Tipo da publicação</label>
+          <select id="soc-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+            <option value="promocao">Promoção</option>
+            <option value="novidade">Novidade</option>
+            <option value="foto">Foto</option>
+            <option value="video">Vídeo (link)</option>
+          </select>
+        </div>
+        <div>
+          <label htmlFor="soc-text" className={labelCls}>Texto da publicação</label>
+          <textarea id="soc-text" {...FIELDS.createSocialPost.text} className={inputCls} rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder="Ex.: Hoje tem combo com 20% de desconto até às 22h!" />
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="soc-photo" className={labelCls}>Foto (opcional)</label>
+            <input id="soc-photo" type="file" accept="image/*" className={inputCls} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void onPhoto(f); }} />
+            {imageUrl && <img src={imageUrl} alt="Foto da publicação" className="mt-2 h-32 w-full rounded-xl object-cover" />}
+          </div>
+          <div>
+            <label htmlFor="soc-video" className={labelCls}>Link do vídeo (opcional)</label>
+            <input id="soc-video" {...FIELDS.createSocialPost.videoUrl} className={inputCls} value={videoUrl} onChange={(e) => setVideoUrl(e.target.value)} placeholder="https://…" />
+          </div>
+          <div>
+            <label htmlFor="soc-item" className={labelCls}>Ligar a um produto do cardápio (opcional)</label>
+            <select id="soc-item" className={inputCls} value={itemId ?? ""} onChange={(e) => setItemId(e.target.value ? Number(e.target.value) : null)}>
+              <option value="">Nenhum</option>
+              {allItems.map((i) => (<option key={i.id} value={i.id}>{i.name}</option>))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="soc-coupon" className={labelCls}>Cupom da loja (opcional)</label>
+            <select id="soc-coupon" className={inputCls} value={couponCode} onChange={(e) => setCouponCode(e.target.value)}>
+              <option value="">Nenhum</option>
+              {(coupons.data?.coupons ?? []).filter((c) => c.active).map((c) => (<option key={c.id} value={c.code}>{c.code}</option>))}
+            </select>
+          </div>
+        </div>
+        {msg && <p role="status" className="text-sm font-semibold">{msg}</p>}
+        <button type="button" disabled={publish.isPending || store.approvalStatus !== "aprovada"} onClick={() => publish.mutate()} className={btnPrimary}>Publicar agora</button>
+      </div>
+      <h3 className="mt-6 font-display text-lg font-black">Minhas publicações</h3>
+      {myPosts.length === 0 && <p className="mt-2 text-sm text-[var(--dim)]">Nenhuma publicação ainda.</p>}
+      <div className="mt-3 grid gap-4">
+        {myPosts.map((p) => (
+          <div key={p.id} className="grid gap-2">
+            <SocialPostCard post={p} deviceKey={deviceKey} />
+            <div className="flex flex-wrap gap-2">
+              <button type="button" disabled={removePost.isPending} onClick={() => removePost.mutate(p.id)} className="rounded-lg border border-red-300 px-3 py-2 text-sm font-bold text-red-700">Excluir publicação</button>
+              {p.comments.map((c) => (<button key={c.id} type="button" disabled={removeComment.isPending} onClick={() => removeComment.mutate(c.id)} className="rounded-lg border border-[var(--border)] px-3 py-2 text-xs font-bold">Remover comentário de {c.authorName}</button>))}
+            </div>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/* --------------------------------- Perfil ---------------------------------- */
+
+export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: () => void; onConfig: () => void }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState(store.name);
+  const [email, setEmail] = useState(store.email);
+  const [whatsapp, setWhatsapp] = useState(store.whatsapp);
+  const [taxId, setTaxId] = useState(store.taxId);
+  const [address, setAddress] = useState(store.address);
+  const [description, setDescription] = useState(store.description);
+  const [password, setPassword] = useState("");
+  const [password2, setPassword2] = useState("");
+  const [msg, setMsg] = useState("");
+  const saveProfile = useMutation({
+    mutationFn: async () => api.updateStoreSettingsFull({
+      storeId: store.id, name: name.trim(), description: description.trim(), whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: store.hours,
+      deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
+      prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
+      autoPrint: store.autoPrint, printerName: store.printerName, openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
+      loyaltyEnabled: store.loyaltyEnabled, cashbackPercent: store.cashbackPercent,
+    }),
+    onSuccess: () => { setMsg("Perfil salvo!"); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível salvar o perfil."),
+  });
+  const savePassword = useMutation({
+    mutationFn: async () => {
+      if (password.length < 4) throw new Error("A senha precisa de pelo menos 4 caracteres.");
+      if (password !== password2) throw new Error("As senhas não são iguais.");
+      return api.setStorePassword({ storeId: store.id, password });
+    },
+    onSuccess: () => { setPassword(""); setPassword2(""); setMsg("Senha salva! Use ela no próximo login."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível salvar a senha."),
+  });
+  const approvalLabel = store.approvalStatus === "aprovada" ? "Aprovada — aparece no marketplace e recebe pedidos" : store.approvalStatus === "aguardando" ? "Aguardando aprovação do Maia Food" : store.approvalStatus === "recusada" ? "Recusada pelo Maia Food" : "Suspensa no marketplace";
+  return (
+    <section className="mt-5 grid gap-4">
+      <div className="rounded-2xl border border-[var(--border)] bg-white p-4">
+        <p className="font-display font-black">Status da loja no marketplace</p>
+        <p className="mt-1 text-sm font-semibold">{approvalLabel}</p>
+        {store.approvalReason && <p className="mt-1 text-sm text-red-700">Motivo: {store.approvalReason}</p>}
+        <p className="mt-1 text-sm text-[var(--dim)]">Link da sua loja no MaiaFood: <strong className="text-[var(--text)]">{storeFullLink(store.slug)}</strong> — copie, compartilhe ou troque o final na tela Meu Link, no Início do painel.</p>
+      </div>
+      <form className="grid gap-3 rounded-2xl border border-[var(--border)] bg-white p-4" onSubmit={(e) => { e.preventDefault(); saveProfile.mutate(); }}>
+        <p className="font-display font-black">Dados do lojista e da loja</p>
+        <div><label htmlFor="pf-name" className={labelCls}>Nome da loja</label><input id="pf-name" {...FIELDS.updateStoreSettingsFull.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} /></div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><label htmlFor="pf-email" className={labelCls}>E-mail (login)</label><input id="pf-email" {...FIELDS.updateStoreSettingsFull.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} /></div>
+          <div><label htmlFor="pf-wa" className={labelCls}>WhatsApp da loja</label><input id="pf-wa" {...FIELDS.updateStoreSettingsFull.whatsapp} className={inputCls} value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} /></div>
+          <div><label htmlFor="pf-tax" className={labelCls}>CPF ou CNPJ</label><input id="pf-tax" {...FIELDS.updateStoreSettingsFull.taxId} className={inputCls} value={taxId} onChange={(e) => setTaxId(e.target.value)} /></div>
+          <div><label htmlFor="pf-addr" className={labelCls}>Endereço da loja</label><input id="pf-addr" {...FIELDS.updateStoreSettingsFull.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
+        </div>
+        <div><label htmlFor="pf-desc" className={labelCls}>Descrição da loja</label><input id="pf-desc" {...FIELDS.updateStoreSettingsFull.description} className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ex.: Lanches artesanais no bairro" /></div>
+        <button type="submit" disabled={saveProfile.isPending} className={btnPrimary}>Salvar perfil</button>
+      </form>
+      <form className="grid gap-3 rounded-2xl border border-[var(--border)] bg-white p-4" onSubmit={(e) => { e.preventDefault(); savePassword.mutate(); }}>
+        <p className="font-display font-black">{store.hasPassword ? "Trocar a senha" : "Criar a senha da loja"}</p>
+        {!store.hasPassword && <p className="text-sm text-[var(--dim)]">Sua loja foi criada antes da senha existir. Crie uma agora para proteger seu painel — o login passa a pedir e-mail/WhatsApp + senha.</p>}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><label htmlFor="pf-pass" className={labelCls}>Senha nova</label><input id="pf-pass" {...FIELDS.setStorePassword.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /></div>
+          <div><label htmlFor="pf-pass2" className={labelCls}>Repita a senha nova</label><input id="pf-pass2" type="password" className={inputCls} value={password2} onChange={(e) => setPassword2(e.target.value)} autoComplete="new-password" /></div>
+        </div>
+        <p className="text-xs text-[var(--dim)]">A senha fica guardada com hash no servidor — nunca em texto puro.</p>
+        <button type="submit" disabled={savePassword.isPending} className={btnPrimary}>{store.hasPassword ? "Salvar nova senha" : "Criar senha"}</button>
+      </form>
+      {msg && <p role="status" className="text-sm font-semibold">{msg}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={onConfig} className={btnGhost}>Abrir Configurações da loja</button>
+        {onExit && <button type="button" onClick={onExit} className={btnGhost}>Sair desta loja neste aparelho</button>}
+      </div>
+      <p className="text-xs text-[var(--dim)]">Você fica conectado neste aparelho: fechar o aplicativo e abrir de novo cai direto no seu painel, sem pedir e-mail e senha. Para trocar de loja, use o seletor “Trocar de loja” no topo do painel. Tocar em Sair desconecta só deste aparelho — sua loja, cardápio e pedidos continuam salvos.</p>
+    </section>
+  );
+}
+
+/* ------------------------- Fidelidade: pontos extras ----------------------- */
+
+export function LoyaltyPointsAdmin({ storeId, store }: { storeId: number; store: Store }) {
+  const qc = useQueryClient();
+  const admin = useQuery({ queryKey: ["loyalty-admin", storeId], queryFn: () => api.getLoyaltyAdmin({ storeId }) });
+  const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
+  const [mode, setMode] = useState(store.loyaltyPointsMode);
+  const [value, setValue] = useState(String(store.loyaltyPointsValue));
+  const [minOrder, setMinOrder] = useState((store.loyaltyMinOrderCents / 100).toFixed(2).replace(".", ","));
+  const [expiry, setExpiry] = useState(String(store.loyaltyExpiryDays));
+  const [msg, setMsg] = useState("");
+  const [rwName, setRwName] = useState("");
+  const [rwKind, setRwKind] = useState<"desconto_reais" | "desconto_percent" | "produto" | "cupom">("desconto_reais");
+  const [rwValue, setRwValue] = useState("");
+  const [rwPercent, setRwPercent] = useState("");
+  const [rwItem, setRwItem] = useState<number | null>(null);
+  const [rwCost, setRwCost] = useState("100");
+  const [lookupPhone, setLookupPhone] = useState("");
+  const [lookupDone, setLookupDone] = useState("");
+  const customer = useQuery({ queryKey: ["customer-loyalty", storeId, lookupDone], queryFn: () => api.getCustomerLoyalty({ storeId, phone: lookupDone }), enabled: lookupDone.length >= 8 });
+  const inv = () => { qc.invalidateQueries({ queryKey: ["loyalty-admin", storeId] }); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", storeId] }); };
+  const saveConfig = useMutation({
+    mutationFn: async () => api.saveLoyaltyConfig({ storeId, pointsMode: mode, pointsValue: Math.max(0, Number(value) || 0), minOrderCents: parseBRL(minOrder) ?? 0, expiryDays: Math.max(0, Number(expiry) || 0) }),
+    onSuccess: () => { setMsg("Regras de pontos salvas!"); inv(); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Erro ao salvar as regras."),
+  });
+  const saveReward = useMutation({
+    mutationFn: async () => api.saveLoyaltyReward({ id: null, storeId, name: rwName.trim(), kind: rwKind, valueCents: parseBRL(rwValue) ?? 0, percent: Math.max(0, Math.min(100, Number(rwPercent) || 0)), itemId: rwKind === "produto" ? rwItem : null, pointsCost: Math.max(1, Number(rwCost) || 100), active: true, maxUses: null }),
+    onSuccess: () => { setRwName(""); setRwValue(""); setRwPercent(""); setMsg("Recompensa criada!"); inv(); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Erro ao criar a recompensa."),
+  });
+  const toggleReward = useMutation({
+    mutationFn: async (r: NonNullable<typeof admin.data>["rewards"][number]) => api.saveLoyaltyReward({ id: r.id, storeId, name: r.name, kind: r.kind, valueCents: r.valueCents, percent: r.percent, itemId: r.itemId, pointsCost: r.pointsCost, active: !r.active, maxUses: r.maxUses }),
+    onSuccess: inv, onError: (e) => setMsg(e instanceof Error ? e.message : "Erro."),
+  });
+  const deleteReward = useMutation({ mutationFn: async (id: number) => api.deleteLoyaltyReward({ id, storeId }), onSuccess: inv, onError: (e) => setMsg(e instanceof Error ? e.message : "Erro.") });
+  const allItems = (menu.data?.categories ?? []).flatMap((c) => c.items.filter((i) => !i.deleted));
+  const kindLabel = (k: string) => (k === "desconto_reais" ? "Desconto em R$" : k === "desconto_percent" ? "Desconto %" : k === "produto" ? "Produto grátis" : "Cupom");
+  return (
+    <div className="mt-6 grid gap-4">
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="font-display text-lg font-black">Pontos: regras da sua loja</p>
+        <p className="mt-1 text-sm text-[var(--dim)]">Os pontos caem sozinhos quando o pedido do cliente é entregue, e são estornados se o pedido for cancelado ou recusado depois. Itens marcados como “não dá pontos” no Editar Item não pontuam pelo valor deles — a regra abaixo usa o total do pedido.</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div>
+            <label htmlFor="loy-mode" className={labelCls}>Como o cliente ganha pontos</label>
+            <select id="loy-mode" className={inputCls} value={mode} onChange={(e) => setMode(e.target.value as "por_real" | "fixo")}>
+              <option value="por_real">Pontos por real gasto</option>
+              <option value="fixo">Pontos fixos por pedido</option>
+            </select>
+          </div>
+          <div><label htmlFor="loy-value" className={labelCls}>{mode === "fixo" ? "Pontos por pedido" : "Pontos a cada R$ 1,00"}</label><input id="loy-value" {...FIELDS.saveLoyaltyConfig.pointsValue} type="number" className={inputCls} value={value} onChange={(e) => setValue(e.target.value)} /></div>
+          <div><label htmlFor="loy-min" className={labelCls}>Pedido mínimo para pontuar (R$)</label><input id="loy-min" className={inputCls} value={minOrder} onChange={(e) => setMinOrder(e.target.value)} inputMode="decimal" placeholder="0,00" /></div>
+          <div><label htmlFor="loy-exp" className={labelCls}>Pontos expiram após (dias — 0 = nunca)</label><input id="loy-exp" {...FIELDS.saveLoyaltyConfig.expiryDays} type="number" className={inputCls} value={expiry} onChange={(e) => setExpiry(e.target.value)} /></div>
+        </div>
+        <button type="button" disabled={saveConfig.isPending} onClick={() => saveConfig.mutate()} className={`${btnPrimary} mt-3`}>Salvar regras de pontos</button>
+        {store.loyaltyExpiryDays > 0 && <p className="mt-2 text-sm text-[var(--dim)]">Validade ativa: pontos ganhos valem por {store.loyaltyExpiryDays} dias. Avise seus clientes no cardápio e nos disparos quando pontos estiverem perto de vencer.</p>}
+      </div>
+
+      {admin.data && (
+        <div className="grid grid-cols-3 gap-3">
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-xl font-black">{admin.data.totals.emitidos}</p><p className="text-xs font-semibold text-[var(--dim)]">Pontos emitidos</p></div>
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-xl font-black">{admin.data.totals.trocados}</p><p className="text-xs font-semibold text-[var(--dim)]">Pontos trocados</p></div>
+          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-xl font-black">{admin.data.totals.expirados}</p><p className="text-xs font-semibold text-[var(--dim)]">Pontos expirados</p></div>
+        </div>
+      )}
+
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="font-display text-lg font-black">Recompensas que o cliente pode trocar</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          <div><label htmlFor="rw-name" className={labelCls}>Nome da recompensa</label><input id="rw-name" {...FIELDS.saveLoyaltyReward.name} className={inputCls} value={rwName} onChange={(e) => setRwName(e.target.value)} placeholder="Ex.: R$ 10 de desconto" /></div>
+          <div>
+            <label htmlFor="rw-kind" className={labelCls}>Tipo</label>
+            <select id="rw-kind" className={inputCls} value={rwKind} onChange={(e) => setRwKind(e.target.value as typeof rwKind)}>
+              <option value="desconto_reais">Desconto em reais</option>
+              <option value="desconto_percent">Desconto em %</option>
+              <option value="produto">Produto gratuito</option>
+              <option value="cupom">Cupom de valor</option>
+            </select>
+          </div>
+          {(rwKind === "desconto_reais" || rwKind === "cupom") && <div><label htmlFor="rw-value" className={labelCls}>Valor do desconto (R$)</label><input id="rw-value" className={inputCls} value={rwValue} onChange={(e) => setRwValue(e.target.value)} inputMode="decimal" placeholder="10,00" /></div>}
+          {rwKind === "desconto_percent" && <div><label htmlFor="rw-percent" className={labelCls}>Desconto (%)</label><input id="rw-percent" {...FIELDS.saveLoyaltyReward.percent} type="number" className={inputCls} value={rwPercent} onChange={(e) => setRwPercent(e.target.value)} placeholder="15" /></div>}
+          {rwKind === "produto" && (
+            <div>
+              <label htmlFor="rw-item" className={labelCls}>Produto gratuito</label>
+              <select id="rw-item" className={inputCls} value={rwItem ?? ""} onChange={(e) => setRwItem(e.target.value ? Number(e.target.value) : null)}>
+                <option value="">Escolha o produto</option>
+                {allItems.map((i) => (<option key={i.id} value={i.id}>{i.name} ({fmt(i.priceCents)})</option>))}
+              </select>
+            </div>
+          )}
+          <div><label htmlFor="rw-cost" className={labelCls}>Custo em pontos</label><input id="rw-cost" {...FIELDS.saveLoyaltyReward.pointsCost} type="number" className={inputCls} value={rwCost} onChange={(e) => setRwCost(e.target.value)} /></div>
+        </div>
+        <button type="button" disabled={!rwName.trim() || saveReward.isPending} onClick={() => saveReward.mutate()} className={`${btnPrimary} mt-3`}>Criar recompensa</button>
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {(admin.data?.rewards ?? []).map((r) => (
+            <li key={r.id} className="flex flex-wrap items-center gap-2 py-2.5">
+              <span className="min-w-0 flex-1"><strong>{r.name}</strong> <span className="text-sm text-[var(--dim)]">· {kindLabel(r.kind)} · {r.pointsCost} pontos · {r.usedCount} trocas{r.maxUses ? ` de ${r.maxUses}` : ""}</span></span>
+              <button type="button" disabled={toggleReward.isPending} onClick={() => toggleReward.mutate(r)} className={`rounded-lg px-2.5 py-1.5 text-xs font-bold ${r.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-700"}`}>{r.active ? "Ativa" : "Inativa"}</button>
+              <button type="button" disabled={deleteReward.isPending} onClick={() => deleteReward.mutate(r.id)} className="rounded-lg border border-[var(--border)] px-2.5 py-1.5 text-xs font-bold text-red-700">Excluir</button>
+            </li>
+          ))}
+          {(admin.data?.rewards ?? []).length === 0 && <li className="py-2 text-sm text-[var(--dim)]">Nenhuma recompensa ainda — crie a primeira acima.</li>}
+        </ul>
+      </div>
+
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <p className="font-display text-lg font-black">Histórico de pontos de um cliente</p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <input aria-label="Telefone do cliente para ver pontos" {...FIELDS.getCustomerLoyalty.phone} className={inputCls + " max-w-56"} value={lookupPhone} onChange={(e) => setLookupPhone(e.target.value)} placeholder="WhatsApp do cliente" inputMode="tel" />
+          <button type="button" className={btnGhost} onClick={() => setLookupDone(lookupPhone.trim())}>Ver saldo e histórico</button>
+        </div>
+        {customer.data && (
+          <div className="mt-3">
+            {customer.data.found ? (<p className="font-semibold">{customer.data.name} · <strong>{customer.data.points} pontos</strong> · cashback {fmt(customer.data.cashbackCents)}{customer.data.expiryDays > 0 ? ` · pontos valem por ${customer.data.expiryDays} dias` : ""}</p>) : (<p className="text-sm text-[var(--dim)]">Cliente ainda não tem pontos nesta loja.</p>)}
+            <ul className="mt-2 space-y-1 text-sm">
+              {customer.data.history.map((h, i) => (<li key={i} className="flex justify-between gap-2"><span>{new Date(h.createdAt).toLocaleDateString("pt-BR")} · {h.reason || h.kind}</span><strong className={h.pointsDelta >= 0 ? "text-emerald-600" : "text-red-600"}>{h.pointsDelta >= 0 ? "+" : ""}{h.pointsDelta}</strong></li>))}
+            </ul>
+          </div>
+        )}
+        <p className="mt-4 font-display font-black">Últimos movimentos da loja</p>
+        <ul className="mt-2 space-y-1 text-sm">
+          {(admin.data?.history ?? []).slice(0, 15).map((h) => (<li key={h.id} className="flex justify-between gap-2"><span>{new Date(h.createdAt).toLocaleDateString("pt-BR")} · {h.phone} · {h.reason || h.kind}</span><strong className={h.pointsDelta >= 0 ? "text-emerald-600" : "text-red-600"}>{h.pointsDelta >= 0 ? "+" : ""}{h.pointsDelta}</strong></li>))}
+          {(admin.data?.history ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhum movimento de pontos ainda.</li>}
+        </ul>
+      </div>
+      {msg && <p role="status" className="text-sm font-semibold">{msg}</p>}
+    </div>
+  );
+}
+
+/* --------------------------- Admin geral (dono) ---------------------------- */
+
+export function ApprovalControls({ storeId, status }: { storeId: number; status: Store["approvalStatus"] }) {
+  const qc = useQueryClient();
+  const [reason, setReason] = useState("");
+  const [msg, setMsg] = useState("");
+  const setApproval = useMutation({
+    mutationFn: async (a: { status: "aprovada" | "recusada" | "suspensa"; reason?: string }) => api.setStoreApproval({ storeId, status: a.status, reason: a.reason ?? "" }),
+    onSuccess: () => { setMsg("Status atualizado!"); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["owner-overview"] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Erro ao atualizar."),
+  });
+  return (
+    <span className="mt-2 flex flex-wrap items-center gap-2">
+      {status !== "aprovada" && <button type="button" disabled={setApproval.isPending} onClick={() => setApproval.mutate({ status: "aprovada" })} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-black text-white">Aprovar loja</button>}
+      {status === "aprovada" && <button type="button" disabled={setApproval.isPending} onClick={() => setApproval.mutate({ status: "suspensa", reason: reason.trim() || "Suspensa pelo administrador" })} className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-black text-white">Suspender</button>}
+      {status !== "recusada" && <button type="button" disabled={setApproval.isPending} onClick={() => setApproval.mutate({ status: "recusada", reason: reason.trim() || "Cadastro incompleto" })} className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-black text-white">Recusar</button>}
+      <input aria-label="Motivo da recusa ou suspensão" {...FIELDS.setStoreApproval.reason} className="w-52 rounded-lg border border-[var(--border)] bg-[var(--bg)] px-2.5 py-1.5 text-xs" placeholder="Motivo (recusa/suspensão)" value={reason} onChange={(e) => setReason(e.target.value)} />
+      {msg && <span className="text-xs font-bold text-emerald-700">{msg}</span>}
+    </span>
+  );
+}
+
+export function AdminGeral({ stores }: { stores: Store[] }) {
+  const allOrders = useQuery({ queryKey: ["admin-orders"], queryFn: () => api.listAllOrders({ limit: 150 }) });
+  const allInvoices = useQuery({ queryKey: ["admin-invoices"], queryFn: () => api.listAllInvoices({}) });
+  const audit = useQuery({ queryKey: ["admin-audit"], queryFn: () => api.listAdminAudit({}) });
+  const [storeFilter, setStoreFilter] = useState("todas");
+  const [statusFilter, setStatusFilter] = useState("todos");
+  const orders = (allOrders.data?.orders ?? []).filter((o) => (storeFilter === "todas" || o.storeId === Number(storeFilter)) && (statusFilter === "todos" || o.status === statusFilter));
+  const openInvoices = (allInvoices.data?.invoices ?? []).filter((i) => i.status === "aberto");
+  const statusPt = (s: string) => ORDER_STATUS.find((x) => x.key === s)?.label ?? s;
+  return (
+    <section className="mt-6 grid gap-4">
+      <h2 className="font-display text-xl font-black">Administração geral do MaiaFood</h2>
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h3 className="font-display font-black">Pedidos de todas as lojas</h3>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <div>
+            <label htmlFor="adm-store" className={labelCls}>Loja</label>
+            <select id="adm-store" className={inputCls} value={storeFilter} onChange={(e) => setStoreFilter(e.target.value)}>
+              <option value="todas">Todas as lojas</option>
+              {stores.map((s) => (<option key={s.id} value={s.id}>{s.name}</option>))}
+            </select>
+          </div>
+          <div>
+            <label htmlFor="adm-status" className={labelCls}>Status</label>
+            <select id="adm-status" className={inputCls} value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+              <option value="todos">Todos</option>
+              {ORDER_STATUS.map((s) => (<option key={s.key} value={s.key}>{s.label}</option>))}
+            </select>
+          </div>
+        </div>
+        {allOrders.isPending && <p className="mt-3 text-sm text-[var(--dim)]">Carregando pedidos…</p>}
+        <ul className="mt-3 max-h-80 divide-y divide-[var(--border)] overflow-y-auto">
+          {orders.map((o) => (<li key={o.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span><strong>#{o.id}</strong> · {o.storeName} · {o.customerName}</span><span className="text-[var(--dim)]">{statusPt(o.status)} · <strong className="text-[var(--text)]">{fmt(o.totalCents)}</strong> · {new Date(o.createdAt).toLocaleDateString("pt-BR")}</span></li>))}
+          {!allOrders.isPending && orders.length === 0 && <li className="py-2 text-sm text-[var(--dim)]">Nenhum pedido com esses filtros.</li>}
+        </ul>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-2">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <h3 className="font-display font-black">Pagamentos e mensalidades</h3>
+          <p className="mt-1 text-sm text-[var(--dim)]">{openInvoices.length} mensalidade(s) em aberto · vencimento todo dia 10, pela faixa de faturamento de cada loja.</p>
+          <ul className="mt-2 divide-y divide-[var(--border)]">
+            {(allInvoices.data?.invoices ?? []).slice(0, 12).map((i) => (<li key={i.id} className="flex justify-between gap-2 py-2 text-sm"><span>{i.storeName} · vence {i.dueDate ? i.dueDate.split("-").reverse().join("/") : "—"}</span><span className="font-bold">{fmt(i.amountCents)} · {i.status === "pago" ? "paga" : "em aberto"}</span></li>))}
+            {(allInvoices.data?.invoices ?? []).length === 0 && <li className="py-2 text-sm text-[var(--dim)]">Nenhuma mensalidade gerada ainda — elas aparecem na tela Pagamento Mensalidade de cada loja.</li>}
+          </ul>
+        </div>
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <h3 className="font-display font-black">Usuários e perfis</h3>
+          <ul className="mt-2 space-y-1.5 text-sm">
+            <li><strong>Administrador geral (você):</strong> vê todas as lojas, aprova/recusa/suspende, acompanha faturamento, comissões e este registro de ações.</li>
+            <li><strong>Dono da loja:</strong> acessa só a própria loja (cardápio, pedidos, caixa, relatórios e configurações dela).</li>
+            <li><strong>Funcionário da loja:</strong> usa o painel da loja com o login dela — financeiro e mensalidade ficam nas telas do dono; libere só os módulos que a pessoa usa (Pedidos, PDV).</li>
+            <li><strong>Motoboy:</strong> tem painel próprio, separado do painel da loja — entra pelo botão “Sou motoboy — entrar” na tela inicial, com o e-mail + senha dele que a loja cadastra em Configurações &gt; Motoboys, e só vê as entregas despachadas para ele — nunca o painel da loja nem entregas de outro motoboy ou de outra loja (conferido no servidor a cada chamada).</li>
+            <li><strong>Cliente:</strong> vê só os próprios pedidos (acompanhamento por número + telefone), seus pontos e seu perfil de compras.</li>
+          </ul>
+          <p className="mt-2 text-sm text-[var(--dim)]">Isolamento aplicado no servidor: cada ação confere a loja dos dados — uma loja não lê, edita nem apaga cardápio, pedidos, clientes, caixa ou configurações de outra, mesmo trocando o número da loja na requisição. Senhas ficam guardadas com hash.</p>
+        </div>
+      </div>
+      <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h3 className="font-display font-black">Registro de ações do administrador</h3>
+        <ul className="mt-2 max-h-64 divide-y divide-[var(--border)] overflow-y-auto">
+          {(audit.data?.entries ?? []).map((e) => (<li key={e.id} className="py-2 text-sm"><span className="font-semibold">{e.action.replace(/_/g, " ")}</span> — {e.detail} <span className="text-[var(--dim)]">· {new Date(e.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span></li>))}
+          {(audit.data?.entries ?? []).length === 0 && <li className="py-2 text-sm text-[var(--dim)]">Nenhuma ação registrada ainda. Aprovações, recusas, suspensões e cadastros aparecem aqui.</li>}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+function DonoView({
+  stores,
+  loading,
+  onLoja,
+  onPainel,
+}: {
+  stores: Store[];
+  loading: boolean;
+  onLoja: (id: number) => void;
+  onPainel: (id: number) => void;
+}) {
+  const queryClient = useQueryClient();
+  const [error, setError] = useState("");
+  const invalidate = () => { queryClient.invalidateQueries({ queryKey: ["stores"] }); queryClient.invalidateQueries({ queryKey: ["owner-overview"] }); };
+  const overview = useQuery({ queryKey: ["owner-overview"], queryFn: () => api.getOwnerOverview({}) });
+  const onErr = (e: unknown) => setError(e instanceof Error ? e.message : "Algo deu errado. Tente de novo.");
+
+  const activeRevenue = stores.filter((s) => s.subscriptionStatus === "ativa").reduce((sum, s) => sum + s.monthlyFeeCents, 0);
+  const pendingTotal = stores.reduce((sum, s) => sum + s.pendingOrders, 0);
+
+  return (
+    <div className="pt-4">
+      <h1 className="font-display text-3xl font-black">Painel do dono — Maia Food</h1>
+      <p className="mt-1 max-w-2xl text-[var(--dim)]">
+        Aqui você cadastra as lojas que alugam o sistema e acompanha as assinaturas. A mensalidade segue o faturamento do mês de cada loja.
+      </p>
+
+      <section className="mt-5 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-black">Planos por faturamento mensal</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">Faixa calculada pelas vendas do mês da loja no Maia Food (pedidos não cancelados). A loja muda de faixa automaticamente conforme vende.</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          {PLAN_TIERS.map((t) => (
+            <div key={t.key} className="rounded-xl bg-[var(--surface-alt)] p-4">
+              <p className="font-display font-black">{t.label}</p>
+              <p className="text-xs font-semibold text-[var(--dim)]">{t.rangeLabel}</p>
+              <p className="mt-2 font-display text-2xl font-black">{t.feeCents === null ? "A combinar" : t.feeCents === 0 ? "Grátis" : fmt(t.feeCents) + "/mês"}</p>
+              {t.key === "sob_consulta" && <p className="mt-1 text-xs text-[var(--dim)]">Você define o valor loja a loja no campo Mensalidade abaixo.</p>}
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <div className="mt-5 grid grid-cols-3 gap-3">
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <p className="font-display text-xl font-black sm:text-3xl">{stores.length}</p>
+          <p className="text-xs font-semibold text-[var(--dim)] sm:text-sm">Lojas cadastradas</p>
+        </div>
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <p className="font-display text-xl font-black sm:text-3xl">{fmt(activeRevenue)}</p>
+          <p className="text-xs font-semibold text-[var(--dim)] sm:text-sm">Mensalidades ativas / mês</p>
+        </div>
+        <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <p className="font-display text-xl font-black sm:text-3xl">{pendingTotal}</p>
+          <p className="text-xs font-semibold text-[var(--dim)] sm:text-sm">Pedidos em andamento</p>
+        </div>
+      </div>
+
+      {overview.data && (
+        <section className="mt-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <h2 className="font-display text-xl font-black flex items-center gap-2"><Calculator size={20} /> Visão geral do negócio</h2>
+          <div className="mt-3 grid gap-3 sm:grid-cols-4">
+            <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-xl font-black">{fmt(overview.data.mrrCents)}</p><p className="text-xs font-semibold text-[var(--dim)]">MRR — mensalidades cadastradas ativas</p></div>
+            <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-xl font-black">{fmt(overview.data.monthSalesCents)}</p><p className="text-xs font-semibold text-[var(--dim)]">Faturamento do mês em todas as lojas</p></div>
+            <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-xl font-black">{fmt(overview.data.todaySalesCents)}</p><p className="text-xs font-semibold text-[var(--dim)]">Vendas de hoje em todas as lojas ({overview.data.todayOrders})</p></div>
+            <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-xl font-black">{overview.data.activeStores} ativas</p><p className="text-xs font-semibold text-[var(--dim)]">{overview.data.pendingStores} pendentes · {overview.data.suspendedStores} suspensas · {overview.data.totalStores} no total</p></div>
+          </div>
+          <ul className="mt-3 divide-y divide-[var(--border)]">
+            {overview.data.perStore.map((s) => (<li key={s.storeId} className="flex flex-wrap justify-between gap-2 py-2 text-sm"><span className="font-semibold">{s.name} <span className="ml-1 rounded-full bg-[var(--surface-alt)] px-2 py-0.5 text-xs font-bold">{s.tierLabel}{s.suggestedFeeCents !== null ? ` · ${s.suggestedFeeCents === 0 ? "Grátis" : fmt(s.suggestedFeeCents) + "/mês"}` : " · a combinar"}</span><span className="block text-xs font-normal text-[var(--dim)]">{s.email || "sem e-mail"}{s.whatsapp ? ` · WhatsApp ${s.whatsapp}` : ""}{s.taxId ? ` · CPF/CNPJ ${s.taxId}` : ""} · <strong className="text-[var(--text)]">a pagar {s.suggestedFeeCents === null ? "a combinar" : fmt(s.suggestedFeeCents)} — vence dia {s.dueDate.split("-").reverse().join("/")}</strong> (fecha no fim do mês)</span></span><span className="text-[var(--dim)]">Mês: <strong className="text-[var(--text)]">{fmt(s.monthCents)}</strong> ({s.monthCount}) · Hoje: <strong className="text-[var(--text)]">{fmt(s.todayCents)}</strong> ({s.todayCount}) · Total: <strong className="text-[var(--text)]">{fmt(s.totalCents)}</strong></span></li>))}
+          </ul>
+        </section>
+      )}
+
+      <section className="mt-6 rounded-2xl border-2 border-[var(--accent)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-black">Cadastrar nova loja — bem simples</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">Só nome da loja, e-mail, CPF ou CNPJ e WhatsApp da loja. A loja nasce no plano Grátis e você cai direto no painel dela.</p>
+        <div className="mt-4 max-w-xl">
+          <CreateStoreForm compact byOwner onCreated={(id) => onPainel(id)} />
+        </div>
+        {error && <p role="alert" className="mt-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+      </section>
+
+      {stores.some((s) => s.approvalStatus === "aguardando") && (
+        <section className="mt-6 rounded-2xl border-2 border-amber-400 bg-amber-50 p-5 dark:bg-amber-950/40">
+          <h2 className="font-display text-xl font-black">Lojas aguardando aprovação ({stores.filter((s) => s.approvalStatus === "aguardando").length})</h2>
+          <p className="mt-1 text-sm text-[var(--dim)]">Loja nova não aparece no marketplace nem recebe pedidos de clientes até você aprovar. Ela já pode montar o cardápio no painel dela.</p>
+          <ul className="mt-3 space-y-3">
+            {stores.filter((s) => s.approvalStatus === "aguardando").map((s) => (
+              <li key={s.id} className="rounded-xl bg-[var(--surface)] p-3">
+                <strong>{s.name}</strong> <span className="text-sm text-[var(--dim)]">· {s.email || "sem e-mail"} · {s.whatsapp} · {s.taxId}</span>
+                <ApprovalControls storeId={s.id} status={s.approvalStatus} />
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="mt-6">
+        <h2 className="font-display text-xl font-black">Lojas e assinaturas</h2>
+        {loading && <p className="mt-3 text-[var(--dim)]">Carregando lojas…</p>}
+        <div className="mt-3 space-y-3">
+          {stores.map((store) => (
+            <OwnerStoreRow key={store.id} store={store} onLoja={() => onLoja(store.id)} onPainel={() => onPainel(store.id)} invalidate={invalidate} onError={onErr} />
+          ))}
+          {!loading && stores.length === 0 && <p className="text-[var(--dim)]">Nenhuma loja cadastrada ainda.</p>}
+        </div>
+      </section>
+
+      <SaudeGeralSection />
+
+      <PlatformAdmin />
+
+      <AdminGeral stores={stores} />
+    </div>
+  );
+}
+
+function OwnerStoreRow({
+  store,
+  onLoja,
+  onPainel,
+  invalidate,
+  onError,
+}: {
+  store: Store;
+  onLoja: () => void;
+  onPainel: () => void;
+  invalidate: () => void;
+  onError: (e: unknown) => void;
+}) {
+  const [plan, setPlan] = useState<"gratis" | "essencial" | "profissional" | "sob_consulta">((store.plan === "basico" ? "gratis" : store.plan === "completo" ? "profissional" : store.plan) as "gratis" | "essencial" | "profissional" | "sob_consulta");
+  const [fee, setFee] = useState((store.monthlyFeeCents / 100).toFixed(2).replace(".", ","));
+  const [status, setStatus] = useState(store.subscriptionStatus);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+
+  const save = useMutation({
+    mutationFn: async () => {
+      const tier = PLAN_TIERS.find((t) => t.key === plan);
+      const feeCents = plan === "sob_consulta" ? parseBRL(fee) : (tier?.feeCents ?? parseBRL(fee));
+      if (feeCents === null || feeCents === undefined) throw new Error("Mensalidade inválida.");
+      return api.updateStoreSubscription({ storeId: store.id, plan, monthlyFeeCents: feeCents, subscriptionStatus: status });
+    },
+    onSuccess: () => { setSaved(true); invalidate(); },
+    onError,
+  });
+  const remove = useMutation({
+    mutationFn: async () => api.deleteStore({ storeId: store.id }),
+    onSuccess: invalidate,
+    onError,
+  });
+
+  const statusStyle =
+    status === "ativa"
+      ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100"
+      : status === "pendente"
+        ? "bg-amber-100 text-amber-800 dark:bg-amber-900 dark:text-amber-100"
+        : "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-100";
+
+  return (
+    <article className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="font-display text-lg font-black">{store.name}</h3>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusStyle}`}>
+          {status === "ativa" ? "Assinatura ativa" : status === "pendente" ? "Pagamento pendente" : "Suspensa"}
+        </span>
+        <span className={`rounded-full px-2.5 py-1 text-xs font-black ${store.approvalStatus === "aprovada" ? "bg-emerald-100 text-emerald-800" : store.approvalStatus === "aguardando" ? "bg-amber-200 text-amber-900" : "bg-red-100 text-red-800"}`}>Marketplace: {store.approvalStatus === "aprovada" ? "Aprovada" : store.approvalStatus === "aguardando" ? "Aguardando aprovação" : store.approvalStatus === "recusada" ? "Recusada" : "Suspensa"}</span>
+        <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold">Faixa do mês: {store.tierLabel} · {store.suggestedFeeCents === null ? "a combinar" : store.suggestedFeeCents === 0 ? "Grátis" : fmt(store.suggestedFeeCents) + "/mês"}</span>
+        <span className="text-sm text-[var(--dim)]">{storeFullLink(store.slug)} · {store.itemCount} itens · {store.pendingOrders} em andamento · Faturamento do mês: <strong className="text-[var(--text)]">{fmt(store.monthSalesCents)}</strong> ({store.monthOrdersCount} pedidos){store.email ? ` · ${store.email}` : ""}{store.whatsapp ? ` · WhatsApp ${store.whatsapp}` : ""}{store.taxId ? ` · CPF/CNPJ ${store.taxId}` : ""} · Mensalidade vence dia {store.billingDueDate.split("-").reverse().join("/")}</span>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2 rounded-xl bg-[var(--surface-alt)] px-3 py-2">
+        <span className="inline-flex items-center gap-1.5 text-sm"><Link2 size={15} /> Link da loja: <button type="button" onClick={onLoja} aria-label={`Abrir o cardápio da loja ${store.name} pelo link ${storeFullLink(store.slug)}`} className="break-all text-left font-bold text-[var(--text)] underline decoration-[var(--accent)] decoration-2 underline-offset-2">{storeFullLink(store.slug)}</button></span>
+        <button type="button" onClick={() => { void copyTextToClipboard(storeFullLink(store.slug)).then((ok) => setCopiedLink(ok)); }} className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--ink)] px-3 py-1.5 text-sm font-bold text-[var(--on-ink)]">
+          <Copy size={14} /> {copiedLink ? "Link copiado!" : "Copiar link"}
+        </button>
+        <button type="button" onClick={onLoja} className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-bold">
+          <ExternalLink size={14} /> Abrir link
+        </button>
+      </div>
+      <ApprovalControls storeId={store.id} status={store.approvalStatus} />
+      {store.approvalReason && <p className="mt-1 text-xs font-semibold text-red-700">Motivo registrado: {store.approvalReason}</p>}
+      <div className="mt-3 grid gap-3 sm:grid-cols-[auto_auto_auto_1fr] sm:items-end">
+        <div>
+          <label htmlFor={`plan-${store.id}`} className={labelCls}>Plano (faixa)</label>
+          <select id={`plan-${store.id}`} className={inputCls} value={plan} onChange={(e) => { const v = e.target.value as typeof plan; setPlan(v); const t = PLAN_TIERS.find((x) => x.key === v); if (t && t.feeCents !== null) setFee((t.feeCents / 100).toFixed(2).replace(".", ",")); setSaved(false); }}>
+            <option value="gratis">Grátis — até R$ 2.000</option>
+            <option value="essencial">Essencial — R$ 60 · até R$ 5.000</option>
+            <option value="profissional">Profissional — R$ 100 · até R$ 100.000</option>
+            <option value="sob_consulta">Sob consulta — acima de R$ 100.000</option>
+          </select>
+        </div>
+        <div>
+          <label htmlFor={`fee-${store.id}`} className={labelCls}>{plan === "sob_consulta" ? "Mensalidade a combinar (R$)" : "Mensalidade (R$)"}</label>
+          <input id={`fee-${store.id}`} aria-label={`Mensalidade de ${store.name} em reais`} className={inputCls} value={fee} onChange={(e) => { setFee(e.target.value); setSaved(false); }} inputMode="decimal" disabled={plan !== "sob_consulta"} />
+          {plan === "sob_consulta" ? <p className="mt-1 text-xs text-[var(--dim)]">Valor livre — você combina com a loja.</p> : <p className="mt-1 text-xs text-[var(--dim)]">Pela faixa atual do mês: {store.suggestedFeeCents === null ? "a combinar" : fmt(store.suggestedFeeCents)}</p>}
+        </div>
+        <div>
+          <label htmlFor={`status-${store.id}`} className={labelCls}>Assinatura</label>
+          <select id={`status-${store.id}`} className={inputCls} value={status} onChange={(e) => { setStatus(e.target.value as Store["subscriptionStatus"]); setSaved(false); }}>
+            <option value="ativa">Ativa</option>
+            <option value="pendente">Pendente</option>
+            <option value="suspensa">Suspensa</option>
+          </select>
+        </div>
+        <div className="flex flex-wrap gap-2 sm:justify-end">
+          <button type="button" disabled={save.isPending} onClick={() => { setSaved(false); save.mutate(); }} className={btnPrimary}>
+            {saved ? <><Check size={16} /> Salvo</> : "Salvar"}
+          </button>
+          <button type="button" onClick={onLoja} className={btnGhost}>Cardápio</button>
+          <button type="button" onClick={onPainel} className={btnGhost}>Painel</button>
+          {confirmDelete ? (
+            <button type="button" disabled={remove.isPending} onClick={() => remove.mutate()} className="inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 font-semibold text-white">
+              Excluir loja e tudo dela?
+            </button>
+          ) : (
+            <button type="button" aria-label={`Excluir loja ${store.name}`} onClick={() => setConfirmDelete(true)} className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--dim)]">
+              <Trash2 size={16} />
+            </button>
+          )}
+        </div>
+      </div>
+    </article>
+  );
+}

@@ -1,0 +1,3 @@
+ALTER TABLE orders ADD COLUMN paid INTEGER NOT NULL DEFAULT 0;
+--> statement-breakpoint
+ALTER TABLE orders ADD COLUMN courier TEXT NOT NULL DEFAULT '';

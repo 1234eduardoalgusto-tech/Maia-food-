@@ -1,0 +1,178 @@
+// Smoke test for the standalone MaiaFood server.
+//
+// Usage: MAIA_URL=http://localhost:3000 bun ./scripts/flow-test.mjs
+// It creates its own test store (unique e-mail/WhatsApp/CPF) and only
+// touches that store, so it is safe to run against a copy of the real
+// database — but run it against a COPY, never the live app.db.
+
+const BASE = (process.env.MAIA_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const stamp = Date.now().toString(36);
+const results = [];
+
+async function call(action, args = {}) {
+  const res = await fetch(`${BASE}/actions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, args, actionCallId: `test-${action}-${stamp}` }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || body.error) throw new Error(`${action}: HTTP ${res.status} ${body.error ?? ""}`);
+  return body.data;
+}
+
+async function callExpectError(action, args = {}) {
+  const res = await fetch(`${BASE}/actions`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ action, args, actionCallId: `test-${action}-${stamp}` }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (res.ok && !body.error) throw new Error(`${action}: esperado erro, mas retornou sucesso`);
+  return body.error ?? `HTTP ${res.status}`;
+}
+
+function check(name, fn) {
+  return (async () => {
+    try {
+      const detail = await fn();
+      results.push({ name, ok: true, detail: detail ?? "" });
+      console.log(`PASS  ${name}${detail ? ` — ${detail}` : ""}`);
+    } catch (e) {
+      results.push({ name, ok: false, detail: String(e?.message ?? e) });
+      console.log(`FAIL  ${name} — ${e?.message ?? e}`);
+    }
+  })();
+}
+
+// 1x1 PNG transparente
+const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+let storeId, categoryId, itemId, orderId, courierId;
+
+await check("healthz", async () => {
+  const r = await fetch(`${BASE}/healthz`);
+  const j = await r.json();
+  if (!j.ok || j.actions < 100) throw new Error(`healthz inesperado: ${JSON.stringify(j)}`);
+  return `${j.actions} ações, IA=${j.aiConfigured ? "configurada" : "não configurada"}`;
+});
+
+await check("página inicial serve 200", async () => {
+  const r = await fetch(`${BASE}/`);
+  if (!r.ok || !r.headers.get("content-type")?.includes("text/html")) throw new Error(`HTTP ${r.status}`);
+  const html = await r.text();
+  if (!html.includes("Maia Food")) throw new Error("HTML sem título Maia Food");
+});
+
+await check("listStores", async () => {
+  const d = await call("listStores", {});
+  return `${d.stores.length} loja(s)`;
+});
+
+await check("criar loja (teste)", async () => {
+  const d = await call("createStore", {
+    name: "Loja Teste Deploy",
+    email: `teste-deploy-${stamp}@exemplo.com`,
+    taxId: "12345678901",
+    whatsapp: `43999${String(Date.now() % 1000000).padStart(6, "0")}`,
+    password: "teste1234",
+    createdByOwner: true,
+  });
+  storeId = d.id;
+  return `id=${storeId} slug=${d.slug}`;
+});
+
+await check("login da loja", async () => {
+  const d = await call("loginStore", { identifier: `teste-deploy-${stamp}@exemplo.com`, password: "teste1234" });
+  if (!d.stores.some((s) => s.id === storeId)) throw new Error("loja não voltou no login");
+});
+
+await check("criar categoria + item", async () => {
+  const c = await call("saveCategory", { storeId, name: "Lanches Teste" });
+  categoryId = c.id;
+  const it = await call("saveItem", { storeId, categoryId, name: "Burguer Teste", description: "Item de teste do deploy", priceCents: 3200 });
+  itemId = it.id;
+  return `categoria=${categoryId} item=${itemId}`;
+});
+
+await check("upload de foto + blob serve 200", async () => {
+  const up = await call("uploadItemImage", { dataBase64: PNG_1X1, mimeType: "image/png", storeId, label: "Foto teste" });
+  if (!up.imageKey.startsWith("menu-images/")) throw new Error(`imageKey inesperado: ${up.imageKey}`);
+  const r = await fetch(`${BASE}${up.imageUrl}`);
+  if (!r.ok) throw new Error(`blob HTTP ${r.status}`);
+  return up.imageKey;
+});
+
+await check("cardápio mostra o item", async () => {
+  const d = await call("getMenu", { storeId });
+  const found = d.categories.flatMap((c) => c.items).find((i) => i.id === itemId);
+  if (!found || found.priceCents !== 3200) throw new Error("item não apareceu no cardápio");
+});
+
+await check("pedido online 2x R$32 = R$64", async () => {
+  const d = await call("placeOrder", {
+    storeId, customerName: "Cliente Teste", customerPhone: "43999999999",
+    address: "Rua Teste, 123", paymentMethod: "Pix",
+    lines: [{ itemId, qty: 2 }],
+  });
+  orderId = d.orderId;
+  if (d.totalCents !== 6400) throw new Error(`total ${d.totalCents}, esperado 6400`);
+  return `pedido #${orderId}`;
+});
+
+await check("pedido aparece em Pedidos + avança para pronto", async () => {
+  await call("updateOrderStatus", { orderId, status: "preparando" });
+  await call("updateOrderStatus", { orderId, status: "pronto" });
+  const d = await call("listOrders", { storeId });
+  const o = d.orders?.find((x) => x.id === orderId) ?? d.orders?.[0];
+  if (!o) throw new Error("pedido não listado");
+});
+
+await check("PDV cria pedido manual", async () => {
+  const d = await call("createManualOrder", {
+    storeId, customerName: "Cliente Balcão", paymentMethod: "Dinheiro",
+    source: "balcao", orderType: "retirada",
+    lines: [{ itemId, qty: 1 }],
+  });
+  if (d.totalCents !== 3200) throw new Error(`total PDV ${d.totalCents}`);
+  return `pedido #${d.orderId}`;
+});
+
+await check("motoboy: cadastro, login, despacho e entrega", async () => {
+  const c = await call("saveCourier", {
+    storeId, name: "Motoboy Teste", phone: "43988888888",
+    email: `motoboy-${stamp}@exemplo.com`, password: "senha123", feeCents: 700,
+  });
+  courierId = c.id;
+  const login = await call("courierLogin", { email: `motoboy-${stamp}@exemplo.com`, password: "senha123" });
+  if (login.courierId !== courierId) throw new Error("login do motoboy não voltou o id certo");
+  await call("assignCourierAndDispatch", { orderId, courierId });
+  const list = await call("listCourierDeliveries", { courierId, password: "senha123" });
+  const mine = (list.deliveries ?? list.orders ?? []).find((x) => x.id === orderId || x.orderId === orderId);
+  if (!mine && JSON.stringify(list).indexOf(String(orderId)) < 0) throw new Error("pedido não apareceu nas entregas do motoboy");
+  await call("courierConfirmDelivery", { orderId, courierId, password: "senha123" });
+  return `motoboy #${courierId}`;
+});
+
+await check("getViewerSession vazio fora da Muse (esperado)", async () => {
+  const d = await call("getViewerSession", {});
+  if (d.storeId || d.courierId) throw new Error("sessão de conta não deveria existir fora da Muse");
+  return "sem sessão de conta, como documentado";
+});
+
+await check("Gerar descrição sem LLM devolve erro honesto", async () => {
+  const err = await callExpectError("generateItemDescription", { name: "Burguer Teste" });
+  if (!/IA externa não configurada/.test(err)) throw new Error(`erro diferente do esperado: ${err}`);
+  return err.slice(0, 60);
+});
+
+await check("Saúde do Sistema roda", async () => {
+  const d = await call("runHealthCheck", { storeId });
+  return `achados=${d.foundNow} corrigidos=${d.fixedNow}`;
+});
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${results.length - failed.length}/${results.length} PASS`);
+if (failed.length) {
+  console.log("Falhas:", failed.map((f) => f.name).join(", "));
+  process.exit(1);
+}

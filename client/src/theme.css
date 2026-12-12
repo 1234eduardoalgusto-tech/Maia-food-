@@ -1,0 +1,94 @@
+@import url('https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700;800;900&display=swap');
+@import "tailwindcss";
+@import "tailwindcss-safe-area";
+
+/* O MaiaFood é sempre claro/branco, como o Eduardo pediu: as classes `dark:`
+   só valeriam dentro de um elemento .dark, que o app nunca usa — assim o modo
+   escuro do celular não escurece tela nenhuma. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --text-xs: 12px;
+  --text-xs--line-height: 16px;
+  --text-sm: 14px;
+  --text-sm--line-height: 20px;
+  --text-base: 16px;
+  --text-base--line-height: 24px;
+  --text-lg: 18px;
+  --text-lg--line-height: 28px;
+  --text-xl: 20px;
+  --text-xl--line-height: 28px;
+  --text-2xl: 24px;
+  --text-2xl--line-height: 32px;
+  --text-3xl: 30px;
+  --text-3xl--line-height: 36px;
+  --text-4xl: 36px;
+  --text-4xl--line-height: 40px;
+  --text-5xl: 48px;
+  --text-5xl--line-height: 52px;
+  --font-display: "Archivo", system-ui, sans-serif;
+}
+
+:root {
+  color-scheme: light;
+  --bg: #faf6f0;
+  --surface: #ffffff;
+  --surface-alt: #f3ede2;
+  --text: #14201b;
+  --dim: #5c6b62;
+  --border: #e3ded2;
+  --accent: #d92323;
+  --on-accent: #ffffff;
+  --gold: #f2a93b;
+  --ink: #14201b;
+  --on-ink: #faf6f0;
+  --radius: 14px;
+  --space-surface: var(--surface);
+  --space-surface-alt: var(--surface-alt);
+  --space-muted: var(--dim);
+  --space-border: var(--border);
+  --space-accent: var(--accent);
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+/* Phone tap targets: at least 32px tall. */
+@layer base {
+  button, [role="button"], select, summary, input:not([type="checkbox"], [type="radio"]) {
+    min-height: 2rem;
+  }
+}
+
+/* Impressão da comanda do pedido: quando a janela de impressão abre (no
+   navegador do aparelho), só a comanda vai para a folha — o resto do painel
+   some. Dentro do aplicativo a comanda já aparece completa na própria tela. */
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #comanda-print,
+  #comanda-print * {
+    visibility: visible;
+  }
+  #comanda-print {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    border: none !important;
+  }
+}
+
+/* Campo de foto do item: o campo do aparelho é o botão inteiro, visível e
+   azul; só o texto nativo dele ("Escolher arquivo / Nenhum arquivo
+   escolhido") fica invisível, porque o texto do botão vai por cima. */
+.photo-file-input {
+  color: transparent;
+  background: #2f7df6;
+  border: 0;
+}
+.photo-file-input::file-selector-button {
+  display: none;
+}
