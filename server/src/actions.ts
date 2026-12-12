@@ -91,24 +91,57 @@ export function normalizePlan(raw: string): PlanTierKey {
   return "gratis";
 }
 
+// Segmentos de comida (lista expandida a pedido do dono, cobrindo os tipos
+// fortes de delivery): quem escolhe é o DONO da loja, no cadastro ou depois
+// em Configurações/Perfil. A mesma lista vive no cliente (App.tsx) — manter
+// as duas sincronizadas.
 export const STORE_SEGMENTS = [
-  "Lanches",
+  "Lanches / Hamburgueria",
   "Pizza",
-  "Açaí",
-  "Sushi / Comida Japonesa",
-  "Comida Árabe",
-  "Adega / Bebidas",
-  "Salgados",
+  "Comida Brasileira",
   "Marmita / Comida Caseira",
+  "Sushi / Comida Japonesa",
+  "Comida Italiana / Massas",
+  "Açaí",
+  "Comida Árabe",
+  "Esfiharia",
+  "Pastelaria",
+  "Hot Dog / Cachorro-Quente",
+  "Salgados",
+  "Frango",
+  "Carnes / Churrasco",
+  "Frutos do Mar / Peixes",
+  "Comida Chinesa / Oriental",
+  "Comida Mexicana",
+  "Comida Saudável / Fit",
+  "Vegetariana / Vegana",
+  "Padaria",
+  "Cafeteria / Café da Manhã",
   "Doces / Sobremesas",
+  "Sorveteria / Gelateria",
+  "Adega / Bebidas",
+  "Mercado / Conveniência",
   "Outro",
 ] as const;
 export type StoreSegment = (typeof STORE_SEGMENTS)[number];
 
+// Nomes antigos de segmento já salvos em lojas existentes: na leitura eles
+// viram o nome novo, sem precisar migrar o banco nem quebrar o filtro do
+// marketplace (que recebe sempre o nome novo).
+const LEGACY_SEGMENT_ALIASES: Record<string, StoreSegment> = {
+  "Lanches": "Lanches / Hamburgueria",
+};
+
 export function normalizeSegment(raw: string | null | undefined): StoreSegment {
+  if (raw && raw in LEGACY_SEGMENT_ALIASES) return LEGACY_SEGMENT_ALIASES[raw]!;
   return (STORE_SEGMENTS as readonly string[]).includes(raw ?? "") ? (raw as StoreSegment) : "Outro";
 }
 const segmentEnum = z.enum(STORE_SEGMENTS);
+// Entrada aceita a lista nova e também os nomes antigos (mapeados para o
+// nome novo); qualquer outro valor é recusado.
+const segmentInputEnum = z
+  .enum([...STORE_SEGMENTS, ...(Object.keys(LEGACY_SEGMENT_ALIASES) as [string, ...string[]])])
+  .transform((v) => normalizeSegment(v));
 
 const storeShape = z.object({
   id: z.number(),
@@ -1751,7 +1784,7 @@ export const Actions = {
       storeId: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().max(300).default(""),
-      segment: segmentEnum.optional(),
+      segment: segmentInputEnum.optional(),
       whatsapp: z.string().trim().max(30).default(""),
       address: z.string().trim().max(200).default(""),
       hours: z.string().trim().max(120).default(""),
@@ -1800,7 +1833,7 @@ export const Actions = {
       email: z.string().trim().email("Digite um e-mail válido.").max(120),
       taxId: z.string().trim().min(11).max(20),
       whatsapp: z.string().trim().min(10).max(30),
-      segment: segmentEnum.default("Outro"),
+      segment: segmentInputEnum.default("Outro"),
       // Código de quem indicou, vindo do link individual (/?r=<código>).
       referralCode: z.string().trim().max(60).default(""),
       password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72).default(""),
@@ -2380,7 +2413,7 @@ export const Actions = {
           slug: "loja-demonstracao",
           referralCode: "loja-demonstracao",
           description: "Hamburgueria de exemplo do Maia Food — edite tudo no painel da loja.",
-          segment: "Lanches",
+          segment: "Lanches / Hamburgueria",
           address: "Rua de Exemplo, 123 — Centro",
           hours: "Ter a Dom, das 18h às 23h",
           deliveryFeeCents: 500,
@@ -2539,7 +2572,7 @@ export const Actions = {
       storeId: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().max(300).default(""),
-      segment: segmentEnum.optional(),
+      segment: segmentInputEnum.optional(),
       whatsapp: z.string().trim().max(30).default(""),
       email: z.string().trim().max(120).default(""),
       taxId: z.string().trim().max(20).default(""),

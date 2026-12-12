@@ -205,7 +205,7 @@ await check("segmento: loja criada com o segmento do dono aparece em lista, slug
   // filtro do marketplace (mesma regra do cliente): só lojas do segmento
   const pizzas = stores.stores.filter((s) => s.approvalStatus === "aprovada" && s.segment === "Pizza");
   if (!pizzas.some((s) => s.id === storeId)) throw new Error("loja não apareceu no filtro Pizza");
-  const lanches = stores.stores.filter((s) => s.segment === "Lanches");
+  const lanches = stores.stores.filter((s) => s.segment === "Lanches / Hamburgueria");
   if (lanches.some((s) => s.id === storeId)) throw new Error("loja Pizza vazou para o filtro Lanches");
   return "Pizza em listStores/getStoreBySlug/getMenu + filtro";
 });
@@ -214,7 +214,7 @@ await check("segmento: dono troca o segmento nas configurações", async () => {
   const stores = await call("listStores", {});
   const mine = stores.stores.find((s) => s.id === storeId);
   await call("updateStoreSettingsFull", {
-    storeId, name: mine.name, description: mine.description, segment: "Lanches",
+    storeId, name: mine.name, description: mine.description, segment: "Lanches / Hamburgueria",
     whatsapp: mine.whatsapp, email: mine.email, taxId: mine.taxId, address: mine.address, hours: mine.hours,
     deliveryFeeCents: mine.deliveryFeeCents, minOrderCents: mine.minOrderCents, isOpen: mine.isOpen,
     pixKey: mine.pixKey, paymentMethods: mine.paymentMethods, prepTimeMin: mine.prepTimeMin,
@@ -225,7 +225,7 @@ await check("segmento: dono troca o segmento nas configurações", async () => {
   });
   const after = await call("listStores", {});
   const changed = after.stores.find((s) => s.id === storeId);
-  if (!changed || changed.segment !== "Lanches") throw new Error(`segment depois da troca=${changed?.segment}`);
+  if (!changed || changed.segment !== "Lanches / Hamburgueria") throw new Error(`segment depois da troca=${changed?.segment}`);
   // salvar sem segment (telas antigas) não pode resetar o segmento
   await call("updateStoreSettings", {
     storeId, name: changed.name, description: changed.description, whatsapp: changed.whatsapp,
@@ -233,8 +233,8 @@ await check("segmento: dono troca o segmento nas configurações", async () => {
     minOrderCents: changed.minOrderCents, isOpen: changed.isOpen,
   });
   const kept = (await call("listStores", {})).stores.find((s) => s.id === storeId);
-  if (!kept || kept.segment !== "Lanches") throw new Error(`segment resetou sem querer: ${kept?.segment}`);
-  return "Pizza -> Lanches, sem reset em salvamento antigo";
+  if (!kept || kept.segment !== "Lanches / Hamburgueria") throw new Error(`segment resetou sem querer: ${kept?.segment}`);
+  return "Pizza -> Lanches / Hamburgueria, sem reset em salvamento antigo";
 });
 
 await check("segmento: cadastro sem segmento nasce Outro e segmento inválido é recusado", async () => {
@@ -258,6 +258,42 @@ await check("segmento: cadastro sem segmento nasce Outro e segmento inválido é
     createdByOwner: false,
   });
   return `padrão Outro; inválido recusado (${err.slice(0, 40)})`;
+});
+
+await check("segmento: lista expandida, nome antigo Lanches mapeado e filtro novo", async () => {
+  const brasileira = await call("createStore", {
+    name: "Loja Teste Brasileira",
+    email: `teste-brasileira-${stamp}@exemplo.com`,
+    taxId: "12312312387",
+    whatsapp: `43966${String(Date.now() % 1000000).padStart(6, "0")}`,
+    segment: "Comida Brasileira",
+    password: "teste1234",
+    createdByOwner: false,
+  });
+  // cliente antigo ainda mandando o nome velho "Lanches": aceito e mapeado
+  const legada = await call("createStore", {
+    name: "Loja Teste Legada",
+    email: `teste-legada-${stamp}@exemplo.com`,
+    taxId: "32132132198",
+    whatsapp: `43955${String(Date.now() % 1000000).padStart(6, "0")}`,
+    segment: "Lanches",
+    password: "teste1234",
+    createdByOwner: false,
+  });
+  const stores = (await call("listStores", {})).stores;
+  const b = stores.find((x) => x.id === brasileira.id);
+  if (!b || b.segment !== "Comida Brasileira") throw new Error(`segment brasileira=${b?.segment}`);
+  const l = stores.find((x) => x.id === legada.id);
+  if (!l || l.segment !== "Lanches / Hamburgueria") throw new Error(`segment legado não mapeou: ${l?.segment}`);
+  const bySlug = await call("getStoreBySlug", { slug: l.slug });
+  if (!bySlug.found || bySlug.segment !== "Lanches / Hamburgueria") throw new Error(`slug legado=${bySlug.segment}`);
+  // filtro do marketplace: nome novo casa a loja legada, nome velho não vaza
+  const filtroNovo = stores.filter((x) => x.approvalStatus === "aprovada" && x.segment === "Lanches / Hamburgueria");
+  if (!filtroNovo.some((x) => x.id === legada.id)) throw new Error("loja legada fora do filtro novo");
+  if (stores.some((x) => x.segment === "Lanches")) throw new Error("nome antigo vazou na leitura");
+  const filtroBrasileira = stores.filter((x) => x.segment === "Comida Brasileira");
+  if (!filtroBrasileira.some((x) => x.id === brasileira.id)) throw new Error("brasileira fora do filtro");
+  return "Comida Brasileira criada; Lanches antigo lido como Lanches / Hamburgueria + filtros";
 });
 
 await check("link direto: slug casa ignorando hífen e maiúsculas", async () => {

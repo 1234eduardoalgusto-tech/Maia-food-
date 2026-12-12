@@ -426,19 +426,44 @@ const btnGhost =
 // Segmento/tipo de comida da loja: quem escolhe é o DONO da loja (no
 // cadastro ou depois em Configurações/Perfil), nunca o cliente dentro da
 // loja. O cliente só usa o segmento para filtrar lojas no marketplace.
+// Mesma lista do servidor (STORE_SEGMENTS em server/src/actions.ts) —
+// manter as duas sincronizadas. Loja antiga com nome velho de segmento já
+// chega do servidor com o nome novo (ex.: "Lanches" -> "Lanches / Hamburgueria").
 const STORE_SEGMENTS = [
-  "Lanches", "Pizza", "Açaí", "Sushi / Comida Japonesa", "Comida Árabe",
-  "Adega / Bebidas", "Salgados", "Marmita / Comida Caseira",
-  "Doces / Sobremesas", "Outro",
+  "Lanches / Hamburgueria", "Pizza", "Comida Brasileira", "Marmita / Comida Caseira",
+  "Sushi / Comida Japonesa", "Comida Italiana / Massas", "Açaí", "Comida Árabe",
+  "Esfiharia", "Pastelaria", "Hot Dog / Cachorro-Quente", "Salgados", "Frango",
+  "Carnes / Churrasco", "Frutos do Mar / Peixes", "Comida Chinesa / Oriental",
+  "Comida Mexicana", "Comida Saudável / Fit", "Vegetariana / Vegana", "Padaria",
+  "Cafeteria / Café da Manhã", "Doces / Sobremesas", "Sorveteria / Gelateria",
+  "Adega / Bebidas", "Mercado / Conveniência", "Outro",
 ] as const;
 type StoreSegment = Store["segment"];
 
+// Busca sem acento nem maiúscula: "acai" acha "Açaí", "hamburguer" acha
+// "Lanches / Hamburgueria".
+function foldText(v: string): string {
+  return v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+}
+
 function SegmentPicker({ value, onChange, label }: { value: StoreSegment; onChange: (s: StoreSegment) => void; label: string }) {
+  const [query, setQuery] = useState("");
+  const q = foldText(query.trim());
+  // O segmento já escolhido fica sempre visível, mesmo filtrando a busca.
+  const visible = STORE_SEGMENTS.filter((seg) => !q || seg === value || foldText(seg).includes(q));
   return (
     <div>
       <span className={labelCls}>{label}</span>
-      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={label}>
-        {STORE_SEGMENTS.map((seg) => (
+      <input
+        type="search"
+        value={query}
+        onChange={(e) => setQuery(e.target.value)}
+        placeholder="Buscar tipo de comida… ex.: hamburgueria, pizza, açaí"
+        aria-label="Buscar tipo de comida"
+        className={inputCls + " mb-2"}
+      />
+      <div className="flex max-h-44 flex-wrap gap-2 overflow-y-auto pr-1" role="radiogroup" aria-label={label}>
+        {visible.map((seg) => (
           <button
             key={seg}
             type="button"
@@ -452,6 +477,7 @@ function SegmentPicker({ value, onChange, label }: { value: StoreSegment; onChan
             {seg}
           </button>
         ))}
+        {visible.length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum tipo de comida com esse nome. Apague a busca para ver todos.</p>}
       </div>
       <p className="mt-1 text-xs text-[var(--dim)]">Um toque só — dá para trocar depois em Configurações da loja.</p>
     </div>
@@ -1157,8 +1183,8 @@ function HomeView({
           <label htmlFor="market-search" className={labelCls}>Buscar restaurante ou tipo de comida</label>
           <input id="market-search" className={inputCls} value={storeSearch} onChange={(e) => setStoreSearch(e.target.value)} placeholder="Ex.: burger, pizza, nome da loja…" />
         </div>
-        <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Filtrar lojas por tipo de comida">
-          {(["Todos", ...STORE_SEGMENTS] as const).map((seg) => (
+        <div className="-mx-1 mt-3 flex gap-2 overflow-x-auto px-1 pb-1" role="radiogroup" aria-label="Filtrar lojas por tipo de comida">
+          {(["Todos", ...STORE_SEGMENTS.filter((seg) => seg === segmentFilter || stores.some((st) => st.approvalStatus === "aprovada" && st.segment === seg))] as const).map((seg) => (
             <button
               key={seg}
               type="button"
@@ -1166,8 +1192,8 @@ function HomeView({
               aria-checked={segmentFilter === seg}
               onClick={() => setSegmentFilter(seg)}
               className={segmentFilter === seg
-                ? "rounded-full bg-[var(--accent)] px-3.5 py-2 text-sm font-black text-[var(--on-accent)]"
-                : "rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-semibold text-[var(--text)]"}
+                ? "shrink-0 whitespace-nowrap rounded-full bg-[var(--accent)] px-3.5 py-2 text-sm font-black text-[var(--on-accent)]"
+                : "shrink-0 whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-semibold text-[var(--text)]"}
             >
               {seg}
             </button>
@@ -1176,7 +1202,7 @@ function HomeView({
         {loading && <p className="mt-4 text-[var(--dim)]">Carregando lojas…</p>}
         {!loading && stores.filter((s) => s.approvalStatus === "aprovada").length === 0 && <p className="mt-4 text-[var(--dim)]">Nenhuma loja ainda. Crie a sua acima — ela já nasce aprovada e aparece aqui automaticamente.</p>}
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {stores.filter((s) => s.approvalStatus === "aprovada").filter((s) => segmentFilter === "Todos" || s.segment === segmentFilter).filter((s) => { const q = storeSearch.trim().toLowerCase(); return !q || s.name.toLowerCase().includes(q) || s.description.toLowerCase().includes(q) || s.segment.toLowerCase().includes(q); }).map((store) => (
+          {stores.filter((s) => s.approvalStatus === "aprovada").filter((s) => segmentFilter === "Todos" || s.segment === segmentFilter).filter((s) => { const q = foldText(storeSearch.trim()); return !q || foldText(s.name).includes(q) || foldText(s.description).includes(q) || foldText(s.segment).includes(q); }).map((store) => (
             <article key={store.id} className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
               <div className="flex items-start justify-between gap-2">
                 <h3 className="font-display text-lg font-black">{store.name}</h3>
