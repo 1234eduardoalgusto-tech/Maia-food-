@@ -588,6 +588,66 @@ await check("mensalidade: tolerância dias 11-12 aberta, 00:00 do dia 13 bloquei
   return "dia 12 aberta, dia 13 bloqueada, assinatura errada recusada, pendente não liberou, order processed desbloqueou e pedido voltou";
 });
 
+await check("tipos de pedido: só delivery recusa retirada (cliente, PDV) e exige um ligado", async () => {
+  const indicatedId = globalThis.__indicatedId;
+  const menu0 = await call("getMenu", { storeId: indicatedId });
+  const itemId2 = menu0.categories.flatMap((c) => c.items)[0].id;
+  const stores = await call("listStores", {});
+  const mine = stores.stores.find((s) => s.id === indicatedId);
+  const base = { storeId: indicatedId, name: mine.name, description: mine.description, whatsapp: mine.whatsapp, email: mine.email, taxId: mine.taxId, address: mine.address, hours: mine.hours, deliveryFeeCents: mine.deliveryFeeCents, minOrderCents: mine.minOrderCents, isOpen: true, pixKey: mine.pixKey, paymentMethods: mine.paymentMethods, prepTimeMin: mine.prepTimeMin, deliveryTimeMin: mine.deliveryTimeMin, deliveryRadiusKm: mine.deliveryRadiusKm, neighborhoodFees: mine.neighborhoodFees, autoPrint: mine.autoPrint, printerName: mine.printerName, openingHoursJson: mine.openingHoursJson, scheduledPause: mine.scheduledPause, loyaltyEnabled: mine.loyaltyEnabled, cashbackPercent: mine.cashbackPercent };
+  // nenhum ligado é recusado
+  const errNone = await callExpectError("updateStoreSettingsFull", { ...base, acceptsDelivery: false, acceptsPickup: false });
+  if (!/pelo menos um/.test(errNone)) throw new Error(`erro inesperado: ${errNone}`);
+  // loja só delivery (caso Brangus)
+  await call("updateStoreSettingsFull", { ...base, acceptsDelivery: true, acceptsPickup: false });
+  const menu = await call("getMenu", { storeId: indicatedId });
+  if (menu.store.acceptsPickup !== false || menu.store.acceptsDelivery !== true) throw new Error("cardápio não refletiu só delivery");
+  const errPickup = await callExpectError("placeOrder", { storeId: indicatedId, orderType: "retirada", customerName: "Cliente Retirada", customerPhone: "43999999999", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
+  if (!/só com entrega/.test(errPickup)) throw new Error(`retirada devia recusar: ${errPickup}`);
+  const errNoAddr = await callExpectError("placeOrder", { storeId: indicatedId, orderType: "delivery", customerName: "Cliente Sem Endereço", customerPhone: "43999999999", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
+  if (!/endereço/.test(errNoAddr)) throw new Error(`delivery sem endereço devia recusar: ${errNoAddr}`);
+  const okOrder = await call("placeOrder", { storeId: indicatedId, orderType: "delivery", customerName: "Cliente Delivery", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
+  const errPdv = await callExpectError("createManualOrder", { storeId: indicatedId, customerName: "Cliente PDV", customerPhone: "43999999999", paymentMethod: "Pix", orderType: "retirada", lines: [{ itemId: itemId2, qty: 1 }] });
+  if (!/retirada/.test(errPdv)) throw new Error(`PDV retirada devia recusar: ${errPdv}`);
+  const list = await call("listOrders", { storeId: indicatedId, limit: 200 });
+  const saved = list.orders.find((o) => o.id === okOrder.orderId);
+  if (!saved || saved.orderType !== "delivery") throw new Error(`orderType salvo=${saved?.orderType}`);
+  // volta ao padrão (delivery + retirada) para não afetar outras conferências
+  await call("updateStoreSettingsFull", { ...base, acceptsDelivery: true, acceptsPickup: true });
+  return "só delivery: retirada recusada no cliente e no PDV, delivery ok, nenhum ligado recusado";
+});
+
+await check("funcionalidades opcionais: salvar, senhas protegidas e efeitos reais", async () => {
+  const indicatedId = globalThis.__indicatedId;
+  const menu0 = await call("getMenu", { storeId: indicatedId });
+  const itemId2 = menu0.categories.flatMap((c) => c.items)[0].id;
+  const feat = { ...menu0.store.optionalFeatures, freeDelivery: true, orderPassword3: true, autoAcceptOrders: true, requireCpf: true, cancelPasswordEnabled: true, cancelPassword: "cancel123", discountPasswordEnabled: true, discountPassword: "desc123", tableServiceFeePercent: 10, disableServiceFee10: false, acceptsPickup: true, autoAcceptIfood: true, courierLocationVisible: true, emailNotifications: true };
+  delete feat.hasCancelPassword; delete feat.hasDiscountPassword;
+  const saved = await call("saveOptionalFeatures", { storeId: indicatedId, features: feat });
+  if (!saved.optionalFeatures.hasCancelPassword || JSON.stringify(saved).includes("cancel123")) throw new Error("senha vazou ou não salvou");
+  const errCpf = await callExpectError("placeOrder", { storeId: indicatedId, orderType: "delivery", customerName: "Sem CPF", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
+  if (!/CPF/.test(errCpf)) throw new Error(`CPF obrigatório devia recusar: ${errCpf}`);
+  const ok = await call("placeOrder", { storeId: indicatedId, orderType: "delivery", customerName: "Com CPF", customerPhone: "43999999999", customerCpf: "12345678901", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
+  if (!/^\d{3}$/.test(ok.pickupCode)) throw new Error(`senha 3 dígitos: ${ok.pickupCode}`);
+  let list = await call("listOrders", { storeId: indicatedId, limit: 200 });
+  const savedOrder = list.orders.find((o) => o.id === ok.orderId);
+  if (savedOrder.status !== "preparando" || savedOrder.deliveryFeeCents !== 0) throw new Error(`auto-aceite/entrega grátis: ${savedOrder.status} fee=${savedOrder.deliveryFeeCents}`);
+  const errCancel = await callExpectError("updateOrderStatus", { orderId: ok.orderId, status: "cancelado" });
+  if (!/Senha de cancelamento/.test(errCancel)) throw new Error(`cancelar sem senha devia recusar: ${errCancel}`);
+  await call("updateOrderStatus", { orderId: ok.orderId, status: "cancelado", cancelPassword: "cancel123" });
+  const errDisc = await callExpectError("createManualOrder", { storeId: indicatedId, customerName: "PDV Desc", customerPhone: "43999999999", paymentMethod: "Pix", orderType: "mesa", manualDiscountCents: 100, lines: [{ itemId: itemId2, qty: 1 }] });
+  if (!/Senha de desconto/.test(errDisc)) throw new Error(`desconto sem senha devia recusar: ${errDisc}`);
+  const mesa = await call("createManualOrder", { storeId: indicatedId, customerName: "PDV Mesa", customerPhone: "43999999999", paymentMethod: "Pix", orderType: "mesa", manualDiscountCents: 100, discountPassword: "desc123", lines: [{ itemId: itemId2, qty: 1 }] });
+  list = await call("listOrders", { storeId: indicatedId, limit: 200 });
+  const mesaOrder = list.orders.find((o) => o.id === mesa.orderId);
+  if (!(mesaOrder.serviceFeeCents > 0)) throw new Error(`taxa de serviço mesa: ${mesaOrder.serviceFeeCents}`);
+  // restaura padrões
+  const feat2 = { ...saved.optionalFeatures, freeDelivery: false, orderPassword3: false, autoAcceptOrders: false, requireCpf: false, cancelPasswordEnabled: false, cancelPassword: "", discountPasswordEnabled: false, discountPassword: "", acceptsPickup: true, autoAcceptIfood: false };
+  delete feat2.hasCancelPassword; delete feat2.hasDiscountPassword;
+  await call("saveOptionalFeatures", { storeId: indicatedId, features: feat2 });
+  return "CPF, senha 3 dígitos, auto-aceite, entrega grátis, senhas cancelamento/desconto, taxa mesa ok";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

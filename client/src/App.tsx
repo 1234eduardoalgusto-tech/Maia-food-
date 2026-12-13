@@ -1309,7 +1309,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const queryClient = useQueryClient();
   const [cart, setCart] = useState<Record<string, CartLine>>({});
   const [cartOpen, setCartOpen] = useState(false);
-  const [placed, setPlaced] = useState<{ orderId: number; waText: string; phone: string } | null>(null);
+  const [placed, setPlaced] = useState<{ orderId: number; waText: string; phone: string; pickupCode?: string } | null>(null);
   const [waCopied, setWaCopied] = useState(false);
   const [waShowMsg, setWaShowMsg] = useState(false);
   const [placedNotice, setPlacedNotice] = useState("");
@@ -1317,6 +1317,8 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
 
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
+  const [customerCpf, setCustomerCpf] = useState("");
+  const [cep, setCep] = useState("");
   const [pickup, setPickup] = useState(false);
   const [street, setStreet] = useState("");
   const [addrNumber, setAddrNumber] = useState("");
@@ -1340,11 +1342,18 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const itemCount = lines.reduce((sum, l) => sum + l.qty, 0);
   const subtotal = lines.reduce((sum, l) => sum + l.qty * l.unitPriceCents, 0);
   const store = menu.data?.store;
-  const finalAddress = pickup ? "" : [street.trim() ? `${street.trim()}${addrNumber.trim() ? `, ${addrNumber.trim()}` : ""}` : "", neighborhood.trim(), addrComplement.trim()].filter(Boolean).join(" — ");
-  const deliveryFee = finalAddress && store ? store.deliveryFeeCents : 0;
+  // Tipos de pedido que a loja aceita (Configurações > Tipos de Pedido):
+  // o cliente só vê/escolhe os ligados. Loja só delivery nunca mostra retirada.
+  const feat = store?.optionalFeatures;
+  const acceptsDelivery = store?.acceptsDelivery ?? true;
+  const acceptsPickup = store?.acceptsPickup ?? true;
+  const isPickup = acceptsPickup && (!acceptsDelivery || pickup);
+  const finalAddress = isPickup ? "" : [street.trim() ? `${street.trim()}${addrNumber.trim() ? `, ${addrNumber.trim()}` : ""}` : "", neighborhood.trim(), addrComplement.trim()].filter(Boolean).join(" — ");
+  const deliveryFee = finalAddress && store && !feat?.freeDelivery ? store.deliveryFeeCents : 0;
+  const nightSurcharge = feat?.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && new Date().getHours() >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
   const couponDiscount = couponApplied ? Math.min(couponApplied.discountCents, subtotal) : 0;
   const effectiveFee = couponApplied?.freeDelivery ? 0 : deliveryFee;
-  const total = subtotal - couponDiscount + effectiveFee;
+  const total = subtotal - couponDiscount + effectiveFee + nightSurcharge;
   const payMethods = (store?.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim()).filter(Boolean);
   const deviceKey = useMemo(() => getDeviceKey(), []);
   const social = useQuery({ queryKey: ["social-feed", deviceKey], queryFn: () => api.listSocialFeed({ deviceKey }) });
@@ -1411,6 +1420,9 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
     mutationFn: async () =>
       api.placeOrder({
         storeId,
+        orderType: isPickup ? "retirada" : "delivery",
+        customerCpf: customerCpf.trim(),
+        cep: cep.trim(),
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
         address: finalAddress,
@@ -1440,7 +1452,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         `Pagamento: ${paymentMethod}${paymentMethod === "Dinheiro" && changeFor.trim() ? ` (troco para ${changeFor.trim()})` : ""}`,
         notes.trim() ? `Observações: ${notes.trim()}` : "",
       ].filter(Boolean);
-      setPlaced({ orderId: result.orderId, waText: textLines.join("\n"), phone: customerPhone.trim() });
+      setPlaced({ orderId: result.orderId, waText: textLines.join("\n"), phone: customerPhone.trim(), pickupCode: result.pickupCode });
       saveLastOrder(storeId, result.orderId, customerPhone.trim());
       setTracking({ orderId: result.orderId, phone: customerPhone.trim() });
       setWaCopied(false);
@@ -1461,6 +1473,13 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
     }
     if (!customerName.trim()) {
       setFormError("Digite seu nome para a loja identificar o pedido.");
+      return;
+    }
+    if (feat?.requireCpf && customerCpf.replace(/\D/g, "").length !== 11) { setFormError("Informe o CPF (11 números) para fechar o pedido."); return; }
+    if (!isPickup && feat?.cepMode === "obrigatorio" && cep.replace(/\D/g, "").length !== 8) { setFormError("Informe o CEP de entrega (8 números)."); return; }
+    if (!isPickup && feat?.deliveryMinOrderEnabled && subtotal < feat.deliveryMinOrderCents) { setFormError(`O pedido mínimo para delivery é ${fmt(feat.deliveryMinOrderCents)}.`); return; }
+    if (!isPickup && (!street.trim() || !addrNumber.trim() || !neighborhood.trim())) {
+      setFormError("Informe o endereço de entrega completo: rua, número e bairro.");
       return;
     }
     if (store && subtotal < store.minOrderCents) {
@@ -1484,10 +1503,12 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
           <p className="mt-1"><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store!.segment}</span></p>
           {store!.description && <p className="mt-1 max-w-xl text-[var(--dim)]">{store!.description}</p>}
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--dim)]">
-            {store!.address && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {store!.address}</span>}
+            {store!.address && !feat?.hideAddress && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {store!.address}</span>}
             {store!.hours && <span className="inline-flex items-center gap-1"><Clock size={14} /> {store!.hours}</span>}
-            <span className="inline-flex items-center gap-1"><Bike size={14} /> Entrega {store!.deliveryFeeCents === 0 ? "grátis" : fmt(store!.deliveryFeeCents)}</span>
-            {store!.ratingCount > 0 && store!.ratingAvg !== null && (
+            {acceptsDelivery && feat?.showDeliveryFee !== false && <span className="inline-flex items-center gap-1"><Bike size={14} /> Entrega {feat?.freeDelivery || store!.deliveryFeeCents === 0 ? "grátis" : fmt(store!.deliveryFeeCents)}</span>}
+            {acceptsPickup && <span className="inline-flex items-center gap-1">Retirada na loja</span>}
+            {!acceptsPickup && <span className="inline-flex items-center gap-1 font-semibold">Somente delivery</span>}
+            {store!.ratingCount > 0 && store!.ratingAvg !== null && (!feat?.showReviews4Plus || store!.ratingAvg >= 4) && (
               <span className="inline-flex items-center gap-1 font-bold text-amber-600"><Star size={14} fill="currentColor" /> {store!.ratingAvg.toLocaleString("pt-BR", { minimumFractionDigits: 1 })} ({store!.ratingCount} {store!.ratingCount === 1 ? "avaliação" : "avaliações"})</span>
             )}
           </div>
@@ -1496,6 +1517,9 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
           <span className={`rounded-full px-3 py-1.5 text-sm font-bold ${store!.isOpen ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100" : "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-100"}`}>
             {store!.isOpen ? "Aberta agora" : "Fechada no momento"}
           </span>
+          {feat?.showWhatsAppButton !== false && waIntlPhone(store!.whatsapp) && (
+            <a href={`https://wa.me/${waIntlPhone(store!.whatsapp)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white"><MessageCircle size={15} /> Chamar no WhatsApp</a>
+          )}
         </div>
       </div>
 
@@ -1662,6 +1686,8 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                   <Check size={28} />
                 </span>
                 <h3 className="mt-3 font-display text-lg font-black">Pedido #{placed.orderId} registrado!</h3>
+                {placed.pickupCode && <p className="mt-1 text-sm">Senha do pedido: <strong className="font-display text-xl tracking-[0.3em]">{placed.pickupCode}</strong><span className="block text-[var(--dim)]">Apresente essa senha ao retirar/receber.</span></p>}
+                {feat?.showPhoneOnConfirm && store?.whatsapp && <p className="mt-1 text-sm">Telefone da loja: <strong>{fmtPhoneBR(store.whatsapp)}</strong></p>}
                 <p className="mt-1 text-sm text-[var(--dim)]">
                   {waLink
                     ? "Seu pedido já está salvo no painel da loja — ele vale mesmo sem o WhatsApp. Para avisar a loja na hora, envie o pedido também no WhatsApp dela:"
@@ -1777,10 +1803,14 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                     <label htmlFor="cust-phone" className={labelCls}>Seu telefone / WhatsApp</label>
                     <input id="cust-phone" {...FIELDS.placeOrder.customerPhone} className={inputCls} value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="(00) 00000-0000" />
                   </div>
+                  {acceptsDelivery && acceptsPickup && (
                   <label className="flex cursor-pointer items-center gap-2 font-display text-sm font-bold">
                     <input type="checkbox" checked={pickup} onChange={(e) => setPickup(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Vou retirar na loja (sem taxa de entrega)
                   </label>
-                  {!pickup && (
+                  )}
+                  {!acceptsPickup && <p className="rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm font-semibold">Esta loja trabalha só com delivery — informe o endereço de entrega.</p>}
+                  {isPickup && !acceptsDelivery && <p className="rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm font-semibold">Retirada na loja — sem taxa de entrega.</p>}
+                  {!isPickup && (
                     <div className="grid gap-3">
                       <div>
                         <label htmlFor="cust-street" className={labelCls}>Rua</label>
@@ -1802,8 +1832,20 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                       </div>
                     </div>
                   )}
+                  {(feat?.requireCpf || feat?.cpfOnReceipt) && (
                   <div>
-                    <label htmlFor="cust-notes" className={labelCls}>Observações do pedido</label>
+                    <label htmlFor="cust-cpf" className={labelCls}>CPF {feat?.requireCpf ? "*" : "(para a nota)"}</label>
+                    <input id="cust-cpf" className={inputCls} value={customerCpf} onChange={(e) => setCustomerCpf(e.target.value)} placeholder="Só números" inputMode="numeric" maxLength={14} />
+                  </div>
+                  )}
+                  {!isPickup && feat && feat.cepMode !== "nao_exibir" && (
+                  <div>
+                    <label htmlFor="cust-cep" className={labelCls}>CEP {feat.cepMode === "obrigatorio" ? "*" : "(opcional)"}</label>
+                    <input id="cust-cep" className={inputCls} value={cep} onChange={(e) => setCep(e.target.value)} placeholder="Ex.: 86602-578" inputMode="numeric" maxLength={9} />
+                  </div>
+                  )}
+                  <div>
+                    <label htmlFor="cust-notes" className={labelCls}>{feat?.observationsLabel || "Observações do pedido"}</label>
                     <input id="cust-notes" {...FIELDS.placeOrder.notes} className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Ponto de referência, etc." />
                   </div>
                   <div>
@@ -1827,7 +1869,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                     <button type="button" className={btnGhost} onClick={() => void applyCoupon(couponInput)}>Aplicar</button>
                   </div>
                   {couponMsg && <p role="status" className="mt-2 text-sm font-semibold">{couponMsg}</p>}
-                  <p className="mt-3 font-display font-black">Fidelidade — seus pontos nesta loja</p>
+                  {!feat?.hideCashbackTags && <p className="mt-3 font-display font-black">Fidelidade — seus pontos nesta loja</p>}
                   <button type="button" className={`${btnGhost} mt-2`} onClick={() => void loadLoyalty()}>Ver meus pontos e recompensas</button>
                   {loyaltyMsg && <p role="status" className="mt-2 text-sm font-semibold">{loyaltyMsg}</p>}
                   {loyalty && loyalty.rewards.length > 0 && (
@@ -1851,6 +1893,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                   <div className="flex justify-between"><dt>Subtotal</dt><dd className="font-semibold">{fmt(subtotal)}</dd></div>
                   {couponDiscount > 0 && <div className="flex justify-between text-emerald-600"><dt>Desconto (cupom {couponApplied?.code})</dt><dd className="font-semibold">-{fmt(couponDiscount)}</dd></div>}
                   <div className="flex justify-between"><dt>{finalAddress ? "Entrega" : "Retirada"}</dt><dd className="font-semibold">{effectiveFee > 0 ? fmt(effectiveFee) : "Grátis"}</dd></div>
+                  {nightSurcharge > 0 && <div className="flex justify-between"><dt>Adicional noturno</dt><dd className="font-semibold">{fmt(nightSurcharge)}</dd></div>}
                   {store!.minOrderCents > 0 && <div className="flex justify-between text-[var(--dim)]"><dt>Pedido mínimo</dt><dd>{fmt(store!.minOrderCents)}</dd></div>}
                   <div className="flex justify-between border-t border-[var(--border)] pt-2 font-display text-base font-black"><dt>Total</dt><dd>{fmt(total)}</dd></div>
                 </dl>
@@ -2959,7 +3002,15 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
   });
   const setStatus = useMutation({
-    mutationFn: async (args: { orderId: number; status: Order["status"]; refusalReason?: string }) => api.updateOrderStatus({ orderId: args.orderId, status: args.status, refusalReason: args.refusalReason ?? "" }),
+    mutationFn: async (args: { orderId: number; status: Order["status"]; refusalReason?: string }) => {
+      let cancelPassword = "";
+      if ((args.status === "cancelado" || args.status === "recusado") && store.optionalFeatures.cancelPasswordEnabled) {
+        cancelPassword = window.prompt("Senha de cancelamento do responsável:") ?? "";
+      }
+      const r = await api.updateOrderStatus({ orderId: args.orderId, status: args.status, refusalReason: args.refusalReason ?? "", cancelPassword });
+      if (args.status === "pronto" && store.optionalFeatures.notifyOrderReady) setWaNotice({ kind: "ok", text: `Pedido #${args.orderId} pronto! Avise o cliente ou despache.` });
+      return r;
+    },
     onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar o pedido."),
   });
@@ -3158,7 +3209,9 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
             <span className="rounded-full bg-[var(--accent)]/15 px-2.5 py-1 text-xs font-bold text-[var(--accent)]">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType === "express" ? "EXPRESS" : "MESA"}</span>
             {order.source === "ifood" && <span className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white">iFood</span>}
             <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1 text-sm font-bold">{meta.label}</span>
-            {isLate(order) && <span className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white">Atrasado</span>}
+            {store.optionalFeatures.lateOrderAlert && isLate(order) && <span className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white">Atrasado</span>}
+            {order.pickupCode && <span className="rounded-full bg-[var(--ink)] px-2.5 py-1 text-xs font-bold text-[var(--on-ink)]">Senha {order.pickupCode}</span>}
+            {store.optionalFeatures.prepTimer && (order.status === "preparando" || order.status === "novo") && <span className="rounded-full bg-blue-100 px-2.5 py-1 text-xs font-bold text-blue-800">⏱ {Math.max(0, Math.floor((Date.now() - new Date(order.createdAt).getTime()) / 60000))} min</span>}
             {order.status === "recusado" && order.refusalReason && <span className="rounded-full bg-red-100 px-2.5 py-1 text-xs font-bold text-red-800">Motivo: {order.refusalReason}</span>}
             {order.status === "saiu" && <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-bold text-amber-800">Saiu {new Date(order.dispatchedAt ?? order.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>}
             {order.paid && <span className="rounded-full bg-emerald-600 px-2.5 py-1 text-xs font-bold text-white">Pago</span>}
@@ -3181,6 +3234,8 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <p className="flex justify-between"><span className="text-[var(--dim)]">Subtotal</span><span>{fmt(order.subtotalCents)}</span></p>
           <p className="flex justify-between"><span className="text-[var(--dim)]">{order.address ? "Entrega" : "Retirada"}</span><span>{order.deliveryFeeCents > 0 ? fmt(order.deliveryFeeCents) : "Grátis"}</span></p>
           {order.discountCents > 0 && <p className="flex justify-between text-emerald-600"><span>Desconto</span><span>-{fmt(order.discountCents)}</span></p>}
+          {order.serviceFeeCents > 0 && <p className="flex justify-between"><span className="text-[var(--dim)]">Taxa de serviço</span><span>{fmt(order.serviceFeeCents)}</span></p>}
+          {order.surchargeCents > 0 && <p className="flex justify-between"><span className="text-[var(--dim)]">Adicional noturno</span><span>{fmt(order.surchargeCents)}</span></p>}
           <p className="flex justify-between font-display text-base font-black"><span>Total</span><span>{fmt(order.totalCents)}</span></p>
         </div>
         <p className="mt-2 text-sm text-[var(--dim)]">
@@ -3300,7 +3355,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
         <div className="mt-3 grid grid-cols-2 gap-2 text-sm lg:grid-cols-4">
           <p>Média de entrega (hoje): <strong>{avgDeliveryMin !== null ? `${avgDeliveryMin} min` : "—"}</strong></p>
           <p>Média de preparo (hoje): <strong>{avgPrepMin !== null ? `${avgPrepMin} min` : "—"}</strong></p>
-          <p className={lateCount > 0 ? "font-bold text-red-600" : ""}>Pedidos atrasados: <strong>{lateCount}</strong></p>
+          {store.optionalFeatures.lateOrderAlert && <p className={lateCount > 0 ? "font-bold text-red-600" : ""}>Pedidos atrasados: <strong>{lateCount}</strong></p>}
           <p>Estimativas da loja: <strong>delivery {store.deliveryTimeMin} min · retirada {store.prepTimeMin} min</strong></p>
         </div>
         {(avgDeliveryMin === null || avgPrepMin === null) && <p className="mt-1 text-xs text-[var(--dim)]">As médias são calculadas dos pedidos reais de hoje e aparecem quando houver pedido pronto/entregue — nenhum número é inventado.</p>}
@@ -3434,12 +3489,15 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
 
             <div id="comanda-print" className="mt-3 rounded-2xl border-2 border-dashed border-[#c9c9c2] bg-white p-4">
               <p className="text-center font-display text-base font-black uppercase">{store.name}</p>
+              {store.optionalFeatures.printPhoneTaxId && <p className="text-center text-sm">{store.whatsapp ? `Tel: ${fmtPhoneBR(store.whatsapp)}` : ""}{store.taxId ? ` · CNPJ/CPF: ${store.taxId}` : ""}</p>}
+              {printView.pickupCode && <p className="text-center text-sm font-black">Senha do pedido: {printView.pickupCode}</p>}
               <p className="mt-0.5 text-center text-sm font-bold">
                 Pedido #{printView.id} · {ORDER_STATUS.find((s) => s.key === printView.status)?.label ?? printView.status} · {new Date(printView.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
               </p>
               <div className="mt-2 border-t border-[#e3ded2] pt-2 text-sm">
                 <p><strong>Cliente:</strong> {printView.customerName}{printView.customerPhone ? <> · {fmtPhoneBR(printView.customerPhone)}</> : null}</p>
                 {printView.address && <p><strong>Endereço:</strong> {printView.address}</p>}
+                {printView.customerCpf && <p><strong>CPF:</strong> {printView.customerCpf}</p>}
                 <p><strong>Tipo:</strong> {printView.orderType === "delivery" ? "Delivery" : printView.orderType === "retirada" ? "Retirada" : printView.orderType === "express" ? "Express" : "Mesa"}</p>
               </div>
               <ul className="mt-2 space-y-1 border-t border-[#e3ded2] pt-2 text-sm">
@@ -3454,6 +3512,8 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
                 <p className="flex justify-between"><span>Subtotal</span><span>{fmt(printView.subtotalCents)}</span></p>
                 <p className="flex justify-between"><span>Entrega</span><span>{printView.deliveryFeeCents > 0 ? fmt(printView.deliveryFeeCents) : "Grátis"}</span></p>
                 {printView.discountCents > 0 && <p className="flex justify-between"><span>Desconto</span><span>-{fmt(printView.discountCents)}</span></p>}
+                {printView.serviceFeeCents > 0 && <p className="flex justify-between"><span>Taxa de serviço</span><span>{fmt(printView.serviceFeeCents)}</span></p>}
+                {printView.surchargeCents > 0 && <p className="flex justify-between"><span>Adicional noturno</span><span>{fmt(printView.surchargeCents)}</span></p>}
                 <p className="flex justify-between font-display text-base font-black"><span>TOTAL</span><span>{fmt(printView.totalCents)}</span></p>
                 <p className="pt-1">Pagamento: <strong>{printView.paymentMethod}</strong>{printView.paid ? " · já pago" : " · a receber"}{printView.changeForCents != null && printView.changeForCents > 0 ? ` · troco para ${fmt(printView.changeForCents)}` : ""}</p>
                 {printView.courier && <p>Motoboy: <strong>{printView.courier}</strong></p>}
@@ -4469,7 +4529,7 @@ function PauseTab({ storeId, menu, loading }: { storeId: number; menu: Menu | un
   );
 }
 
-type ConfigSub = "gerais" | "opcionais" | "logo" | "redes" | "usuarios" | "motoboys" | "horarios" | "agendamento" | "descontos" | "taxa" | "pagamento" | "multicidades" | "ifood" | "food99" | "entregas99" | "api" | "automacao" | "nota" | "bloquear" | "mapamesas";
+type ConfigSub = "gerais" | "tipos" | "opcionais" | "logo" | "redes" | "usuarios" | "motoboys" | "horarios" | "agendamento" | "descontos" | "taxa" | "pagamento" | "multicidades" | "ifood" | "food99" | "entregas99" | "api" | "automacao" | "nota" | "bloquear" | "mapamesas";
 
 function WhatsAppAutomationSettings({ store, onNavigate }: { store: Store; onNavigate?: (t: PanelScreen) => void }) {
   const qc = useQueryClient();
@@ -4623,6 +4683,117 @@ function MotoboysSettings({ store }: { store: Store }) {
   );
 }
 
+function OptionalFeaturesSettings({ store }: { store: Store }) {
+  const queryClient = useQueryClient();
+  const f0 = store.optionalFeatures;
+  const [f, setF] = useState({ ...f0 });
+  const [acceptsPickup, setAcceptsPickup] = useState(store.acceptsPickup ?? true);
+  const [autoAcceptIfood, setAutoAcceptIfood] = useState(store.ifoodAutoAccept);
+  const [loyaltyEnabled, setLoyaltyEnabled] = useState(store.loyaltyEnabled);
+  const [autoPrint, setAutoPrint] = useState(store.autoPrint);
+  const [cancelPassword, setCancelPassword] = useState("");
+  const [discountPassword, setDiscountPassword] = useState("");
+  const [minDelivery, setMinDelivery] = useState((f0.deliveryMinOrderCents / 100).toFixed(2).replace(".", ","));
+  const [nightValue, setNightValue] = useState((f0.nightSurchargeCents / 100).toFixed(2).replace(".", ","));
+  const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((prev) => ({ ...prev, [k]: v }));
+  const save = useMutation({
+    mutationFn: async () => {
+      const r = await api.saveOptionalFeatures({ storeId: store.id, features: {
+        showWhatsAppButton: f.showWhatsAppButton, requireCpf: f.requireCpf, hideAddress: f.hideAddress,
+        cpfOnReceipt: f.cpfOnReceipt, showPhoneOnConfirm: f.showPhoneOnConfirm, freeDelivery: f.freeDelivery,
+        deliveryMinOrderEnabled: f.deliveryMinOrderEnabled, deliveryMinOrderCents: parseBRL(minDelivery) ?? 0,
+        printPhoneTaxId: f.printPhoneTaxId, showReviews4Plus: f.showReviews4Plus, orderPassword3: f.orderPassword3,
+        disableServiceFee10: f.disableServiceFee10, cancelPasswordEnabled: f.cancelPasswordEnabled, cancelPassword,
+        discountPasswordEnabled: f.discountPasswordEnabled, discountPassword,
+        prepTimer: f.prepTimer, notifyPdvOrder: f.notifyPdvOrder, notifyOrderReady: f.notifyOrderReady,
+        tableServiceFeePercent: Number(f.tableServiceFeePercent) || 0, autoAcceptOrders: f.autoAcceptOrders, lateOrderAlert: f.lateOrderAlert,
+        cashAutoOpen: f.cashAutoOpen, showDeliveryFee: f.showDeliveryFee, hideCashbackTags: f.hideCashbackTags,
+        cepMode: f.cepMode, courierLocationVisible: f.courierLocationVisible,
+        emailNotifications: f.emailNotifications, nightSurchargeEnabled: f.nightSurchargeEnabled,
+        nightSurchargeHour: Number(f.nightSurchargeHour) || 0, nightSurchargeCents: parseBRL(nightValue) ?? 0,
+        observationsLabel: f.observationsLabel.trim() || "Observações do pedido",
+        acceptsPickup, autoAcceptIfood,
+      } });
+      await api.updateStoreSettingsFull({
+        storeId: store.id, name: store.name, description: store.description, whatsapp: store.whatsapp, email: store.email, taxId: store.taxId, address: store.address, hours: store.hours,
+        deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
+        prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
+        autoPrint, printerName: store.printerName, openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
+        loyaltyEnabled, cashbackPercent: store.cashbackPercent, acceptsDelivery: store.acceptsDelivery ?? true, acceptsPickup,
+      });
+      return r;
+    },
+    onSuccess: () => { setMsg("Todas as funcionalidades foram salvas."); setCancelPassword(""); setDiscountPassword(""); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível salvar."),
+  });
+  const row = (label: string, hint: string, checked: boolean, onChange: (v: boolean) => void) => (
+    <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3">
+      <span className="font-semibold">{label}<span className="block text-sm font-normal text-[var(--dim)]">{hint}</span></span>
+      <input type="checkbox" aria-label={label} checked={checked} onChange={(e) => onChange(e.target.checked)} className="h-6 w-6 shrink-0 accent-[var(--accent)]" />
+    </label>
+  );
+  const group = (title: string) => <h4 className="pt-3 font-display text-base font-black">{title}</h4>;
+  return (
+    <div className="space-y-2">
+      <p className="text-sm text-[var(--dim)]">Liga e desliga o que a sua loja usa. Toque em <strong>Salvar todas</strong> no fim — vale na hora para o cliente e para o painel.</p>
+      {group("Cardápio do cliente")}
+      {row("Chamar no WhatsApp", "Mostra o botão de WhatsApp da loja no cardápio.", f.showWhatsAppButton, (v) => set("showWhatsAppButton", v))}
+      {row("Ocultar endereço no cardápio", "O endereço da loja não aparece para o cliente.", f.hideAddress, (v) => set("hideAddress", v))}
+      {row("Retirada Balcão", "Cliente pode pedir para retirar na loja (mesmo ajuste de Tipos de Pedido).", acceptsPickup, (v) => { if (!v && !(store.acceptsDelivery ?? true)) { setErr("Deixe pelo menos um tipo de pedido ligado: Delivery ou Retirada."); return; } setErr(""); setAcceptsPickup(v); })}
+      {row("Exibir taxa de entrega no cardápio", "Mostra o valor da entrega no topo do cardápio.", f.showDeliveryFee, (v) => set("showDeliveryFee", v))}
+      {row("Entrega gratuita", "Taxa de entrega zerada para todos os pedidos.", f.freeDelivery, (v) => set("freeDelivery", v))}
+      {row("Exibir avaliações (só 4+)", "Só avaliações de 4 e 5 estrelas aparecem.", f.showReviews4Plus, (v) => set("showReviews4Plus", v))}
+      {row("Ocultar etiquetas cashback", "Esconde os avisos de pontos/cashback no cardápio.", f.hideCashbackTags, (v) => set("hideCashbackTags", v))}
+      {row("Fidelidade / cashback ativo", "Pontos e cashback para os clientes da loja.", loyaltyEnabled, setLoyaltyEnabled)}
+      {group("Fechamento do pedido")}
+      {row("CPF obrigatório no cadastro", "Cliente precisa informar o CPF para fechar o pedido.", f.requireCpf, (v) => set("requireCpf", v))}
+      {row("CPF na nota/observações", "Mostra o campo CPF no fechamento e na comanda.", f.cpfOnReceipt, (v) => set("cpfOnReceipt", v))}
+      {row("Exibir telefone ao confirmar pedido", "Mostra o telefone da loja na tela de pedido confirmado.", f.showPhoneOnConfirm, (v) => set("showPhoneOnConfirm", v))}
+      {row("Pedido mínimo delivery", "Valor mínimo só para pedidos de entrega.", f.deliveryMinOrderEnabled, (v) => set("deliveryMinOrderEnabled", v))}
+      {f.deliveryMinOrderEnabled && <div><label htmlFor="opt-min-delivery" className={labelCls}>Valor mínimo do delivery (R$)</label><input id="opt-min-delivery" className={inputCls} value={minDelivery} onChange={(e) => setMinDelivery(e.target.value)} inputMode="decimal" placeholder="Ex.: 25,00" /></div>}
+      <div><label htmlFor="opt-cep" className={labelCls}>Pedir CEP</label>
+        <select id="opt-cep" className={inputCls} value={f.cepMode} onChange={(e) => set("cepMode", e.target.value as typeof f.cepMode)}>
+          <option value="nao_exibir">Não exibir</option><option value="opcional">Opcional</option><option value="obrigatorio">Obrigatório</option>
+        </select></div>
+      <div><label htmlFor="opt-obs" className={labelCls}>Texto do campo observações</label><input id="opt-obs" className={inputCls} value={f.observationsLabel} onChange={(e) => set("observationsLabel", e.target.value)} maxLength={80} /></div>
+      {row("Pedidos com senhas (3 dígitos)", "Cada pedido ganha uma senha de 3 dígitos para o cliente apresentar.", f.orderPassword3, (v) => set("orderPassword3", v))}
+      {row("Adicional noturno", "Valor extra somado ao pedido a partir do horário escolhido.", f.nightSurchargeEnabled, (v) => set("nightSurchargeEnabled", v))}
+      {f.nightSurchargeEnabled && <div className="grid grid-cols-2 gap-3">
+        <div><label htmlFor="opt-night-hour" className={labelCls}>A partir das (hora)</label><input id="opt-night-hour" type="number" min={0} max={23} className={inputCls} value={f.nightSurchargeHour} onChange={(e) => set("nightSurchargeHour", Number(e.target.value))} /></div>
+        <div><label htmlFor="opt-night-value" className={labelCls}>Valor adicional (R$)</label><input id="opt-night-value" className={inputCls} value={nightValue} onChange={(e) => setNightValue(e.target.value)} inputMode="decimal" placeholder="Ex.: 3,00" /></div>
+      </div>}
+      {group("Painel e operação")}
+      {row("Aceitar novos pedidos automaticamente", "Pedido novo já cai em preparação, sem precisar aceitar.", f.autoAcceptOrders, (v) => set("autoAcceptOrders", v))}
+      {row("Aceitar automaticamente pedidos iFood", "Vale quando a integração iFood estiver conectada (preferência salva).", autoAcceptIfood, setAutoAcceptIfood)}
+      {row("Tempo de preparo (cronômetro)", "Mostra o tempo correndo nos pedidos em preparação.", f.prepTimer, (v) => set("prepTimer", v))}
+      {row("Alerta pedidos atrasados", "Destaca pedidos que passaram do tempo estimado.", f.lateOrderAlert, (v) => set("lateOrderAlert", v))}
+      {row("Notificações ao criar pedido PDV", "Aviso sonoro/visual no painel quando entra pedido pelo PDV.", f.notifyPdvOrder, (v) => set("notifyPdvOrder", v))}
+      {row("Notificações pedido pronto", "Avisa no painel e no acompanhamento do cliente quando fica pronto.", f.notifyOrderReady, (v) => set("notifyOrderReady", v))}
+      {row("Telefone e CNPJ na impressão", "Comanda impressa mostra telefone e CNPJ da loja.", f.printPhoneTaxId, (v) => set("printPhoneTaxId", v))}
+      {row("Imprimir comanda automaticamente", "Detalhes em Impressoras.", autoPrint, setAutoPrint)}
+      <div><label htmlFor="opt-cash" className={labelCls}>Abertura automática do caixa</label>
+        <select id="opt-cash" className={inputCls} value={f.cashAutoOpen} onChange={(e) => set("cashAutoOpen", e.target.value as typeof f.cashAutoOpen)}>
+          <option value="manual">Manual (eu abro todo dia)</option><option value="automatica">Automática às 06:00</option>
+        </select></div>
+      {group("Mesas")}
+      <div><label htmlFor="opt-service" className={labelCls}>Taxa de serviço mesa (%)</label><input id="opt-service" type="number" min={0} max={50} className={inputCls} value={f.tableServiceFeePercent} onChange={(e) => set("tableServiceFeePercent", Number(e.target.value))} /></div>
+      {row("Desabilitar 10% ao fechar mesa", "Não cobra taxa de serviço nos pedidos de mesa.", f.disableServiceFee10, (v) => set("disableServiceFee10", v))}
+      {group("Senhas do responsável")}
+      {row("Senha para cancelamento", "Cancelar/recusar pedido pede a senha do responsável.", f.cancelPasswordEnabled, (v) => set("cancelPasswordEnabled", v))}
+      {f.cancelPasswordEnabled && <div><label htmlFor="opt-cancel-pw" className={labelCls}>Senha de cancelamento {f.hasCancelPassword ? "(preencha só para trocar)" : ""}</label><input id="opt-cancel-pw" type="password" className={inputCls} value={cancelPassword} onChange={(e) => setCancelPassword(e.target.value)} autoComplete="new-password" /></div>}
+      {row("Senha para descontos", "Desconto manual no PDV pede a senha do responsável.", f.discountPasswordEnabled, (v) => set("discountPasswordEnabled", v))}
+      {f.discountPasswordEnabled && <div><label htmlFor="opt-disc-pw" className={labelCls}>Senha para descontos {f.hasDiscountPassword ? "(preencha só para trocar)" : ""}</label><input id="opt-disc-pw" type="password" className={inputCls} value={discountPassword} onChange={(e) => setDiscountPassword(e.target.value)} autoComplete="new-password" /></div>}
+      {group("Em breve (preferência salva)")}
+      {row("Cliente ver localização do motoboy", "Depende do aplicativo do motoboy com GPS — preferência salva, ainda não mostra no mapa.", f.courierLocationVisible, (v) => set("courierLocationVisible", v))}
+      {row("Notificações por email", "Depende do envio de e-mail conectado — preferência salva, ainda não envia.", f.emailNotifications, (v) => set("emailNotifications", v))}
+      {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}
+      {msg && <p role="status" className="text-sm font-semibold text-emerald-600">{msg}</p>}
+      <button type="button" disabled={save.isPending} onClick={() => { setErr(""); setMsg(""); save.mutate(); }} className={`${btnPrimary} w-full py-3`}>{save.isPending ? "Salvando…" : "Salvar todas"}</button>
+    </div>
+  );
+}
+
 function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: PanelScreen) => void }) {
   const queryClient = useQueryClient();
   const [sub, setSub] = useState<ConfigSub | null>(null);
@@ -4643,10 +4814,12 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
   const [deliveryTime, setDeliveryTime] = useState(String(store.deliveryTimeMin));
   const [radius, setRadius] = useState(String(store.deliveryRadiusKm));
   const [neighborhoodFees, setNeighborhoodFees] = useState(store.neighborhoodFees);
-  const [autoPrint, setAutoPrint] = useState(store.autoPrint);
+  const [autoPrint] = useState(store.autoPrint);
   const [printerName] = useState(store.printerName);
   const [scheduledPause, setScheduledPause] = useState(store.scheduledPause);
-  const [loyaltyEnabled, setLoyaltyEnabled] = useState(store.loyaltyEnabled);
+  const [loyaltyEnabled] = useState(store.loyaltyEnabled);
+  const [acceptsDelivery, setAcceptsDelivery] = useState(store.acceptsDelivery ?? true);
+  const [acceptsPickup, setAcceptsPickup] = useState(store.acceptsPickup ?? true);
   const [cashbackPercent, setCashbackPercent] = useState(String(store.cashbackPercent));
   const DAYS = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
   const initHours: Record<string, string> = (() => { try { return store.openingHoursJson ? JSON.parse(store.openingHoursJson) : {}; } catch { return {}; } })();
@@ -4664,6 +4837,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
         prepTimeMin: Number(prepTime) || 0, deliveryTimeMin: Number(deliveryTime) || 0, deliveryRadiusKm: Number(radius) || 0,
         neighborhoodFees: neighborhoodFees.trim(), autoPrint, printerName: printerName.trim(), openingHoursJson: JSON.stringify(weekHours),
         scheduledPause: scheduledPause.trim(), loyaltyEnabled, cashbackPercent: Number(cashbackPercent) || 0,
+        acceptsDelivery, acceptsPickup,
       });
     },
     onSuccess: () => { setSaved(true); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
@@ -4672,6 +4846,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
 
   const items: { key: ConfigSub; label: string; icon: ReactNode }[] = [
     { key: "gerais", label: "Gerais", icon: <Settings size={19} /> },
+    { key: "tipos", label: "Tipos de Pedido", icon: <Bike size={19} /> },
     { key: "opcionais", label: "Funcionalidades Opcionais", icon: <LayoutDashboard size={19} /> },
     { key: "logo", label: "Logo e Design", icon: <Pencil size={19} /> },
     { key: "redes", label: "Redes Sociais e Rastreamento", icon: <Link2 size={19} /> },
@@ -4693,7 +4868,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
     { key: "mapamesas", label: "Mapa de Mesas", icon: <LayoutDashboard size={19} /> },
   ];
   const current = items.find((i) => i.key === sub);
-  const hasFields = sub !== null && ["gerais", "opcionais", "horarios", "agendamento", "descontos", "taxa", "pagamento", "multicidades"].includes(sub);
+  const hasFields = sub !== null && ["gerais", "tipos", "horarios", "agendamento", "descontos", "taxa", "pagamento", "multicidades"].includes(sub);
   const navBtn = (target: PanelScreen, label: string) => onNavigate ? (
     <button type="button" onClick={() => onNavigate(target)} className={`${btnPrimary} mt-3`}>{label}</button>
   ) : null;
@@ -4729,11 +4904,19 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
           <div><label htmlFor="set-address" className={labelCls}>Endereço</label><input id="set-address" {...FIELDS.updateStoreSettingsFull.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
           <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={isOpen} onChange={(e) => setIsOpen(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Loja aberta para pedidos</span></label>
         </>)}
-        {sub === "opcionais" && (<>
-          <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={loyaltyEnabled} onChange={(e) => setLoyaltyEnabled(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Fidelidade / cashback ativo</span></label>
-          <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={autoPrint} onChange={(e) => setAutoPrint(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Imprimir comanda automaticamente (detalhes em Impressoras)</span></label>
-          <p className="text-sm text-[var(--dim)]">Cupons, disparos e mesas têm telas próprias no Início do painel — aqui ficam só as chaves liga/desliga gerais da loja.</p>
+        {sub === "tipos" && (<>
+          <p className="text-sm text-[var(--dim)]">Escolha como a sua loja vende. O cliente só vê os tipos ligados — loja só de delivery não mostra retirada. Deixe pelo menos um ligado.</p>
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3">
+            <span className="font-semibold">Delivery (entrega)<span className="block text-sm font-normal text-[var(--dim)]">O cliente pede e a loja entrega no endereço dele.</span></span>
+            <input type="checkbox" aria-label="Aceitar pedidos de delivery" checked={acceptsDelivery} onChange={(e) => { if (!e.target.checked && !acceptsPickup) { setError("Deixe pelo menos um tipo de pedido ligado: Delivery ou Retirada."); return; } setError(""); setAcceptsDelivery(e.target.checked); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" />
+          </label>
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3">
+            <span className="font-semibold">Retirada na loja<span className="block text-sm font-normal text-[var(--dim)]">O cliente pede e busca o pedido no balcão, sem taxa de entrega.</span></span>
+            <input type="checkbox" aria-label="Aceitar pedidos de retirada" checked={acceptsPickup} onChange={(e) => { if (!e.target.checked && !acceptsDelivery) { setError("Deixe pelo menos um tipo de pedido ligado: Delivery ou Retirada."); return; } setError(""); setAcceptsPickup(e.target.checked); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" />
+          </label>
+          <p className="text-sm font-semibold">{acceptsDelivery && acceptsPickup ? "Sua loja aceita delivery e retirada." : acceptsDelivery ? "Sua loja aceita só delivery — o cliente não vê opção de retirada." : "Sua loja aceita só retirada — o cliente não vê opção de entrega."}</p>
         </>)}
+        {sub === "opcionais" && <OptionalFeaturesSettings store={store} />}
         {sub === "logo" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
           <p><strong>Logo e design são opcionais.</strong> Sua loja funciona só com o nome — nenhuma foto ou logo é exigida no cadastro nem para vender.</p>
           <p className="mt-2 text-[var(--dim)]">Quando quiser, as fotos que aparecem para o cliente são as fotos de cada item do cardápio, em Editar Cardápio. Este espaço fica reservado para logo e cores da loja.</p>
@@ -4850,6 +5033,7 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
   const [tableId, setTableId] = useState<string>("");
   const [couponCode, setCouponCode] = useState("");
   const [discount, setDiscount] = useState("");
+  const [discountPassword, setDiscountPassword] = useState("");
   const [includeFee, setIncludeFee] = useState(false);
   const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
   const lines = useMemo(() => Object.values(cart), [cart]);
@@ -4885,9 +5069,13 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
     });
   };
   const payOptions = (menu?.store.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((s) => s.trim()).filter(Boolean);
+  const pdvAcceptsDelivery = menu?.store.acceptsDelivery ?? true;
+  const pdvAcceptsPickup = menu?.store.acceptsPickup ?? true;
+  const pdvTypes = (["delivery", "retirada", "express", "mesa"] as const).filter((tp) => tp === "mesa" || (tp === "retirada" ? pdvAcceptsPickup : pdvAcceptsDelivery));
+  const effectiveOrderType = pdvTypes.includes(orderType) ? orderType : (pdvTypes[0] ?? "mesa");
   const create = useMutation({
-    mutationFn: async () => api.createManualOrder({ storeId, customerName: customerName.trim() || "Cliente balcão", customerPhone: customerPhone.trim(), address: address.trim() || [street, streetNumber].filter(Boolean).join(", "), notes: notes.trim(), paymentMethod, source, orderType, scheduledAt: scheduledAt.trim(), neighborhood: neighborhood.trim(), street: street.trim(), streetNumber: streetNumber.trim(), complement: complement.trim(), email: email.trim(), birthday: birthday.trim(), setDefaultAddress, tableId: tableId ? Number(tableId) : null, couponCode: couponCode.trim(), manualDiscountCents: parseBRL(discount) ?? 0, includeDeliveryFee: includeFee, lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })) }),
-    onSuccess: (r) => { setMsg(`Pedido #${r.orderId} criado — total ${fmt(r.totalCents)}${r.discountCents > 0 ? ` (desconto ${fmt(r.discountCents)})` : ""}. Ele já aparece em Pedidos.`); setCart({}); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    mutationFn: async () => api.createManualOrder({ storeId, customerName: customerName.trim() || "Cliente balcão", customerPhone: customerPhone.trim(), address: address.trim() || [street, streetNumber].filter(Boolean).join(", "), notes: notes.trim(), paymentMethod, source, orderType: effectiveOrderType, scheduledAt: scheduledAt.trim(), neighborhood: neighborhood.trim(), street: street.trim(), streetNumber: streetNumber.trim(), complement: complement.trim(), email: email.trim(), birthday: birthday.trim(), setDefaultAddress, tableId: tableId ? Number(tableId) : null, couponCode: couponCode.trim(), manualDiscountCents: parseBRL(discount) ?? 0, discountPassword, includeDeliveryFee: includeFee, lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })) }),
+    onSuccess: (r) => { if (menu?.store.optionalFeatures.notifyPdvOrder) { try { if ("Notification" in window && Notification.permission === "granted") new Notification(`Novo pedido PDV #${r.orderId}`); } catch { /* notificação opcional */ } } setMsg(`Pedido #${r.orderId} criado — total ${fmt(r.totalCents)}${r.discountCents > 0 ? ` (desconto ${fmt(r.discountCents)})` : ""}. Ele já aparece em Pedidos.`); setCart({}); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
     onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível criar o pedido."),
   });
   if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando cardápio…</p>;
@@ -4896,8 +5084,8 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
     <section className="mt-5">
       <div className="rounded-2xl bg-[var(--ink)] p-5 text-[var(--on-ink)]"><h3 className="font-display text-lg font-black flex items-center gap-2"><Monitor size={20} /> PDV — criar pedido manual</h3><p className="mt-1 text-sm opacity-85">Para balcão, mesa, telefone ou lançamento de pedido do iFood. Toque nos itens, informe o cliente e finalize — o pedido entra na fila de Pedidos com a origem marcada.</p>
       <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Tipo de pedido">
-        {(["delivery", "retirada", "express", "mesa"] as const).map((tp) => (
-          <button key={tp} type="button" aria-pressed={orderType === tp} onClick={() => { setOrderType(tp); if (tp === "mesa") setSource("mesa"); }} className={`rounded-xl px-4 py-2.5 font-display font-bold ${orderType === tp ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-white/15 text-[var(--on-ink)]"}`}>{tp === "delivery" ? "Delivery" : tp === "retirada" ? "Retirada" : tp === "express" ? "Express" : "Mesa"}</button>
+        {pdvTypes.map((tp) => (
+          <button key={tp} type="button" aria-pressed={effectiveOrderType === tp} onClick={() => { setOrderType(tp); if (tp === "mesa") setSource("mesa"); }} className={`rounded-xl px-4 py-2.5 font-display font-bold ${effectiveOrderType === tp ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-white/15 text-[var(--on-ink)]"}`}>{tp === "delivery" ? "Delivery" : tp === "retirada" ? "Retirada" : tp === "express" ? "Express" : "Mesa"}</button>
         ))}
       </div>
       <p className="mt-2 text-xs opacity-75">Busque o cliente pelo telefone com DDD ou pelo nome nos campos do resumo — clientes encontrados preenchem o cadastro. Item com tamanho, sabores, adicionais ou complementos abre a tela de opções ao tocar. Campos com * são obrigatórios no Delivery.</p></div>
@@ -4905,7 +5093,7 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
         <div>{menu.categories.map((cat) => (<div key={cat.id} className="mb-5"><h4 className="font-display font-black text-[var(--dim)]">{cat.name}</h4><div className="mt-2 grid gap-2 sm:grid-cols-2">{cat.items.map((item) => (<button key={item.id} type="button" aria-label={itemHasOptions(item) ? `Escolher opções de ${item.name}` : `Adicionar ${item.name} ao pedido`} onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left"><span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{itemHasOptions(item) ? " · tem opções" : ""}{!item.available ? " · pausado" : ""}</span></span><span className="flex items-center gap-1"><Plus size={16} />{qtyOf(item.id) ? <strong>{qtyOf(item.id)}</strong> : null}</span></button>))}</div></div>))}</div>
         <form className="h-fit rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setMsg(""); if (lines.length === 0) { setErr("Adicione pelo menos um item — toque nos itens do cardápio ao lado."); return; }
           if (!customerPhone.trim() || !customerName.trim()) { setErr("Telefone com DDD e nome do cliente são obrigatórios."); return; }
-          if (orderType === "delivery" && (!neighborhood.trim() || !street.trim() || !streetNumber.trim())) { setErr("No Delivery, bairro/condomínio, rua e número são obrigatórios."); return; }
+          if (effectiveOrderType === "delivery" && (!neighborhood.trim() || !street.trim() || !streetNumber.trim())) { setErr("No Delivery, bairro/condomínio, rua e número são obrigatórios."); return; }
           create.mutate(); }}>
           <h4 className="font-display font-black">Resumo do pedido</h4>
           <ul className="mt-2 space-y-1 text-sm">{lines.map((l) => (<li key={l.key} className="flex items-center justify-between gap-2"><span className="min-w-0"><span className="block font-semibold">{l.item.name}</span>{l.optionsText && <span className="block text-xs text-[var(--dim)]">{l.optionsText}</span>}</span><span className="flex items-center gap-1"><button type="button" aria-label={`Diminuir ${l.item.name}`} onClick={() => setLineQty(l, l.qty - 1)} className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border)]"><Minus size={14} /></button><strong>{l.qty}</strong><button type="button" aria-label={`Aumentar ${l.item.name}`} onClick={() => setLineQty(l, l.qty + 1)} className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]"><Plus size={14} /></button></span><span className="font-semibold">{fmt(l.unitPriceCents * l.qty)}</span></li>))}{lines.length === 0 && <li className="text-[var(--dim)]">Nenhum item ainda.</li>}</ul>
@@ -4917,9 +5105,9 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
               <button type="button" className="mt-1 text-sm font-semibold text-[var(--accent)] underline" onClick={() => setShowCustOrders(!showCustOrders)}>Ver pedidos do cliente</button>
               {showCustOrders && (<ul className="mt-1 space-y-0.5 text-xs text-[var(--dim)]">{(custOrders.data?.orders ?? []).map((o) => (<li key={o.id}>Pedido #{o.id} — {fmt(o.totalCents)} — {o.status} — {new Date(o.createdAt).toLocaleDateString("pt-BR")}</li>))}{(custOrders.data?.orders ?? []).length === 0 && <li>Digite o telefone e toque em Ver pedidos — nenhum pedido encontrado para este número.</li>}</ul>)}
             </div>
-            <div><label htmlFor="pdv-neigh" className={labelCls}>Bairro / Condomínio {orderType === "delivery" ? "*" : ""}</label><input id="pdv-neigh" {...FIELDS.createManualOrder.neighborhood} className={inputCls} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} /></div>
-            <div><label htmlFor="pdv-street" className={labelCls}>Nome da Rua {orderType === "delivery" ? "*" : ""}</label><input id="pdv-street" {...FIELDS.createManualOrder.street} className={inputCls} value={street} onChange={(e) => setStreet(e.target.value)} /></div>
-            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-num" className={labelCls}>Número {orderType === "delivery" ? "*" : ""}</label><input id="pdv-num" {...FIELDS.createManualOrder.streetNumber} className={inputCls} value={streetNumber} onChange={(e) => setStreetNumber(e.target.value)} /></div><div><label htmlFor="pdv-comp" className={labelCls}>Apto / Referência / Complemento</label><input id="pdv-comp" {...FIELDS.createManualOrder.complement} className={inputCls} value={complement} onChange={(e) => setComplement(e.target.value)} /></div></div>
+            <div><label htmlFor="pdv-neigh" className={labelCls}>Bairro / Condomínio {effectiveOrderType === "delivery" ? "*" : ""}</label><input id="pdv-neigh" {...FIELDS.createManualOrder.neighborhood} className={inputCls} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} /></div>
+            <div><label htmlFor="pdv-street" className={labelCls}>Nome da Rua {effectiveOrderType === "delivery" ? "*" : ""}</label><input id="pdv-street" {...FIELDS.createManualOrder.street} className={inputCls} value={street} onChange={(e) => setStreet(e.target.value)} /></div>
+            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-num" className={labelCls}>Número {effectiveOrderType === "delivery" ? "*" : ""}</label><input id="pdv-num" {...FIELDS.createManualOrder.streetNumber} className={inputCls} value={streetNumber} onChange={(e) => setStreetNumber(e.target.value)} /></div><div><label htmlFor="pdv-comp" className={labelCls}>Apto / Referência / Complemento</label><input id="pdv-comp" {...FIELDS.createManualOrder.complement} className={inputCls} value={complement} onChange={(e) => setComplement(e.target.value)} /></div></div>
             <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={setDefaultAddress} onChange={(e) => setSetDefaultAddress(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Definir como endereço padrão do cliente</label>
             <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-birth" className={labelCls}>Data de Aniversário</label><input id="pdv-birth" type="date" className={inputCls} value={birthday} onChange={(e) => setBirthday(e.target.value)} /></div><div><label htmlFor="pdv-email" className={labelCls}>E-mail</label><input id="pdv-email" {...FIELDS.createManualOrder.email} className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} /></div></div>
             <div><label htmlFor="pdv-sched" className={labelCls}>Agendar pedido (opcional)</label><input id="pdv-sched" {...FIELDS.createManualOrder.scheduledAt} className={inputCls} value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} placeholder="Ex.: hoje às 20h / amanhã 12h" /></div>
@@ -4927,6 +5115,9 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
             {source === "mesa" && (<div><label htmlFor="pdv-table" className={labelCls}>Mesa</label><select id="pdv-table" className={inputCls} value={tableId} onChange={(e) => setTableId(e.target.value)}><option value="">Selecione…</option>{(tables.data?.tables ?? []).map((tb) => <option key={tb.id} value={tb.id}>{tb.name}</option>)}</select></div>)}
             <div><label htmlFor="pdv-address" className={labelCls}>Endereço (se entrega)</label><input id="pdv-address" {...FIELDS.createManualOrder.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
             <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-coupon" className={labelCls}>Cupom</label><input id="pdv-coupon" {...FIELDS.createManualOrder.couponCode} className={inputCls} value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="Ex.: BEMVINDO10" /></div><div><label htmlFor="pdv-disc" className={labelCls}>Desconto manual (R$)</label><input id="pdv-disc" className={inputCls} value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" inputMode="decimal" /></div></div>
+            {(parseBRL(discount) ?? 0) > 0 && menu.store.optionalFeatures.discountPasswordEnabled && (
+              <div><label htmlFor="pdv-disc-pw" className={labelCls}>Senha para descontos (responsável)</label><input id="pdv-disc-pw" type="password" className={inputCls} value={discountPassword} onChange={(e) => setDiscountPassword(e.target.value)} autoComplete="off" /></div>
+            )}
             <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={includeFee} onChange={(e) => setIncludeFee(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Cobrar taxa de entrega ({fmt(menu.store.deliveryFeeCents)})</label>
             <div><label htmlFor="pdv-notes" className={labelCls}>Observações</label><input id="pdv-notes" {...FIELDS.createManualOrder.notes} className={inputCls} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
           </div>

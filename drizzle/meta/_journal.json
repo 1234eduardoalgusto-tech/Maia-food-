@@ -162,6 +162,13 @@
       "when": 1797040000000,
       "tag": "0023_automacao_whatsapp",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1797050000000,
+      "tag": "0024_tipos_e_funcionalidades",
+      "breakpoints": true
     }
   ]
 }

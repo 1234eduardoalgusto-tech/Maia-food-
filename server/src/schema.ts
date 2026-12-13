@@ -44,6 +44,13 @@ export const stores = sqliteTable("stores", {
   couponsTextEnabled: integer("coupons_text_enabled", { mode: "boolean" }).notNull().default(true),
   showInactiveCoupons: integer("show_inactive_coupons", { mode: "boolean" }).notNull().default(true),
   deliveryOpen: integer("delivery_open", { mode: "boolean" }).notNull().default(true),
+  // Tipos de pedido que a loja aceita (Configurações > Tipos de Pedido):
+  // pelo menos um ligado — ex.: Brangus é só delivery, sem retirada.
+  acceptsDelivery: integer("accepts_delivery", { mode: "boolean" }).notNull().default(true),
+  acceptsPickup: integer("accepts_pickup", { mode: "boolean" }).notNull().default(true),
+  // Funcionalidades Opcionais (interruptores por loja) em JSON; senhas de
+  // cancelamento/desconto ficam como hash dentro dele e nunca voltam ao cliente.
+  optionalFeaturesJson: text("optional_features_json").notNull().default(""),
   passwordHash: text("password_hash").notNull().default(""),
   approvalStatus: text("approval_status", { enum: ["aguardando", "aprovada", "recusada", "suspensa"] }).notNull().default("aprovada"),
   approvalReason: text("approval_reason").notNull().default(""),
@@ -166,6 +173,10 @@ export const orders = sqliteTable("orders", {
   deliveryProblem: text("delivery_problem").notNull().default(""),
   waAcceptedNotifiedAt: integer("wa_accepted_notified_at", { mode: "timestamp_ms" }),
   waDispatchedNotifiedAt: integer("wa_dispatched_notified_at", { mode: "timestamp_ms" }),
+  customerCpf: text("customer_cpf").notNull().default(""),
+  pickupCode: text("pickup_code").notNull().default(""),
+  surchargeCents: integer("surcharge_cents").notNull().default(0),
+  serviceFeeCents: integer("service_fee_cents").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 

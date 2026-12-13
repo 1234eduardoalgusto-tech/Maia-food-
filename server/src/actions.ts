@@ -644,6 +644,63 @@ const segmentInputEnum = z
   .enum([...STORE_SEGMENTS, ...(Object.keys(LEGACY_SEGMENT_ALIASES) as [string, ...string[]])])
   .transform((v) => normalizeSegment(v));
 
+/* Funcionalidades Opcionais: interruptores por loja (Configurações >
+   Funcionalidades Opcionais). Guardados em JSON na loja; senhas de
+   cancelamento/desconto só como hash e nunca devolvidas ao cliente. */
+export type OptionalFeatures = {
+  showWhatsAppButton: boolean; requireCpf: boolean; hideAddress: boolean;
+  cpfOnReceipt: boolean; showPhoneOnConfirm: boolean; freeDelivery: boolean;
+  deliveryMinOrderEnabled: boolean; deliveryMinOrderCents: number;
+  printPhoneTaxId: boolean; showReviews4Plus: boolean; orderPassword3: boolean;
+  disableServiceFee10: boolean; cancelPasswordEnabled: boolean; cancelPasswordHash: string;
+  discountPasswordEnabled: boolean; discountPasswordHash: string;
+  prepTimer: boolean; notifyPdvOrder: boolean; notifyOrderReady: boolean;
+  tableServiceFeePercent: number; autoAcceptOrders: boolean; lateOrderAlert: boolean;
+  cashAutoOpen: "manual" | "automatica"; showDeliveryFee: boolean; hideCashbackTags: boolean;
+  cepMode: "nao_exibir" | "obrigatorio" | "opcional"; courierLocationVisible: boolean;
+  emailNotifications: boolean; nightSurchargeEnabled: boolean; nightSurchargeHour: number;
+  nightSurchargeCents: number; observationsLabel: string;
+};
+export const OPTIONAL_FEATURES_DEFAULT: OptionalFeatures = {
+  showWhatsAppButton: true, requireCpf: false, hideAddress: false,
+  cpfOnReceipt: false, showPhoneOnConfirm: false, freeDelivery: false,
+  deliveryMinOrderEnabled: false, deliveryMinOrderCents: 0,
+  printPhoneTaxId: false, showReviews4Plus: false, orderPassword3: false,
+  disableServiceFee10: false, cancelPasswordEnabled: false, cancelPasswordHash: "",
+  discountPasswordEnabled: false, discountPasswordHash: "",
+  prepTimer: true, notifyPdvOrder: false, notifyOrderReady: false,
+  tableServiceFeePercent: 10, autoAcceptOrders: false, lateOrderAlert: true,
+  cashAutoOpen: "manual", showDeliveryFee: true, hideCashbackTags: false,
+  cepMode: "nao_exibir", courierLocationVisible: false,
+  emailNotifications: false, nightSurchargeEnabled: false, nightSurchargeHour: 22,
+  nightSurchargeCents: 0, observationsLabel: "Observações do pedido",
+};
+export function optionalFeaturesOf(store: { optionalFeaturesJson?: string | null }): OptionalFeatures {
+  try {
+    const j = store.optionalFeaturesJson ? JSON.parse(store.optionalFeaturesJson) : {};
+    return { ...OPTIONAL_FEATURES_DEFAULT, ...(j && typeof j === "object" ? j : {}) };
+  } catch { return { ...OPTIONAL_FEATURES_DEFAULT }; }
+}
+/** Versão pública: sem os hashes das senhas, só se elas existem. */
+export function publicOptionalFeatures(store: { optionalFeaturesJson?: string | null }) {
+  const { cancelPasswordHash, discountPasswordHash, ...rest } = optionalFeaturesOf(store);
+  return { ...rest, hasCancelPassword: Boolean(cancelPasswordHash), hasDiscountPassword: Boolean(discountPasswordHash) };
+}
+const optionalFeaturesShape = z.object({
+  showWhatsAppButton: z.boolean(), requireCpf: z.boolean(), hideAddress: z.boolean(),
+  cpfOnReceipt: z.boolean(), showPhoneOnConfirm: z.boolean(), freeDelivery: z.boolean(),
+  deliveryMinOrderEnabled: z.boolean(), deliveryMinOrderCents: z.number(),
+  printPhoneTaxId: z.boolean(), showReviews4Plus: z.boolean(), orderPassword3: z.boolean(),
+  disableServiceFee10: z.boolean(), cancelPasswordEnabled: z.boolean(), hasCancelPassword: z.boolean(),
+  discountPasswordEnabled: z.boolean(), hasDiscountPassword: z.boolean(),
+  prepTimer: z.boolean(), notifyPdvOrder: z.boolean(), notifyOrderReady: z.boolean(),
+  tableServiceFeePercent: z.number(), autoAcceptOrders: z.boolean(), lateOrderAlert: z.boolean(),
+  cashAutoOpen: z.enum(["manual", "automatica"]), showDeliveryFee: z.boolean(), hideCashbackTags: z.boolean(),
+  cepMode: z.enum(["nao_exibir", "obrigatorio", "opcional"]), courierLocationVisible: z.boolean(),
+  emailNotifications: z.boolean(), nightSurchargeEnabled: z.boolean(), nightSurchargeHour: z.number(),
+  nightSurchargeCents: z.number(), observationsLabel: z.string(),
+});
+
 const storeShape = z.object({
   id: z.number(),
   name: z.string(),
@@ -684,6 +741,9 @@ const storeShape = z.object({
   couponsTextEnabled: z.boolean(),
   showInactiveCoupons: z.boolean(),
   deliveryOpen: z.boolean(),
+  acceptsDelivery: z.boolean(),
+  acceptsPickup: z.boolean(),
+  optionalFeatures: optionalFeaturesShape,
   hasPassword: z.boolean(),
   approvalStatus: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]),
   approvalReason: z.string(),
@@ -789,6 +849,10 @@ const orderShape = z.object({
   dispatchedAt: z.string().nullable(),
   deliveredAt: z.string().nullable(),
   deliveryProblem: z.string(),
+  customerCpf: z.string(),
+  pickupCode: z.string(),
+  surchargeCents: z.number(),
+  serviceFeeCents: z.number(),
   createdAt: z.string(),
   lines: z.array(
     z.object({
@@ -871,6 +935,9 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     couponsTextEnabled: row.couponsTextEnabled ?? true,
     showInactiveCoupons: row.showInactiveCoupons ?? true,
     deliveryOpen: row.deliveryOpen ?? true,
+    acceptsDelivery: row.acceptsDelivery ?? true,
+    acceptsPickup: row.acceptsPickup ?? true,
+    optionalFeatures: publicOptionalFeatures(row),
     hasPassword: Boolean(row.passwordHash),
     approvalStatus: (row.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa",
     approvalReason: row.approvalReason ?? "",
@@ -1240,7 +1307,17 @@ export async function requireCourier(db: Db, courierId: number, password: string
   throw new Error("Senha do motoboy não confere.");
 }
 
+/** Tipos de pedido aceitos pela loja; pelo menos um sempre ligado. */
+export function acceptedOrderTypes(store: typeof schema.stores.$inferSelect): { delivery: boolean; retirada: boolean } {
+  const delivery = store.acceptsDelivery ?? true;
+  const retirada = store.acceptsPickup ?? true;
+  return delivery || retirada ? { delivery, retirada } : { delivery: true, retirada: true };
+}
+
 export type OnlineOrderInput = {
+  orderType?: "delivery" | "retirada";
+  customerCpf?: string;
+  cep?: string;
   customerName: string;
   customerPhone: string;
   address: string;
@@ -1262,7 +1339,15 @@ export type OnlineOrderInput = {
 /** Cria um pedido de cliente (cardápio online ou Atendimento IA) recalculando TODOS os
  * preços no servidor a partir do cardápio real da loja — quem chama nunca define preço.
  * Fonte única de criação de pedido do cliente: placeOrder e o Atendimento IA passam por aqui. */
-export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inferSelect, input: OnlineOrderInput): Promise<{ orderId: number; totalCents: number; discountCents: number }> {
+export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inferSelect, input: OnlineOrderInput): Promise<{ orderId: number; totalCents: number; discountCents: number; pickupCode: string }> {
+  // Tipo do pedido conferido no servidor contra o que a loja aceita
+  // (Configurações > Tipos de Pedido). Sem tipo informado, infere pelo
+  // endereço: com endereço = delivery, sem = retirada.
+  const accepted = acceptedOrderTypes(store);
+  const orderType = input.orderType ?? (input.address.trim() ? "delivery" : "retirada");
+  if (orderType === "delivery" && !accepted.delivery) throw new Error("Esta loja não trabalha com entrega — o pedido é só para retirada na loja.");
+  if (orderType === "retirada" && !accepted.retirada) throw new Error("Esta loja trabalha só com entrega (delivery) — não tem retirada na loja. Informe o endereço de entrega.");
+  if (orderType === "delivery" && !input.address.trim()) throw new Error("Informe o endereço de entrega para fechar o pedido.");
   let subtotal = 0;
   const lineRows: (typeof schema.orderItems.$inferInsert)[] = [];
   for (const line of input.lines) {
@@ -1276,6 +1361,15 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   if (subtotal < store.minOrderCents) {
     throw new Error("O pedido está abaixo do valor mínimo da loja.");
   }
+  const feat = optionalFeaturesOf(store);
+  if (orderType === "delivery" && feat.deliveryMinOrderEnabled && subtotal < feat.deliveryMinOrderCents) {
+    throw new Error(`O pedido mínimo para delivery nesta loja é ${fmtBRLServer(feat.deliveryMinOrderCents)}.`);
+  }
+  const cpfDigits = (input.customerCpf ?? "").replace(/\D/g, "");
+  if (feat.requireCpf && cpfDigits.length !== 11) throw new Error("Informe o CPF (11 números) para fechar o pedido nesta loja.");
+  if (cpfDigits && cpfDigits.length !== 11) throw new Error("Confira o CPF: são 11 números.");
+  const cepDigits = (input.cep ?? "").replace(/\D/g, "");
+  if (orderType === "delivery" && feat.cepMode === "obrigatorio" && cepDigits.length !== 8) throw new Error("Informe o CEP de entrega (8 números).");
   let discount = 0;
   let couponUsed: typeof schema.coupons.$inferSelect | null = null;
   if (input.couponCode.trim()) {
@@ -1289,24 +1383,32 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
     couponUsed = found;
   }
   if (discount > subtotal) discount = subtotal;
-  const freeDelivery = couponUsed?.discountType === "entrega_gratis";
-  const deliveryFee = input.address.trim() ? store.deliveryFeeCents : 0;
-  const total = subtotal - discount + (freeDelivery ? 0 : deliveryFee);
+  const freeDelivery = couponUsed?.discountType === "entrega_gratis" || feat.freeDelivery;
+  const deliveryFee = orderType === "delivery" ? store.deliveryFeeCents : 0;
+  const nowHour = new Date().getHours();
+  const surcharge = feat.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && nowHour >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
+  const total = subtotal - discount + (freeDelivery ? 0 : deliveryFee) + surcharge;
+  const pickupCode = feat.orderPassword3 ? String(Math.floor(100 + Math.random() * 900)) : "";
   const [order] = await db
     .insert(schema.orders)
     .values({
       storeId: store.id,
       customerName: input.customerName,
       customerPhone: input.customerPhone,
-      address: input.address,
-      notes: input.notes,
       paymentMethod: input.paymentMethod,
       changeForCents: input.changeForCents,
       subtotalCents: subtotal,
       deliveryFeeCents: freeDelivery ? 0 : deliveryFee,
       totalCents: Math.max(0, total),
+      status: feat.autoAcceptOrders ? "preparando" as const : "novo" as const,
+      customerCpf: cpfDigits,
+      pickupCode,
+      surchargeCents: surcharge,
+      notes: cepDigits && orderType === "delivery" ? `${input.notes}${input.notes ? " · " : ""}CEP ${cepDigits}` : input.notes,
       discountCents: discount,
       couponCode: couponUsed ? couponUsed.code : "",
+      orderType,
+      address: orderType === "delivery" ? input.address : "",
       source: "online" as const,
     })
     .returning();
@@ -1315,7 +1417,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
     await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
   }
   if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
-  return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount };
+  return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount, pickupCode };
 }
 
 /* ------------------------- Atendimento IA da loja -------------------------
@@ -1426,8 +1528,12 @@ export function aiDraftMissing(store: typeof schema.stores.$inferSelect, draft: 
   if (draft.lines.length === 0) missing.push("os itens do pedido");
   if (!draft.customerName.trim()) missing.push("o seu nome");
   if (chatPhone.replace(/\D/g, "").length < 10) missing.push("o seu telefone/WhatsApp com DDD");
-  if (!draft.orderType) missing.push("se é entrega ou retirada");
-  if (draft.orderType === "delivery" && draft.address.trim().length < 12) missing.push("o endereço completo de entrega (rua, número, bairro e complemento, se tiver)");
+  const accepted = acceptedOrderTypes(store);
+  if (!draft.orderType && accepted.delivery && accepted.retirada) missing.push("se é entrega ou retirada");
+  if (draft.orderType === "retirada" && !accepted.retirada) missing.push("o endereço de entrega (esta loja trabalha só com delivery, sem retirada)");
+  if (draft.orderType === "delivery" && !accepted.delivery) missing.push("a confirmação de retirada na loja (esta loja não faz entrega)");
+  const effectiveType = draft.orderType || (accepted.delivery && !accepted.retirada ? "delivery" : !accepted.delivery && accepted.retirada ? "retirada" : "");
+  if (effectiveType === "delivery" && draft.address.trim().length < 12) missing.push("o endereço completo de entrega (rua, número, bairro e complemento, se tiver)");
   const methods = (store.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim().toLowerCase()).filter(Boolean);
   const pay = draft.paymentMethod.trim().toLowerCase();
   if (!pay || !methods.some((m) => m === pay || pay.includes(m) || m.includes(pay))) missing.push(`a forma de pagamento (a loja aceita: ${store.paymentMethods})`);
@@ -1933,6 +2039,9 @@ export const Actions = {
       "Registra um pedido de cliente no cardápio de uma loja aprovada, recalculando no servidor os preços de tamanhos, sabores, adicionais e complementos escolhidos, com cupom quando houver.",
     request: z.object({
       storeId: z.number().int().positive(),
+      orderType: z.enum(["delivery", "retirada"]).optional(),
+      customerCpf: z.string().trim().max(20).default(""),
+      cep: z.string().trim().max(12).default(""),
       customerName: z.string().trim().min(1).max(80),
       customerPhone: z.string().trim().max(30).default(""),
       address: z.string().trim().max(300).default(""),
@@ -1955,7 +2064,7 @@ export const Actions = {
         .min(1)
         .max(50),
     }),
-    response: z.object({ orderId: z.number(), totalCents: z.number(), discountCents: z.number() }),
+    response: z.object({ orderId: z.number(), totalCents: z.number(), discountCents: z.number(), pickupCode: z.string() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
@@ -2015,8 +2124,9 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
-      const rows = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.storeId, args.storeId)).orderBy(desc(schema.orderReviews.id));
+      const reviewStore = await requireStore(db, args.storeId);
+      let rows = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.storeId, args.storeId)).orderBy(desc(schema.orderReviews.id));
+      if (optionalFeaturesOf(reviewStore).showReviews4Plus) rows = rows.filter((r) => r.stars >= 4);
       const ratingCount = rows.length;
       const ratingAvg = ratingCount > 0 ? Math.round((rows.reduce((sum, r) => sum + r.stars, 0) / ratingCount) * 10) / 10 : null;
       return {
@@ -2085,6 +2195,10 @@ export const Actions = {
           dispatchedAt: o.dispatchedAt ? o.dispatchedAt.toISOString() : null,
           deliveredAt: o.deliveredAt ? o.deliveredAt.toISOString() : null,
           deliveryProblem: o.deliveryProblem ?? "",
+          customerCpf: o.customerCpf ?? "",
+          pickupCode: o.pickupCode ?? "",
+          surchargeCents: o.surchargeCents ?? 0,
+          serviceFeeCents: o.serviceFeeCents ?? 0,
           createdAt: o.createdAt.toISOString(),
           lines: allLines
             .filter((l) => l.orderId === o.id)
@@ -2100,12 +2214,20 @@ export const Actions = {
       orderId: z.number().int().positive(),
       status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]),
       refusalReason: z.string().trim().max(200).default(""),
+      cancelPassword: z.string().max(60).default(""),
     }),
     response: z.object({ ok: z.literal(true), whatsappNotice: z.string().default("") }),
     async handler(ctx, args): Promise<{ ok: true; whatsappNotice: string }> {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
+      if (args.status === "cancelado" || args.status === "recusado") {
+        const cancelStore = await requireStore(db, order.storeId);
+        const cancelFeat = optionalFeaturesOf(cancelStore);
+        if (cancelFeat.cancelPasswordEnabled && cancelFeat.cancelPasswordHash && !(await verifyPassword(args.cancelPassword, cancelFeat.cancelPasswordHash))) {
+          throw new Error("Senha de cancelamento incorreta — peça a senha ao responsável para cancelar.");
+        }
+      }
       await db.update(schema.orders).set({ status: args.status, refusalReason: args.status === "recusado" || args.status === "cancelado" ? args.refusalReason : (order.refusalReason ?? "") }).where(eq(schema.orders.id, args.orderId));
       const store = await requireStore(db, order.storeId);
       const phone = order.customerPhone.replace(/\D/g, "");
@@ -3153,6 +3275,7 @@ export const Actions = {
       couponCode: z.string().trim().max(30).default(""),
       manualDiscountCents: z.number().int().min(0).max(10000000).default(0),
       includeDeliveryFee: z.boolean().default(false),
+      discountPassword: z.string().max(60).default(""),
       lines: z.array(z.object({
         itemId: z.number().int().positive(),
         qty: z.number().int().min(1).max(50),
@@ -3168,6 +3291,9 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       await assertStoreCanReceiveOrders(db, store);
+      const acceptedTypes = acceptedOrderTypes(store);
+      if ((args.orderType === "delivery" || args.orderType === "express") && !acceptedTypes.delivery) throw new Error("Esta loja não trabalha com entrega — desligue o Delivery em Configurações > Tipos de Pedido ou escolha Retirada/Mesa.");
+      if (args.orderType === "retirada" && !acceptedTypes.retirada) throw new Error("Esta loja não aceita retirada — ela trabalha só com delivery. Ligue a Retirada em Configurações > Tipos de Pedido ou escolha Delivery.");
       let subtotal = 0;
       const lineRows: (typeof schema.orderItems.$inferInsert)[] = [];
       for (const line of args.lines) {
@@ -3190,12 +3316,18 @@ export const Actions = {
         couponUsed = found;
       }
       if (discount > subtotal) discount = subtotal;
-      const deliveryFee = args.includeDeliveryFee ? store.deliveryFeeCents : 0;
-      const isFreeDeliveryCoupon = couponUsed?.discountType === "entrega_gratis";
-      const total = subtotal - discount + (isFreeDeliveryCoupon ? 0 : deliveryFee);
+      const feat = optionalFeaturesOf(store);
+      if (args.manualDiscountCents > 0 && feat.discountPasswordEnabled && feat.discountPasswordHash && !(await verifyPassword(args.discountPassword, feat.discountPasswordHash))) {
+        throw new Error("Senha de desconto incorreta — peça a senha ao responsável para dar desconto.");
+      }
+      const deliveryFee = args.includeDeliveryFee && !feat.freeDelivery ? store.deliveryFeeCents : 0;
+      const isFreeDeliveryCoupon = couponUsed?.discountType === "entrega_gratis" || feat.freeDelivery;
+      const serviceFee = args.orderType === "mesa" && !feat.disableServiceFee10 ? Math.round((subtotal - discount) * feat.tableServiceFeePercent / 100) : 0;
+      const surcharge = feat.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && new Date().getHours() >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
+      const total = subtotal - discount + (isFreeDeliveryCoupon ? 0 : deliveryFee) + serviceFee + surcharge;
       const [order] = await db.insert(schema.orders).values({
         storeId: args.storeId, customerName: args.customerName, customerPhone: args.customerPhone, address: args.address, notes: args.notes, paymentMethod: args.paymentMethod, changeForCents: null,
-        subtotalCents: subtotal, deliveryFeeCents: isFreeDeliveryCoupon ? 0 : deliveryFee, totalCents: Math.max(0, total), source: args.source, tableId: args.tableId, discountCents: discount, couponCode: args.couponCode.trim().toUpperCase(), orderType: args.orderType, scheduledAt: args.scheduledAt,
+        subtotalCents: subtotal, deliveryFeeCents: isFreeDeliveryCoupon ? 0 : deliveryFee, totalCents: Math.max(0, total), serviceFeeCents: serviceFee, surchargeCents: surcharge, pickupCode: feat.orderPassword3 ? String(Math.floor(100 + Math.random() * 900)) : "", status: feat.autoAcceptOrders && args.source === "online" ? "preparando" as const : "novo" as const, source: args.source, tableId: args.tableId, discountCents: discount, couponCode: args.couponCode.trim().toUpperCase(), orderType: args.orderType, scheduledAt: args.scheduledAt,
       }).returning();
       if (!order) throw new Error("Não foi possível registrar o pedido.");
       for (const row of lineRows) await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
@@ -3234,6 +3366,58 @@ export const Actions = {
     },
   }),
 
+  saveOptionalFeatures: defineAction({
+    description: "Salva as Funcionalidades Opcionais da loja (interruptores por loja). Senhas de cancelamento/desconto são guardadas com hash e nunca devolvidas; campo de senha vazio mantém a atual. Retirada Balcão sincroniza com os Tipos de Pedido (pelo menos um tipo ligado).",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      features: z.object({
+        showWhatsAppButton: z.boolean(), requireCpf: z.boolean(), hideAddress: z.boolean(),
+        cpfOnReceipt: z.boolean(), showPhoneOnConfirm: z.boolean(), freeDelivery: z.boolean(),
+        deliveryMinOrderEnabled: z.boolean(), deliveryMinOrderCents: z.number().int().min(0).max(10000000),
+        printPhoneTaxId: z.boolean(), showReviews4Plus: z.boolean(), orderPassword3: z.boolean(),
+        disableServiceFee10: z.boolean(), cancelPasswordEnabled: z.boolean(), cancelPassword: z.string().max(60).default(""),
+        discountPasswordEnabled: z.boolean(), discountPassword: z.string().max(60).default(""),
+        prepTimer: z.boolean(), notifyPdvOrder: z.boolean(), notifyOrderReady: z.boolean(),
+        tableServiceFeePercent: z.number().min(0).max(50), autoAcceptOrders: z.boolean(), lateOrderAlert: z.boolean(),
+        cashAutoOpen: z.enum(["manual", "automatica"]), showDeliveryFee: z.boolean(), hideCashbackTags: z.boolean(),
+        cepMode: z.enum(["nao_exibir", "obrigatorio", "opcional"]), courierLocationVisible: z.boolean(),
+        emailNotifications: z.boolean(), nightSurchargeEnabled: z.boolean(), nightSurchargeHour: z.number().int().min(0).max(23),
+        nightSurchargeCents: z.number().int().min(0).max(1000000), observationsLabel: z.string().trim().min(1).max(80),
+        acceptsPickup: z.boolean(), autoAcceptIfood: z.boolean(),
+      }),
+    }),
+    response: z.object({ ok: z.literal(true), optionalFeatures: optionalFeaturesShape, acceptsDelivery: z.boolean(), acceptsPickup: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const current = optionalFeaturesOf(store);
+      const f = args.features;
+      if (!(store.acceptsDelivery ?? true) && !f.acceptsPickup) throw new Error("Deixe pelo menos um tipo de pedido ligado: Delivery ou Retirada.");
+      if (f.cancelPasswordEnabled && !f.cancelPassword && !current.cancelPasswordHash) throw new Error("Defina a senha de cancelamento.");
+      if (f.discountPasswordEnabled && !f.discountPassword && !current.discountPasswordHash) throw new Error("Defina a senha para descontos.");
+      const next: OptionalFeatures = {
+        showWhatsAppButton: f.showWhatsAppButton, requireCpf: f.requireCpf, hideAddress: f.hideAddress,
+        cpfOnReceipt: f.cpfOnReceipt, showPhoneOnConfirm: f.showPhoneOnConfirm, freeDelivery: f.freeDelivery,
+        deliveryMinOrderEnabled: f.deliveryMinOrderEnabled, deliveryMinOrderCents: f.deliveryMinOrderCents,
+        printPhoneTaxId: f.printPhoneTaxId, showReviews4Plus: f.showReviews4Plus, orderPassword3: f.orderPassword3,
+        disableServiceFee10: f.disableServiceFee10, cancelPasswordEnabled: f.cancelPasswordEnabled,
+        cancelPasswordHash: f.cancelPassword ? await hashPassword(f.cancelPassword) : current.cancelPasswordHash,
+        discountPasswordEnabled: f.discountPasswordEnabled,
+        discountPasswordHash: f.discountPassword ? await hashPassword(f.discountPassword) : current.discountPasswordHash,
+        prepTimer: f.prepTimer, notifyPdvOrder: f.notifyPdvOrder, notifyOrderReady: f.notifyOrderReady,
+        tableServiceFeePercent: f.tableServiceFeePercent, autoAcceptOrders: f.autoAcceptOrders, lateOrderAlert: f.lateOrderAlert,
+        cashAutoOpen: f.cashAutoOpen, showDeliveryFee: f.showDeliveryFee, hideCashbackTags: f.hideCashbackTags,
+        cepMode: f.cepMode, courierLocationVisible: f.courierLocationVisible,
+        emailNotifications: f.emailNotifications, nightSurchargeEnabled: f.nightSurchargeEnabled,
+        nightSurchargeHour: f.nightSurchargeHour, nightSurchargeCents: f.nightSurchargeCents,
+        observationsLabel: f.observationsLabel,
+      };
+      await db.update(schema.stores).set({ optionalFeaturesJson: JSON.stringify(next), acceptsPickup: f.acceptsPickup, ifoodAutoAccept: f.autoAcceptIfood }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true as const, optionalFeatures: publicOptionalFeatures({ optionalFeaturesJson: JSON.stringify(next) }), acceptsDelivery: store.acceptsDelivery ?? true, acceptsPickup: f.acceptsPickup };
+    },
+  }),
+
   updateStoreSettingsFull: defineAction({
     description: "Atualiza todas as configurações da loja: dados, Pix, pagamentos, tempos, raio, bairros, impressão, horários por dia, pausa programada e fidelidade.",
     request: z.object({
@@ -3261,17 +3445,24 @@ export const Actions = {
       scheduledPause: z.string().trim().max(200).default(""),
       loyaltyEnabled: z.boolean().default(false),
       cashbackPercent: z.number().int().min(0).max(50).default(5),
+      // Opcionais: telas que salvam só parte das configurações não mexem neles.
+      acceptsDelivery: z.boolean().optional(),
+      acceptsPickup: z.boolean().optional(),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
+      const currentStore = await requireStore(db, args.storeId);
+      const nextAcceptsDelivery = args.acceptsDelivery ?? currentStore.acceptsDelivery ?? true;
+      const nextAcceptsPickup = args.acceptsPickup ?? currentStore.acceptsPickup ?? true;
+      if (!nextAcceptsDelivery && !nextAcceptsPickup) throw new Error("Deixe pelo menos um tipo de pedido ligado: Delivery ou Retirada.");
       await db.update(schema.stores).set({
         name: args.name, description: args.description, ...(args.segment ? { segment: args.segment } : {}), whatsapp: args.whatsapp.replace(/\D/g, ""), email: args.email, taxId: args.taxId.replace(/\D/g, ""), address: args.address, hours: args.hours,
         deliveryFeeCents: args.deliveryFeeCents, minOrderCents: args.minOrderCents, isOpen: args.isOpen,
         pixKey: args.pixKey, paymentMethods: args.paymentMethods, prepTimeMin: args.prepTimeMin, deliveryTimeMin: args.deliveryTimeMin,
         deliveryRadiusKm: args.deliveryRadiusKm, neighborhoodFees: args.neighborhoodFees, autoPrint: args.autoPrint, printerName: args.printerName,
         openingHoursJson: args.openingHoursJson, scheduledPause: args.scheduledPause, loyaltyEnabled: args.loyaltyEnabled, cashbackPercent: args.cashbackPercent,
+        acceptsDelivery: nextAcceptsDelivery, acceptsPickup: nextAcceptsPickup,
       }).where(eq(schema.stores.id, args.storeId));
       ctx.invalidateQueries();
       return { ok: true };
@@ -3396,8 +3587,15 @@ export const Actions = {
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
-      const sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id));
+      const cashStore = await requireStore(db, args.storeId);
+      let sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id));
+      if (optionalFeaturesOf(cashStore).cashAutoOpen === "automatica" && new Date().getHours() >= 6 && !sessions.some((s) => s.closedAt == null)) {
+        const todayStart0 = new Date(); todayStart0.setHours(0, 0, 0, 0);
+        if (!sessions.some((s) => s.openedAt >= todayStart0)) {
+          await db.insert(schema.cashSessions).values({ storeId: args.storeId, openingCents: 0 });
+          sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id));
+        }
+      }
       const open = sessions.find((s) => s.closedAt == null) ?? null;
       const movs = await db.select().from(schema.cashMovements).where(eq(schema.cashMovements.storeId, args.storeId)).orderBy(desc(schema.cashMovements.id)).limit(100);
       const todayStart = new Date(); todayStart.setHours(0,0,0,0);
@@ -4673,7 +4871,7 @@ export const Actions = {
         `2. STATUS DE PEDIDO: use apenas a seção PEDIDOS DESTE CLIENTE, onde o status já vem traduzido pelo sistema (ex.: "AINDA NÃO saiu", "JÁ SAIU"). Nunca chute um status nem um tempo que não esteja lá; as únicas estimativas válidas são os tempos de preparo e entrega da loja, citados como estimativa.`,
         `3. PEDIR PELO CHAT: entenda os itens PELO NOME no cardápio abaixo. O cliente escreve de forma simples ou com erro (ex.: "burguer", "hotdog", "salada") — associe ao item real PARECIDO e CONFIRME com o cliente o nome exato e o preço antes de incluir ("Você quis dizer X, por R$ Y?"). Se houver mais de um parecido, pergunte qual. Se NÃO houver nada parecido, diga com educação que a loja não tem esse item e sugira o mais parecido que EXISTE no cardápio, com o preço real. Nunca adivinhe em silêncio.`,
         `4. Para item com tamanhos/sabores/adicionais/grupos de complementos, pergunte as escolhas usando SOMENTE as opções listadas no cardápio (grupos obrigatórios precisam de escolha). Confirme cada item: nome, quantidade, opções e preço. Se o cliente mudar de ideia no meio (trocar item, tirar item, mudar quantidade), atualize o rascunho e reconfirme o resumo.`,
-        `5. Pergunte SÓ o essencial para fechar: nome do cliente, telefone (já está no topo desta conversa quando informado), entrega ou retirada; se entrega, o endereço COMPLETO (rua, número, bairro e complemento se tiver) — se o endereço vier incompleto, peça o que falta, nunca invente nem complete endereço; forma de pagamento SOMENTE entre as aceitas pela loja; se for dinheiro, pergunte se precisa de troco e para quanto — se o cliente disser que NÃO precisa de troco, guarde changeForCents = 0 no rascunho (0 significa "sem troco"; deixe null só enquanto ele ainda não respondeu).`,
+        `5. Pergunte SÓ o essencial para fechar: nome do cliente, telefone (já está no topo desta conversa quando informado)${acceptedOrderTypes(store).delivery && acceptedOrderTypes(store).retirada ? ", entrega ou retirada" : acceptedOrderTypes(store).delivery ? " e o endereço de entrega (esta loja trabalha SÓ com delivery, NÃO tem retirada — nunca ofereça retirada; guarde orderType=\"delivery\" no rascunho)" : " (esta loja trabalha SÓ com retirada na loja, NÃO faz entrega — nunca ofereça entrega; guarde orderType=\"retirada\" no rascunho)"}; se entrega, o endereço COMPLETO (rua, número, bairro e complemento se tiver) — se o endereço vier incompleto, peça o que falta, nunca invente nem complete endereço; forma de pagamento SOMENTE entre as aceitas pela loja; se for dinheiro, pergunte se precisa de troco e para quanto — se o cliente disser que NÃO precisa de troco, guarde changeForCents = 0 no rascunho (0 significa "sem troco"; deixe null só enquanto ele ainda não respondeu).`,
         `6. RESUMO E CONFIRMAÇÃO: antes de criar, mostre o RESUMO COMPLETO (itens com quantidades e opções, endereço ou retirada, pagamento, troco, taxa de entrega e TOTAL — use os valores do RASCUNHO calculados pelo sistema) e pergunte se pode confirmar. Só marque createOrder=true quando o cliente confirmar explicitamente (ex.: "confirmo", "pode fechar", "isso mesmo", "ok"). Nunca crie pedido sem essa confirmação. Com createOrder=true, sua reply deve ser curta ("Perfeito! Fechando seu pedido agora…") — quem anuncia o número e o total final é o sistema.`,
         `7. ATENDIMENTO HUMANO: marque needsHuman=true, com handoffReason curto, quando: o cliente pedir para falar com uma pessoa/o dono/a loja; houver reclamação ou problema com um pedido; o cliente quiser cancelar ou alterar um pedido JÁ criado; você não entender o que o cliente quer depois de tentar esclarecer; ou valer alguma regra do lojista abaixo. Nesses casos, avise na reply que chamou o lojista e que ele vai continuar o atendimento por aqui, com todo o histórico da conversa.`,
         `8. RASCUNHO (campo draft): devolva SEMPRE o rascunho atualizado com tudo que já foi coletado (itens com itemId do cardápio, quantidades, opções pelos nomes exatos do cardápio, nome, endereço, tipo, pagamento, troco). Nunca coloque no rascunho item ou opção que não esteja no cardápio. Se o cliente desistir do pedido, devolva o rascunho vazio (linhas vazias e campos vazios).`,
@@ -4712,7 +4910,7 @@ export const Actions = {
         lines: turn.draft.lines,
         customerName: turn.draft.customerName || currentDraft.customerName,
         address: turn.draft.address || currentDraft.address,
-        orderType: turn.draft.orderType || currentDraft.orderType,
+        orderType: (() => { const acc = acceptedOrderTypes(store); const wanted = turn.draft.orderType || currentDraft.orderType; if (wanted === "retirada" && !acc.retirada) return "delivery" as const; if (wanted === "delivery" && !acc.delivery) return "retirada" as const; return wanted || (acc.delivery && !acc.retirada ? "delivery" as const : !acc.delivery && acc.retirada ? "retirada" as const : ""); })(),
         paymentMethod: turn.draft.paymentMethod || currentDraft.paymentMethod,
         changeForCents: turn.draft.changeForCents ?? currentDraft.changeForCents,
         notes: turn.draft.notes || currentDraft.notes,
@@ -4731,6 +4929,7 @@ export const Actions = {
             await assertStoreCanReceiveOrders(db, store);
             if (!store.isOpen) throw new Error("a loja está fechada neste momento.");
             const result = await createOnlineOrder(db, store, {
+              orderType: cleanDraft.orderType === "retirada" ? "retirada" : "delivery",
               customerName: cleanDraft.customerName.trim() || chat.customerName || "Cliente",
               customerPhone: chat.customerPhone,
               address: cleanDraft.orderType === "delivery" ? cleanDraft.address.trim() : "",
