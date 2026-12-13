@@ -23,7 +23,7 @@ export const stores = sqliteTable("stores", {
   isOpen: integer("is_open", { mode: "boolean" }).notNull().default(true),
   plan: text("plan", { enum: ["gratis", "essencial", "profissional", "sob_consulta", "basico", "completo"] }).notNull().default("gratis"),
   monthlyFeeCents: integer("monthly_fee_cents").notNull().default(0),
-  subscriptionStatus: text("subscription_status", { enum: ["ativa", "pendente", "suspensa"] }).notNull().default("ativa"),
+  subscriptionStatus: text("subscription_status", { enum: ["ativa", "pendente", "suspensa", "bloqueada"] }).notNull().default("ativa"),
   pixKey: text("pix_key").notNull().default(""),
   paymentMethods: text("payment_methods").notNull().default("Pix,Cartão,Dinheiro"),
   prepTimeMin: integer("prep_time_min").notNull().default(30),
@@ -310,6 +310,13 @@ export const invoices = sqliteTable("invoices", {
   amountCents: integer("amount_cents").notNull(),
   status: text("status", { enum: ["aberto", "pago"] }).notNull().default("aberto"),
   pixCode: text("pix_code").notNull().default(""),
+  // Mensalidade automática: mês de referência (YYYY-MM), provedor de
+  // pagamento que gerou a cobrança PIX e confirmação do pagamento.
+  referenceMonth: text("reference_month").notNull().default(""),
+  provider: text("provider").notNull().default("manual"),
+  providerChargeId: text("provider_charge_id").notNull().default(""),
+  pixQrCode: text("pix_qr_code").notNull().default(""),
+  paidAt: integer("paid_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 

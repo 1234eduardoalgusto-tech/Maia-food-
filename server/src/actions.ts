@@ -84,6 +84,325 @@ function monthLabelPt(year: number, month: number): string {
   return label.charAt(0).toUpperCase() + label.slice(1);
 }
 
+
+/**
+ * Mensalidade automática (regra do Eduardo, 2026-12-12):
+ * - a mensalidade fecha no fim do mês pelas vendas do mês (faixas acima)
+ *   e vence todo dia 10 do mês seguinte;
+ * - dias 11 e 12 são tolerância: a loja continua aberta;
+ * - à meia-noite na virada para o dia 13 (00:00 do dia 13), fatura vencida
+ *   e não paga bloqueia a loja automaticamente (não recebe pedidos);
+ * - pagamento PIX confirmado (webhook do provedor) marca a fatura como
+ *   paga e desbloqueia na hora.
+ *
+ * Provedor de pagamento (dinheiro direto na conta/PJ do dono do MaiaFood):
+ * configurado SÓ por variáveis de ambiente do servidor — nunca no painel,
+ * nunca no código. Sem provedor configurado, nada é fingido: a fatura usa
+ * o PIX manual (chave PIX da plataforma) e a tela avisa o estado honesto.
+ *   PAYMENT_PROVIDER=mercadopago | asaas | stub (stub = só teste local)
+ *   PAYMENT_API_KEY=... (ou MERCADOPAGO_ACCESS_TOKEN / ASAAS_API_KEY)
+ *   PAYMENT_WEBHOOK_SECRET=... (segredo do webhook)
+ *   PAYMENT_ENV=sandbox | production (Asaas; padrão production)
+ *   PUBLIC_BASE_URL=https://maiafood.com.br (URL do webhook)
+ */
+export const BILLING_DUE_DAY = 10;
+export const BILLING_BLOCK_DAY = 13;
+
+function envVar(name: string): string {
+  try {
+    return String((globalThis as any).process?.env?.[name] ?? "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** "Agora" do servidor; MAIA_NOW (ISO) existe só para teste local do limite. */
+export function billingNow(): Date {
+  const override = envVar("MAIA_NOW");
+  if (override) {
+    const d = new Date(override);
+    if (!Number.isNaN(d.getTime())) return d;
+  }
+  return new Date();
+}
+
+export type PaymentProviderName = "manual" | "mercadopago" | "asaas" | "stub";
+
+export function paymentProvider(): { name: PaymentProviderName; configured: boolean; label: string } {
+  const raw = envVar("PAYMENT_PROVIDER").toLowerCase();
+  if (raw === "stub") return { name: "stub", configured: true, label: "Provedor simulado (teste)" };
+  if (raw === "mercadopago") {
+    const ok = Boolean(envVar("PAYMENT_API_KEY") || envVar("MERCADOPAGO_ACCESS_TOKEN"));
+    return { name: "mercadopago", configured: ok, label: "Mercado Pago" };
+  }
+  if (raw === "asaas") {
+    const ok = Boolean(envVar("PAYMENT_API_KEY") || envVar("ASAAS_API_KEY"));
+    return { name: "asaas", configured: ok, label: "Asaas" };
+  }
+  return { name: "manual", configured: false, label: "PIX manual (provedor automático ainda não configurado)" };
+}
+
+function paymentApiKey(): string {
+  return envVar("PAYMENT_API_KEY") || envVar("MERCADOPAGO_ACCESS_TOKEN") || envVar("ASAAS_API_KEY");
+}
+
+/** Data de bloqueio: 00:00 do dia 13 (vencimento dia 10 + 3 dias). */
+export function billingBlockDate(dueDate: string): Date | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dueDate.trim());
+  if (!m) return null;
+  // dueDate é sempre dia 10; +3 dias = 00:00 do dia 13, horário local.
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + (BILLING_BLOCK_DAY - BILLING_DUE_DAY), 0, 0, 0, 0);
+}
+
+/**
+ * Limite exato do Eduardo: 23:59 do dia 12 ainda aberta;
+ * 00:00 do dia 13 bloqueada (se a fatura não estiver paga).
+ */
+export function isInvoiceBlockingAt(dueDate: string, status: string, now: Date): boolean {
+  if (status === "pago") return false;
+  const blockAt = billingBlockDate(dueDate);
+  if (!blockAt) return false;
+  return now.getTime() >= blockAt.getTime();
+}
+
+export function invoiceDisplayStatus(inv: { dueDate: string; status: string }, now: Date): "aberto" | "pago" | "atrasado" {
+  if (inv.status === "pago") return "pago";
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(inv.dueDate.trim());
+  if (m) {
+    const dueEnd = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1, 0, 0, 0, 0);
+    if (now.getTime() >= dueEnd.getTime()) return "atrasado";
+  }
+  return "aberto";
+}
+
+/** PIX copia e cola estático (BR Code) para o fallback manual. */
+function crc16Ccitt(payload: string): string {
+  let crc = 0xffff;
+  for (let i = 0; i < payload.length; i++) {
+    crc ^= payload.charCodeAt(i) << 8;
+    for (let j = 0; j < 8; j++) crc = crc & 0x8000 ? ((crc << 1) ^ 0x1021) & 0xffff : (crc << 1) & 0xffff;
+  }
+  return crc.toString(16).toUpperCase().padStart(4, "0");
+}
+function brField(id: string, value: string): string {
+  return `${id}${String(value.length).padStart(2, "0")}${value}`;
+}
+export function staticPixCode(pixKey: string, amountCents: number, holderName: string, txid: string): string {
+  const key = pixKey.trim();
+  if (!key) return "";
+  const name = (holderName || "MAIA FOOD").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().replace(/[^A-Z0-9 ]/g, "").slice(0, 25) || "MAIA FOOD";
+  const cleanTxid = txid.replace(/[^A-Za-z0-9]/g, "").slice(0, 25) || "MAIAFOOD";
+  const merchant = brField("00", "br.gov.bcb.pix") + brField("01", key);
+  let payload =
+    brField("00", "01") +
+    brField("26", merchant) +
+    brField("52", "0000") +
+    brField("53", "986") +
+    (amountCents > 0 ? brField("54", (amountCents / 100).toFixed(2)) : "") +
+    brField("58", "BR") +
+    brField("59", name) +
+    brField("60", "BRASIL") +
+    brField("62", brField("05", cleanTxid)) +
+    "6304";
+  payload += crc16Ccitt(payload);
+  return payload;
+}
+
+type PixCharge = { chargeId: string; pixCode: string; pixQrCode: string };
+
+async function createProviderPixCharge(args: {
+  amountCents: number; description: string; externalReference: string; dueDate: string;
+  payerName: string; payerEmail: string; payerTaxId: string;
+}): Promise<PixCharge> {
+  const provider = paymentProvider();
+  const amount = Math.round(args.amountCents) / 100;
+  if (provider.name === "stub") {
+    // Só para teste local (PAYMENT_PROVIDER=stub): código claramente de teste.
+    const chargeId = `stub-${args.externalReference}`;
+    const pixCode = staticPixCode("stub@maiafood.teste", args.amountCents, "MAIA FOOD TESTE", args.externalReference);
+    return { chargeId, pixCode, pixQrCode: pixCode };
+  }
+  if (!provider.configured) throw new Error("Provedor de pagamento não configurado no servidor.");
+  const key = paymentApiKey();
+  const base = envVar("PUBLIC_BASE_URL").replace(/\/$/, "");
+  const notificationUrl = base ? `${base}/webhooks/pagamento` : undefined;
+  if (provider.name === "mercadopago") {
+    const res = await fetch("https://api.mercadopago.com/v1/payments", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "x-idempotency-key": args.externalReference },
+      body: JSON.stringify({
+        transaction_amount: amount,
+        description: args.description,
+        payment_method_id: "pix",
+        external_reference: args.externalReference,
+        ...(notificationUrl ? { notification_url: notificationUrl } : {}),
+        payer: { email: args.payerEmail || "lojista@maiafood.com.br", first_name: args.payerName || "Loja" },
+      }),
+    });
+    const body: any = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(`Mercado Pago respondeu HTTP ${res.status} ao gerar o PIX.`);
+    const tx = body?.point_of_interaction?.transaction_data ?? {};
+    if (!body?.id || !tx.qr_code) throw new Error("Mercado Pago não devolveu o código PIX da cobrança.");
+    return { chargeId: String(body.id), pixCode: String(tx.qr_code), pixQrCode: tx.qr_code_base64 ? `data:image/png;base64,${tx.qr_code_base64}` : String(tx.qr_code) };
+  }
+  // Asaas: cliente (por CPF/CNPJ da loja) -> cobrança PIX -> QR Code.
+  const asaasBase = envVar("PAYMENT_ENV").toLowerCase() === "sandbox" ? "https://api-sandbox.asaas.com/v3" : "https://api.asaas.com/v3";
+  const headers = { "content-type": "application/json", access_token: key };
+  const custRes = await fetch(`${asaasBase}/customers`, {
+    method: "POST", headers,
+    body: JSON.stringify({ name: args.payerName || "Loja MaiaFood", cpfCnpj: args.payerTaxId.replace(/\D/g, "") || undefined, email: args.payerEmail || undefined, externalReference: args.externalReference }),
+  });
+  const cust: any = await custRes.json().catch(() => ({}));
+  if (!custRes.ok || !cust?.id) throw new Error(`Asaas respondeu HTTP ${custRes.status} ao cadastrar o cliente da cobrança.`);
+  const payRes = await fetch(`${asaasBase}/payments`, {
+    method: "POST", headers,
+    body: JSON.stringify({ customer: cust.id, billingType: "PIX", value: amount, dueDate: args.dueDate, description: args.description, externalReference: args.externalReference }),
+  });
+  const pay: any = await payRes.json().catch(() => ({}));
+  if (!payRes.ok || !pay?.id) throw new Error(`Asaas respondeu HTTP ${payRes.status} ao gerar a cobrança PIX.`);
+  const qrRes = await fetch(`${asaasBase}/payments/${encodeURIComponent(String(pay.id))}/pixQrCode`, { headers });
+  const qr: any = await qrRes.json().catch(() => ({}));
+  if (!qrRes.ok || !qr?.payload) throw new Error(`Asaas respondeu HTTP ${qrRes.status} ao gerar o QR Code PIX.`);
+  return { chargeId: String(pay.id), pixCode: String(qr.payload), pixQrCode: qr.encodedImage ? `data:image/png;base64,${qr.encodedImage}` : String(qr.payload) };
+}
+
+/** Confere no provedor se a cobrança está paga (não confia só no webhook). */
+async function providerChargeIsPaid(chargeId: string): Promise<boolean> {
+  const provider = paymentProvider();
+  if (provider.name === "stub") return true;
+  if (!provider.configured) return false;
+  const key = paymentApiKey();
+  if (provider.name === "mercadopago") {
+    const res = await fetch(`https://api.mercadopago.com/v1/payments/${encodeURIComponent(chargeId)}`, { headers: { authorization: `Bearer ${key}` } });
+    const body: any = await res.json().catch(() => ({}));
+    return res.ok && body?.status === "approved";
+  }
+  const asaasBase = envVar("PAYMENT_ENV").toLowerCase() === "sandbox" ? "https://api-sandbox.asaas.com/v3" : "https://api.asaas.com/v3";
+  const res = await fetch(`${asaasBase}/payments/${encodeURIComponent(chargeId)}`, { headers: { access_token: key } });
+  const body: any = await res.json().catch(() => ({}));
+  return res.ok && ["RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"].includes(String(body?.status ?? ""));
+}
+
+async function platformSetting(db: Db, key: string): Promise<string> {
+  const [row] = await db.select().from(schema.platformSettings).where(eq(schema.platformSettings.key, key));
+  return row?.value ?? "";
+}
+
+/**
+ * Reavalia o bloqueio por mensalidade de uma loja no instante `now`:
+ * fatura vencida não paga a partir de 00:00 do dia 13 => "bloqueada";
+ * sem fatura bloqueando, loja "bloqueada" volta para "ativa" na hora.
+ * Suspensão manual do dono ("suspensa") nunca é mexida aqui.
+ */
+async function refreshBillingBlock(db: Db, storeId: number, now = billingNow()): Promise<{ blocked: boolean; blockingInvoiceId: number | null }> {
+  const store = await requireStore(db, storeId);
+  const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, storeId));
+  const blocking = rows.find((i) => isInvoiceBlockingAt(i.dueDate, i.status, now)) ?? null;
+  if (blocking && (store.subscriptionStatus === "ativa" || store.subscriptionStatus === "pendente")) {
+    await db.update(schema.stores).set({ subscriptionStatus: "bloqueada" }).where(eq(schema.stores.id, storeId));
+  } else if (!blocking && store.subscriptionStatus === "bloqueada") {
+    await db.update(schema.stores).set({ subscriptionStatus: "ativa" }).where(eq(schema.stores.id, storeId));
+  }
+  return { blocked: Boolean(blocking), blockingInvoiceId: blocking?.id ?? null };
+}
+
+async function assertStoreCanReceiveOrders(db: Db, store: typeof schema.stores.$inferSelect) {
+  const { blocked } = await refreshBillingBlock(db, store.id);
+  if (blocked) {
+    throw new Error("Esta loja está bloqueada por mensalidade vencida (venceu dia 10 e bloqueou à meia-noite do dia 13). O lojista libera na hora pagando o PIX em Suporte > Pagamento Mensalidade no painel da loja.");
+  }
+}
+
+function invoiceShapeOut(inv: typeof schema.invoices.$inferSelect, now: Date) {
+  return {
+    id: inv.id,
+    storeId: inv.storeId,
+    referenceMonth: inv.referenceMonth ?? "",
+    dueDate: inv.dueDate,
+    amountCents: inv.amountCents,
+    status: invoiceDisplayStatus(inv, now),
+    rawStatus: inv.status,
+    pixCode: inv.pixCode,
+    pixQrCode: inv.pixQrCode ?? "",
+    provider: inv.provider ?? "manual",
+    providerChargeId: inv.providerChargeId ?? "",
+    paidAt: inv.paidAt ? inv.paidAt.toISOString() : null,
+    blocking: isInvoiceBlockingAt(inv.dueDate, inv.status, now),
+  };
+}
+const invoiceOutShape = z.object({
+  id: z.number(), storeId: z.number(), referenceMonth: z.string(), dueDate: z.string(),
+  amountCents: z.number(), status: z.enum(["aberto", "pago", "atrasado"]), rawStatus: z.enum(["aberto", "pago"]),
+  pixCode: z.string(), pixQrCode: z.string(), provider: z.string(), providerChargeId: z.string(),
+  paidAt: z.string().nullable(), blocking: z.boolean(),
+});
+
+/** Vendas (pedidos não cancelados) de um mês YYYY-MM de uma loja. */
+async function salesOfMonth(db: Db, storeId: number, year: number, month: number): Promise<number> {
+  const start = new Date(year, month - 1, 1);
+  const end = new Date(year, month, 1);
+  const rows = await db.select({ totalCents: schema.orders.totalCents, status: schema.orders.status, createdAt: schema.orders.createdAt })
+    .from(schema.orders).where(eq(schema.orders.storeId, storeId));
+  return rows.filter((o) => o.status !== "cancelado" && o.createdAt >= start && o.createdAt < end)
+    .reduce((s, o) => s + o.totalCents, 0);
+}
+
+/**
+ * Gera (uma única vez por loja+mês) a fatura da mensalidade do mês de
+ * referência: valor pela faixa de vendas, vencimento dia 10 do mês
+ * seguinte, cobrança PIX do provedor quando configurado; sem provedor,
+ * PIX manual com a chave da plataforma (fallback honesto).
+ */
+async function ensureMonthlyInvoice(db: Db, storeId: number, referenceMonth: string) {
+  const parsed = parseMonthKey(referenceMonth);
+  if (!parsed) throw new Error("Mês de referência inválido (use YYYY-MM).");
+  const store = await requireStore(db, storeId);
+  const [existing] = await db.select().from(schema.invoices)
+    .where(eq(schema.invoices.storeId, storeId));
+  const found = (await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, storeId)))
+    .find((i) => (i.referenceMonth ?? "") === referenceMonth);
+  void existing;
+  if (found) return { invoice: found, created: false, feeCents: found.amountCents, salesCents: await salesOfMonth(db, storeId, parsed.year, parsed.month), warning: "" };
+  const salesCents = await salesOfMonth(db, storeId, parsed.year, parsed.month);
+  const { tier, feeCents } = monthlyFeeForSales(salesCents, store.monthlyFeeCents);
+  if (feeCents === null) return { invoice: null, created: false, feeCents: null, salesCents, warning: "Faixa Sob consulta: o dono do MaiaFood precisa configurar o valor da mensalidade desta loja antes de gerar a fatura." };
+  if (feeCents === 0) return { invoice: null, created: false, feeCents: 0, salesCents, warning: "" };
+  const due = shiftMonth(parsed.year, parsed.month, 1);
+  const dueDate = `${due.year}-${String(due.month).padStart(2, "0")}-${String(BILLING_DUE_DAY).padStart(2, "0")}`;
+  const externalReference = `maiafood-mensalidade-${storeId}-${referenceMonth}`;
+  const provider = paymentProvider();
+  let charge: PixCharge | null = null;
+  let warning = "";
+  if (provider.configured) {
+    try {
+      charge = await createProviderPixCharge({
+        amountCents: feeCents,
+        description: `Mensalidade MaiaFood ${referenceMonth} — ${store.name} (faixa ${tier.label})`,
+        externalReference, dueDate,
+        payerName: store.name, payerEmail: store.email ?? "", payerTaxId: store.taxId ?? "",
+      });
+    } catch (e) {
+      warning = `Provedor de pagamento não gerou a cobrança agora (${e instanceof Error ? e.message : "erro"}). Fatura criada com PIX manual como fallback.`;
+    }
+  }
+  let pixCode = charge?.pixCode ?? "";
+  let pixQrCode = charge?.pixQrCode ?? "";
+  if (!charge) {
+    const pixKey = await platformSetting(db, "platform_pix_key");
+    const holder = await platformSetting(db, "platform_pix_name");
+    pixCode = staticPixCode(pixKey, feeCents, holder || "MAIA FOOD", externalReference);
+    pixQrCode = pixCode;
+    if (!pixKey) warning = warning || "Provedor automático ainda não configurado e chave PIX da plataforma não cadastrada: fatura gerada sem código PIX — o dono cadastra a chave em Painel do Dono > Configurações da plataforma, ou ativa o provedor (Mercado Pago/Asaas).";
+  }
+  const [row] = await db.insert(schema.invoices).values({
+    storeId, referenceMonth, dueDate, amountCents: feeCents, status: "aberto",
+    pixCode, pixQrCode, provider: charge ? provider.name : "manual",
+    providerChargeId: charge?.chargeId ?? "",
+  }).returning();
+  if (!row) throw new Error("Não foi possível gerar a mensalidade.");
+  return { invoice: row, created: true, feeCents, salesCents, warning };
+}
+
 export function normalizePlan(raw: string): PlanTierKey {
   if (raw === "basico") return "gratis";
   if (raw === "completo") return "profissional";
@@ -161,7 +480,8 @@ const storeShape = z.object({
   isOpen: z.boolean(),
   plan: z.enum(["gratis", "essencial", "profissional", "sob_consulta", "basico", "completo"]),
   monthlyFeeCents: z.number(),
-  subscriptionStatus: z.enum(["ativa", "pendente", "suspensa"]),
+  subscriptionStatus: z.enum(["ativa", "pendente", "suspensa", "bloqueada"]),
+  billingBlocked: z.boolean(),
   pixKey: z.string(),
   paymentMethods: z.string(),
   prepTimeMin: z.number(),
@@ -327,6 +647,8 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
   const ratingCount = reviews.length;
   const ratingAvg = ratingCount > 0 ? Math.round((reviews.reduce((sum, r) => sum + r.stars, 0) / ratingCount) * 10) / 10 : null;
   const normalizedPlan = normalizePlan(row.plan as string);
+  const billingInvoices = await db.select({ dueDate: schema.invoices.dueDate, status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.storeId, row.id));
+  const billingBlocked = billingInvoices.some((i) => isInvoiceBlockingAt(i.dueDate, i.status, billingNow()));
   return {
     id: row.id,
     name: row.name,
@@ -345,7 +667,8 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     isOpen: row.isOpen,
     plan: normalizedPlan as "gratis" | "essencial" | "profissional" | "sob_consulta",
     monthlyFeeCents: row.monthlyFeeCents,
-    subscriptionStatus: row.subscriptionStatus,
+    subscriptionStatus: billingBlocked && row.subscriptionStatus !== "suspensa" ? "bloqueada" as const : row.subscriptionStatus,
+    billingBlocked,
     pixKey: row.pixKey ?? "",
     paymentMethods: row.paymentMethods ?? "Pix,Cartão,Dinheiro",
     prepTimeMin: row.prepTimeMin ?? 30,
@@ -1308,6 +1631,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Esta loja não está recebendo pedidos de clientes no momento (suspensa ou recusada pelo Maia Food).");
+      await assertStoreCanReceiveOrders(db, store);
       if (!store.isOpen) throw new Error("A loja está fechada no momento.");
       const result = await createOnlineOrder(db, store, args);
       ctx.invalidateQueries();
@@ -2341,7 +2665,7 @@ export const Actions = {
       storeId: z.number().int().positive(),
       plan: z.enum(["gratis", "essencial", "profissional", "sob_consulta", "basico", "completo"]),
       monthlyFeeCents: z.number().int().min(0).max(100_000_00),
-      subscriptionStatus: z.enum(["ativa", "pendente", "suspensa"]),
+      subscriptionStatus: z.enum(["ativa", "pendente", "suspensa", "bloqueada"]),
     }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
@@ -2500,6 +2824,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
+      await assertStoreCanReceiveOrders(db, store);
       let subtotal = 0;
       const lineRows: (typeof schema.orderItems.$inferInsert)[] = [];
       for (const line of args.lines) {
@@ -3173,28 +3498,121 @@ export const Actions = {
   }),
 
   listInvoices: defineAction({
-    description: "Lista as mensalidades (faturas) de uma loja para a tela de pagamento da mensalidade.",
+    description: "Lista as mensalidades (faturas) de uma loja para a tela Pagamento de Mensalidade, com status Em aberto/Pago/Atrasado, QR PIX e copia e cola. Reavalia o bloqueio do dia 13.",
     request: z.object({ storeId: z.number().int().positive() }),
-    response: z.object({ invoices: z.array(z.object({ id: z.number(), dueDate: z.string(), amountCents: z.number(), status: z.enum(["aberto", "pago"]), pixCode: z.string() })) }),
+    response: z.object({ invoices: z.array(invoiceOutShape), blocked: z.boolean(), providerConfigured: z.boolean(), providerLabel: z.string() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      const now = billingNow();
+      const { blocked } = await refreshBillingBlock(db, args.storeId, now);
       const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId)).orderBy(desc(schema.invoices.id));
-      return { invoices: rows.map((r) => ({ id: r.id, dueDate: r.dueDate, amountCents: r.amountCents, status: r.status, pixCode: r.pixCode })) };
+      const provider = paymentProvider();
+      return { invoices: rows.map((r) => invoiceShapeOut(r, now)), blocked, providerConfigured: provider.configured, providerLabel: provider.label };
+    },
+  }),
+
+  getMensalidade: defineAction({
+    description: "Tela Pagamento de Mensalidade da loja: garante a fatura do último mês fechado (valor pela faixa de vendas, vencimento dia 10, bloqueio 00:00 do dia 13), lista as faturas com QR PIX/copia e cola e o estado do provedor automático.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      invoices: z.array(invoiceOutShape), blocked: z.boolean(),
+      providerConfigured: z.boolean(), providerLabel: z.string(), warning: z.string(),
+      financeWhatsapp: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const now = billingNow();
+      // Último mês fechado: a fatura nasce sozinha ao abrir a tela.
+      const prev = shiftMonth(now.getFullYear(), now.getMonth() + 1, -1);
+      const referenceMonth = `${prev.year}-${String(prev.month).padStart(2, "0")}`;
+      let warning = "";
+      try {
+        const ensured = await ensureMonthlyInvoice(db, args.storeId, referenceMonth);
+        warning = ensured.warning;
+      } catch (e) {
+        warning = e instanceof Error ? e.message : "Não foi possível gerar a fatura do mês fechado agora.";
+      }
+      const { blocked } = await refreshBillingBlock(db, args.storeId, now);
+      const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId)).orderBy(desc(schema.invoices.id));
+      const provider = paymentProvider();
+      if (!provider.configured && !warning) warning = "Cobrança automática ainda não ativada: falta o dono do MaiaFood conectar o provedor de pagamento (Mercado Pago ou Asaas) no servidor. Por enquanto o pagamento é pelo PIX manual da fatura e a liberação é conferida pelo financeiro.";
+      return {
+        invoices: rows.map((r) => invoiceShapeOut(r, now)), blocked,
+        providerConfigured: provider.configured, providerLabel: provider.label, warning,
+        financeWhatsapp: await platformSetting(db, "finance_whatsapp"),
+      };
+    },
+  }),
+
+  generateMonthlyInvoice: defineAction({
+    description: "Gera a fatura da mensalidade de um mês de referência (YYYY-MM) de uma loja: valor pela faixa de vendas do mês, vencimento dia 10 do mês seguinte, cobrança PIX com QR/copia e cola do provedor configurado ou PIX manual. Loja na faixa grátis não gera fatura.",
+    request: z.object({ storeId: z.number().int().positive(), referenceMonth: z.string().trim().max(7) }),
+    response: z.object({ created: z.boolean(), invoice: invoiceOutShape.nullable(), feeCents: z.number().nullable(), salesCents: z.number(), warning: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const result = await ensureMonthlyInvoice(db, args.storeId, args.referenceMonth);
+      await refreshBillingBlock(db, args.storeId);
+      ctx.invalidateQueries();
+      return {
+        created: result.created,
+        invoice: result.invoice ? invoiceShapeOut(result.invoice, billingNow()) : null,
+        feeCents: result.feeCents, salesCents: result.salesCents, warning: result.warning,
+      };
+    },
+  }),
+
+  paymentWebhook: defineAction({
+    description: "Webhook do provedor de pagamento: confirma o pagamento da cobrança PIX (conferindo no provedor, exceto stub de teste), marca a fatura como paga e desbloqueia a loja na hora. Exige o segredo PAYMENT_WEBHOOK_SECRET do servidor.",
+    request: z.object({
+      provider: z.string().trim().max(30).default(""),
+      chargeId: z.string().trim().min(1).max(120),
+      status: z.string().trim().max(40).default(""),
+      secret: z.string().max(200).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), paid: z.boolean(), invoiceId: z.number().nullable(), storeId: z.number().nullable(), blocked: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const expected = envVar("PAYMENT_WEBHOOK_SECRET");
+      if (!expected || args.secret !== expected) throw new Error("Webhook recusado: segredo inválido ou não configurado no servidor.");
+      const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.providerChargeId, args.chargeId));
+      const invoice = rows[0] ?? null;
+      if (!invoice) return { ok: true, paid: false, invoiceId: null, storeId: null, blocked: false };
+      if (invoice.status === "pago") {
+        const { blocked } = await refreshBillingBlock(db, invoice.storeId);
+        return { ok: true, paid: true, invoiceId: invoice.id, storeId: invoice.storeId, blocked };
+      }
+      const provider = paymentProvider();
+      let paid = false;
+      if (provider.name === "stub") paid = ["paid", "approved", "RECEIVED", "CONFIRMED"].includes(args.status);
+      else paid = await providerChargeIsPaid(args.chargeId);
+      if (!paid) return { ok: true, paid: false, invoiceId: invoice.id, storeId: invoice.storeId, blocked: isInvoiceBlockingAt(invoice.dueDate, invoice.status, billingNow()) };
+      await db.update(schema.invoices).set({ status: "pago", paidAt: new Date() }).where(eq(schema.invoices.id, invoice.id));
+      const { blocked } = await refreshBillingBlock(db, invoice.storeId);
+      ctx.invalidateQueries();
+      return { ok: true, paid: true, invoiceId: invoice.id, storeId: invoice.storeId, blocked };
     },
   }),
 
   saveInvoice: defineAction({
-    description: "Dono gera/edita uma mensalidade de uma loja (vencimento, valor, status e código PIX copia e cola).",
+    description: "Dono gera/edita uma mensalidade de uma loja (vencimento, valor, status e código PIX copia e cola). Marcar como paga desbloqueia a loja se era essa fatura que bloqueava.",
     request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), dueDate: z.string().trim().max(20).default(""), amountCents: z.number().int().min(0).max(100000000), status: z.enum(["aberto", "pago"]).default("aberto"), pixCode: z.string().trim().max(1000).default("") }),
-    response: z.object({ id: z.number() }),
+    response: z.object({ id: z.number(), blocked: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
-      if (args.id) { await db.update(schema.invoices).set({ dueDate: args.dueDate, amountCents: args.amountCents, status: args.status, pixCode: args.pixCode }).where(eq(schema.invoices.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
-      const [row] = await db.insert(schema.invoices).values({ storeId: args.storeId, dueDate: args.dueDate, amountCents: args.amountCents, status: args.status, pixCode: args.pixCode }).returning();
-      if (!row) throw new Error("Não foi possível gerar a mensalidade.");
-      ctx.invalidateQueries(); return { id: row.id };
+      let id = args.id;
+      if (id) {
+        await db.update(schema.invoices).set({ dueDate: args.dueDate, amountCents: args.amountCents, status: args.status, pixCode: args.pixCode, pixQrCode: args.pixCode, paidAt: args.status === "pago" ? new Date() : null }).where(eq(schema.invoices.id, id));
+      } else {
+        const [row] = await db.insert(schema.invoices).values({ storeId: args.storeId, dueDate: args.dueDate, amountCents: args.amountCents, status: args.status, pixCode: args.pixCode, pixQrCode: args.pixCode, paidAt: args.status === "pago" ? new Date() : null }).returning();
+        if (!row) throw new Error("Não foi possível gerar a mensalidade.");
+        id = row.id;
+      }
+      const { blocked } = await refreshBillingBlock(db, args.storeId);
+      ctx.invalidateQueries();
+      return { id, blocked };
     },
   }),
 
@@ -3877,6 +4295,7 @@ export const Actions = {
         } else {
           try {
             if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("a loja não está recebendo pedidos de clientes no momento (suspensa ou recusada).");
+            await assertStoreCanReceiveOrders(db, store);
             if (!store.isOpen) throw new Error("a loja está fechada neste momento.");
             const result = await createOnlineOrder(db, store, {
               customerName: cleanDraft.customerName.trim() || chat.customerName || "Cliente",

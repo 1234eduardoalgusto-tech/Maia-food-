@@ -5275,62 +5275,94 @@ function ContasTab({ storeId }: { storeId: number }) {
 }
 
 function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
-  const q = useQuery({ queryKey: ["invoices", storeId], queryFn: () => api.listInvoices({ storeId }) });
-  const platform = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
+  const q = useQuery({ queryKey: ["mensalidade", storeId], queryFn: () => api.getMensalidade({ storeId }) });
   const [copiedId, setCopiedId] = useState<number | null>(null);
-  const s = platform.data?.settings ?? {};
-  const finWa = waIntlPhone(s.finance_whatsapp ?? "");
-  const tier = planForSalesClient(store.monthSalesCents);
-  const isCustom = store.tierKey === "sob_consulta" || tier.key === "sob_consulta";
+  const [qrInvoiceId, setQrInvoiceId] = useState<number | null>(null);
+  const [qrUrl, setQrUrl] = useState("");
+  const invoices = q.data?.invoices ?? [];
+  const qrInvoice = invoices.find((i) => i.id === qrInvoiceId) ?? null;
+  const finWa = waIntlPhone(q.data?.financeWhatsapp ?? "");
+  const blocked = q.data?.blocked || store.billingBlocked;
+  useEffect(() => {
+    let alive = true;
+    if (!qrInvoice) { setQrUrl(""); return; }
+    if (qrInvoice.pixQrCode.startsWith("data:image")) { setQrUrl(qrInvoice.pixQrCode); return; }
+    const payload = qrInvoice.pixQrCode || qrInvoice.pixCode;
+    if (!payload) { setQrUrl(""); return; }
+    QRCode.toDataURL(payload, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
+    return () => { alive = false; };
+  }, [qrInvoiceId, qrInvoice?.pixQrCode, qrInvoice?.pixCode]);
+  const statusLabel = (s: string) => s === "pago" ? "Pago" : s === "atrasado" ? "Atrasado" : "Em aberto";
+  const statusCls = (s: string) => s === "pago" ? "bg-emerald-100 text-emerald-800" : s === "atrasado" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800";
+  const fmtDue = (d: string) => d ? new Date(`${d}T12:00:00`).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "") : "a definir";
   return (
-    <section className="mt-5 max-w-2xl">
-      <h3 className="font-display text-xl font-black">Minha mensalidade — {store.name}</h3>
-      <div className="mt-3 rounded-2xl bg-[var(--ink)] p-5 text-[var(--on-ink)]">
-        <p className="text-sm opacity-85">Mensalidade de {store.billingMonthLabel} (fecha no último dia do mês)</p>
-        <p className="mt-1 font-display text-4xl font-black">{isCustom ? "A combinar" : store.suggestedFeeCents !== null ? fmt(store.suggestedFeeCents) : "A combinar"}</p>
-        <p className="mt-1 text-sm opacity-90">
-          Vencimento: <strong>dia 10 do mês seguinte — {new Date(`${store.billingDueDate}T12:00:00`).toLocaleDateString("pt-BR", { day: "2-digit", month: "long", year: "numeric" })}</strong>
-        </p>
-        <p className="mt-1 text-sm font-semibold text-[var(--gold)]">
-          Status: {store.suggestedFeeCents === 0 ? "Grátis neste mês — nada a pagar" : (q.data?.invoices ?? []).some((i) => i.status === "pago") ? "Pago" : "A pagar — pague pelo PIX da fatura abaixo"}
-        </p>
-        <p className="mt-2 text-xs opacity-75">Como funciona: o sistema soma tudo que sua loja vende no mês, enquadra na faixa do plano e a mensalidade vence todo dia 10 do mês seguinte.</p>
-      </div>
-      <p className="mt-2 text-sm text-[var(--dim)]">Assinatura {store.subscriptionStatus} · mensalidade cadastrada {fmt(store.monthlyFeeCents)}.</p>
-      <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <p className="font-display font-bold">Sua faixa neste mês</p>
-        <div className="mt-2 grid gap-2 sm:grid-cols-3">
-          <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{fmt(store.monthSalesCents)}</p><p className="text-xs font-semibold text-[var(--dim)]">Faturamento do mês ({store.monthOrdersCount} pedidos)</p></div>
-          <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{store.tierLabel}</p><p className="text-xs font-semibold text-[var(--dim)]">{store.tierRangeLabel}</p></div>
-          <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{isCustom ? "A combinar" : store.suggestedFeeCents !== null ? fmt(store.suggestedFeeCents) : "A combinar"}</p><p className="text-xs font-semibold text-[var(--dim)]">{isCustom ? "Valor configurado pelo dono do Maia Food" : "Mensalidade pela faixa do mês"}</p></div>
+    <section className="mt-5 max-w-3xl">
+      <h3 className="font-display text-2xl font-black">Pagamento de Mensalidade</h3>
+      {blocked && (
+        <div role="alert" className="mt-3 rounded-2xl border border-red-300 bg-red-50 p-4 text-red-900">
+          <p className="font-display text-lg font-black">Loja bloqueada por mensalidade vencida</p>
+          <p className="mt-1 text-sm">A mensalidade venceu dia 10, os dias 11 e 12 foram tolerância e à meia-noite do dia 13 a loja bloqueou automaticamente. Ela não recebe pedidos até pagar — pague o PIX da fatura abaixo e a liberação é automática na confirmação do pagamento.</p>
         </div>
-        <div className="mt-3 space-y-1">
-          {PLAN_TIERS.map((t) => (
-            <p key={t.key} className={`flex justify-between rounded-lg px-3 py-1.5 text-sm ${t.key === store.tierKey ? "bg-[var(--accent)] font-bold text-[var(--on-accent)]" : "text-[var(--dim)]"}`}><span>{t.label} — {t.rangeLabel}</span><span>{t.feeCents === null ? "A combinar" : t.feeCents === 0 ? "Grátis" : fmt(t.feeCents) + "/mês"}</span></p>
-          ))}
+      )}
+      <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        {finWa ? (
+          <>
+            <p className="text-sm">WhatsApp do nosso Financeiro: <strong>+{finWa}</strong></p>
+            <a href={`https://wa.me/${finWa}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name} e preciso falar sobre minha mensalidade do Maia Food.`)}`} target="_blank" rel="noreferrer" className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 font-bold text-white">Chamar no WhatsApp</a>
+          </>
+        ) : (
+          <p className="text-sm text-[var(--dim)]">WhatsApp do nosso Financeiro: ainda não configurado pelo dono do Maia Food (Painel do Dono → Configurações da plataforma → WhatsApp financeiro).</p>
+        )}
+        <p className="mt-4 text-sm leading-relaxed">Caso você tenha uma mensalidade aberta, a data de vencimento é sempre o dia 10. Os dias 11 e 12 são tolerância e a plataforma bloqueia à meia-noite na virada para o dia 13 caso a mensalidade não seja paga. Pagando o PIX, a liberação é automática.</p>
+        <p className="mt-2 text-sm text-[var(--dim)]">Como o valor é calculado: o sistema soma tudo que sua loja vende no mês e enquadra na faixa — até R$ 2.000 grátis; acima de R$ 2.000 até R$ 5.000, R$ 60; acima de R$ 5.000 até R$ 100.000, R$ 100; acima disso, valor a combinar. Fecha no fim do mês e vence dia 10 do mês seguinte. Neste mês ({store.billingMonthLabel}) sua loja vendeu {fmt(store.monthSalesCents)} — faixa {store.tierLabel}.</p>
+        {q.data && !q.data.providerConfigured && (
+          <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{q.data.warning || "Cobrança automática ainda não ativada no servidor: por enquanto o pagamento é pelo PIX manual da fatura."}</p>
+        )}
+        {q.data?.providerConfigured && <p className="mt-3 text-sm font-semibold text-emerald-700">Cobrança automática ativa via {q.data.providerLabel}: pagou o PIX, liberou sozinho.</p>}
+        {q.isLoading && <p className="mt-3 text-sm text-[var(--dim)]">Carregando suas faturas…</p>}
+        <div className="mt-4 overflow-x-auto">
+          <table className="w-full min-w-[560px] text-left text-sm">
+            <thead>
+              <tr className="border-b border-[var(--border)] text-[var(--dim)]">
+                <th className="py-2 pr-3 font-bold underline">Vencimento</th>
+                <th className="py-2 pr-3 font-bold underline">Valor</th>
+                <th className="py-2 pr-3 font-bold underline">Status</th>
+                <th className="py-2 pr-3 font-bold underline">QR Code</th>
+                <th className="py-2 font-bold underline">Código copia e cola PIX</th>
+              </tr>
+            </thead>
+            <tbody>
+              {invoices.map((inv) => (
+                <tr key={inv.id} className="border-b border-[var(--border)] align-top">
+                  <td className="py-3 pr-3 whitespace-nowrap">{fmtDue(inv.dueDate)}{inv.referenceMonth ? <span className="block text-xs text-[var(--dim)]">Referência {inv.referenceMonth.split("-").reverse().join("/")}</span> : null}</td>
+                  <td className="py-3 pr-3 whitespace-nowrap font-semibold">{fmt(inv.amountCents)}</td>
+                  <td className="py-3 pr-3"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusCls(inv.status)}`}>{statusLabel(inv.status)}</span>{inv.blocking && <span className="mt-1 block text-xs font-bold text-red-700">Bloqueando a loja</span>}</td>
+                  <td className="py-3 pr-3">{inv.status !== "pago" && (inv.pixQrCode || inv.pixCode) ? <button type="button" className="font-semibold text-sky-700 underline" onClick={() => setQrInvoiceId(inv.id)}>Ver QR</button> : <span className="text-[var(--dim)]">—</span>}</td>
+                  <td className="py-3">{inv.status !== "pago" && inv.pixCode ? <button type="button" className="font-semibold text-sky-700 underline" onClick={() => { void copyTextToClipboard(inv.pixCode).then((ok) => { if (ok) setCopiedId(inv.id); }); }}>{copiedId === inv.id ? "Copiado!" : "Copiar"}</button> : <span className="text-[var(--dim)]">{inv.status === "pago" ? "—" : "PIX ainda não gerado"}</span>}</td>
+                </tr>
+              ))}
+              {invoices.length === 0 && !q.isLoading && (
+                <tr><td colSpan={5} className="py-5 text-[var(--dim)]">Nenhuma fatura ainda. Se sua loja ficou na faixa grátis no mês fechado, não há nada a pagar; quando houver mensalidade, a fatura aparece aqui com QR Code e código copia e cola.</td></tr>
+              )}
+            </tbody>
+          </table>
         </div>
-        {isCustom && <p className="mt-2 text-sm text-[var(--dim)]">Você passou de R$ 100.000/mês: o valor será decidido e configurado pelo dono do Maia Food. A mensalidade cadastrada hoje é {fmt(store.monthlyFeeCents)} — fale com o financeiro para combinar.</p>}
-        {!isCustom && store.suggestedFeeCents !== null && store.suggestedFeeCents !== store.monthlyFeeCents && <p className="mt-2 text-xs text-[var(--dim)]">Pela faixa atual, a mensalidade do mês seria {fmt(store.suggestedFeeCents)}. A fatura abaixo é a que o financeiro gerou.</p>}
       </div>
-      {s.due_rule && <p className="mt-2 rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-sm"><strong>Regra de vencimento/bloqueio (definida pelo Maia Food):</strong> {s.due_rule}</p>}
-      <div className="mt-4 space-y-3">
-        {(q.data?.invoices ?? []).map((inv) => (
-          <article key={inv.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-            <div className="flex flex-wrap items-center gap-2"><strong className="font-display text-lg">{fmt(inv.amountCents)}</strong>
-              <span className="text-sm text-[var(--dim)]">Vencimento: {inv.dueDate || "a definir"}</span>
-              <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${inv.status === "pago" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{inv.status === "pago" ? "Pago" : "Em aberto"}</span></div>
-            {inv.status === "aberto" && (inv.pixCode ? (
-              <div className="mt-3"><p className="text-sm font-semibold">PIX copia e cola:</p>
-                <p className="mt-1 break-all rounded-lg bg-[var(--surface-alt)] p-3 font-mono text-xs">{inv.pixCode}</p>
-                <button type="button" className={`${btnPrimary} mt-2`} onClick={() => { void copyTextToClipboard(inv.pixCode).then((ok) => { if (ok) setCopiedId(inv.id); }); }}>{copiedId === inv.id ? "Código copiado!" : "Copiar código PIX"}</button>
-                <p className="mt-1 text-xs text-[var(--dim)]">Pague no app do seu banco colando o código. O QR Code é gerado pelo banco a partir deste código.</p></div>
-            ) : <p className="mt-2 text-sm text-[var(--dim)]">Código PIX ainda não gerado pelo financeiro do Maia Food para esta fatura.</p>)}
-          </article>
-        ))}
-        {(q.data?.invoices ?? []).length === 0 && <p className="rounded-2xl border border-dashed border-[var(--border)] p-5 text-[var(--dim)]">Nenhuma fatura gerada ainda. O dono do Maia Food gera as mensalidades no Painel do Dono.</p>}
-      </div>
-      {finWa ? (<a href={`https://wa.me/${finWa}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name} e preciso falar sobre minha mensalidade do Maia Food.`)}`} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-4`}>Falar com o financeiro no WhatsApp</a>)
-        : <p className="mt-4 text-sm text-[var(--dim)]">Contato financeiro: o dono do Maia Food ainda não configurou o WhatsApp financeiro (Painel do Dono → Configurações da plataforma).</p>}
+      {qrInvoice && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-label="QR Code PIX da mensalidade">
+          <div className="w-full max-w-sm rounded-3xl bg-white p-5 text-center text-slate-900">
+            <p className="font-display text-lg font-black">QR Code PIX — {fmt(qrInvoice.amountCents)}</p>
+            <p className="text-sm text-slate-600">Vencimento {fmtDue(qrInvoice.dueDate)} · aponte a câmera do app do seu banco</p>
+            {qrUrl ? <img src={qrUrl} alt="QR Code PIX da mensalidade" className="mx-auto mt-3 h-64 w-64" /> : <p className="mt-3 text-sm text-slate-600">Não consegui desenhar o QR aqui — use o código copia e cola abaixo.</p>}
+            <p className="mt-3 break-all rounded-lg bg-slate-100 p-3 font-mono text-[11px]">{qrInvoice.pixCode}</p>
+            <div className="mt-3 flex gap-2">
+              <button type="button" className={`${btnPrimary} flex-1`} onClick={() => { void copyTextToClipboard(qrInvoice.pixCode).then((ok) => { if (ok) setCopiedId(qrInvoice.id); }); }}>{copiedId === qrInvoice.id ? "Código copiado!" : "Copiar código PIX"}</button>
+              <button type="button" className={`${btnGhost} flex-1`} onClick={() => setQrInvoiceId(null)}>Fechar</button>
+            </div>
+            <p className="mt-2 text-xs text-slate-500">Depois de pagar, a confirmação chega pelo provedor e a loja libera automaticamente. Se demorar, chame o Financeiro no WhatsApp.</p>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -5535,8 +5567,9 @@ function PlatformAdmin() {
     { key: "support_hours", label: "Horários do suporte", placeholder: "Ex.: Seg a Sáb, 8h às 23h" },
     { key: "finance_whatsapp", label: "WhatsApp financeiro (com DDD)" },
     { key: "commercial_whatsapp", label: "WhatsApp comercial (com DDD)" },
-    { key: "due_rule", label: "Regra de vencimento/bloqueio da mensalidade", placeholder: "Você define: ex. vence dia 10, bloqueio após X dias" },
-    { key: "platform_pix_key", label: "Chave PIX da plataforma (para gerar códigos das faturas)" },
+    { key: "due_rule", label: "Regra de vencimento/bloqueio da mensalidade", placeholder: "Vence dia 10, tolerância dias 11 e 12, bloqueio 00:00 do dia 13" },
+    { key: "platform_pix_key", label: "Chave PIX da plataforma (fallback manual das faturas)" },
+    { key: "platform_pix_name", label: "Nome do recebedor PIX (sua empresa/PJ)", placeholder: "Ex.: MAIA FOOD" },
     { key: "training_enabled", label: "Treinamento + Montagem ativo? (1 = sim, 0 = não)" },
     { key: "training_price_cents", label: "Valor do Treinamento + Montagem (em centavos)", placeholder: "Ex.: 5000 = R$ 50,00 — você define" },
     { key: "news_group_url", label: "Link do grupo de novidades (WhatsApp)" },
@@ -6726,7 +6759,7 @@ export function AdminGeral({ stores }: { stores: Store[] }) {
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <h3 className="font-display font-black">Pagamentos e mensalidades</h3>
-          <p className="mt-1 text-sm text-[var(--dim)]">{openInvoices.length} mensalidade(s) em aberto · vencimento todo dia 10, pela faixa de faturamento de cada loja.</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">{openInvoices.length} mensalidade(s) em aberto · vencimento todo dia 10, tolerância dias 11 e 12, bloqueio 00:00 do dia 13, pela faixa de faturamento de cada loja.</p>
           <ul className="mt-2 divide-y divide-[var(--border)]">
             {(allInvoices.data?.invoices ?? []).slice(0, 12).map((i) => (<li key={i.id} className="flex justify-between gap-2 py-2 text-sm"><span>{i.storeName} · vence {i.dueDate ? i.dueDate.split("-").reverse().join("/") : "—"}</span><span className="font-bold">{fmt(i.amountCents)} · {i.status === "pago" ? "paga" : "em aberto"}</span></li>))}
             {(allInvoices.data?.invoices ?? []).length === 0 && <li className="py-2 text-sm text-[var(--dim)]">Nenhuma mensalidade gerada ainda — elas aparecem na tela Pagamento Mensalidade de cada loja.</li>}
@@ -6957,6 +6990,7 @@ function OwnerStoreRow({
             <option value="ativa">Ativa</option>
             <option value="pendente">Pendente</option>
             <option value="suspensa">Suspensa</option>
+            <option value="bloqueada">Bloqueada (mensalidade)</option>
           </select>
         </div>
         <div className="flex flex-wrap gap-2 sm:justify-end">

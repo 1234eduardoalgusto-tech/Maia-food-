@@ -35,6 +35,9 @@
 //   LLM_API_KEY (optional) — OpenAI-compatible API key for Atendimento IA.
 //   LLM_BASE_URL (default https://api.openai.com/v1)
 //   LLM_MODEL (default gpt-4o-mini)
+//   PAYMENT_PROVIDER (mercadopago|asaas|stub) + PAYMENT_API_KEY +
+//   PAYMENT_WEBHOOK_SECRET + PUBLIC_BASE_URL — mensalidade automática PIX.
+//   Sem provedor, a fatura usa PIX manual e nada é fingido como automático.
 
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
@@ -269,7 +272,26 @@ const server = Bun.serve({
     const path = decodeURIComponent(url.pathname);
 
     if (req.method === "GET" && path === "/healthz") {
-      return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY) });
+      return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY), paymentProvider: (process.env.PAYMENT_PROVIDER ?? "manual").toLowerCase() });
+    }
+
+    if (path === "/webhooks/pagamento") {
+      if (req.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405 });
+      let payload: any = {};
+      try { payload = await req.json(); } catch { /* corpo vazio/inválido */ }
+      // Mercado Pago: { data: { id } } · Asaas: { event, payment: { id } }
+      // Stub de teste: { chargeId, status } + header x-webhook-secret.
+      const chargeId = String(payload?.chargeId ?? payload?.data?.id ?? payload?.payment?.id ?? "");
+      const status = String(payload?.status ?? payload?.event ?? payload?.payment?.status ?? "");
+      const secret = req.headers.get("x-webhook-secret") ?? process.env.PAYMENT_WEBHOOK_SECRET ?? "";
+      const def: any = (Actions as any).paymentWebhook;
+      try {
+        const args = def.request.parse({ provider: process.env.PAYMENT_PROVIDER ?? "", chargeId, status, secret });
+        const result = await def.handler(buildCtx(randomUUID(), db), args);
+        return Response.json(def.response.parse(result));
+      } catch (e: any) {
+        return Response.json({ error: e?.message ? String(e.message) : "Webhook recusado." }, { status: 400 });
+      }
     }
 
     if (path === "/actions") {

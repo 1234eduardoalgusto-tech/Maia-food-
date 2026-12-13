@@ -30,6 +30,20 @@ aprovação do Eduardo antes de qualquer gasto.
 - [ ] Se contratar: definir `LLM_API_KEY`, `LLM_BASE_URL`, `LLM_MODEL`
       como variáveis do serviço. Nunca commitar a chave.
 
+## 4b. Mensalidade automática PIX (opcional — ativar quando tiver provedor)
+
+- [ ] Conta do provedor (Mercado Pago ou Asaas) no CNPJ do dono do MaiaFood,
+      para o dinheiro cair direto na conta/PJ dele.
+- [ ] Definir como variáveis do serviço (nunca commitar, nunca no painel):
+      `PAYMENT_PROVIDER=mercadopago` ou `asaas`, `PAYMENT_API_KEY=...`,
+      `PAYMENT_WEBHOOK_SECRET=...`, `PUBLIC_BASE_URL=https://maiafood.com.br`
+      e, no Asaas de teste, `PAYMENT_ENV=sandbox`.
+- [ ] Webhook do provedor apontando para `PUBLIC_BASE_URL/webhooks/pagamento`.
+- [ ] Sem provedor: a fatura usa PIX manual (chave PIX da plataforma no
+      Painel do Dono) e a tela avisa que a cobrança automática não está ativa.
+      Regra: vence dia 10, tolerância dias 11 e 12, bloqueio 00:00 do dia 13,
+      pagamento confirmado desbloqueia na hora.
+
 ## 5. Teste de fumaça (antes do DNS)
 
 - [ ] Abrir a URL da Railway no Chrome do celular e no computador.

@@ -412,6 +412,66 @@ await check("indique e ganhe: auto-indicação não vale e registro manual antig
   return `auto-indicação recusada (${err.slice(0, 40)}); manual R$ 5 entra no total`;
 });
 
+
+await check("mensalidade: fatura gerada com QR/copia-e-cola (provedor stub/manual) e loja grátis sem fatura", async () => {
+  const indicatedId = globalThis.__indicatedId;
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  const gen = await call("generateMonthlyInvoice", { storeId: indicatedId, referenceMonth: monthKey });
+  if (!gen.invoice || gen.feeCents !== 10000) throw new Error(`fatura esperada R$ 100: ${JSON.stringify(gen)}`);
+  if (!gen.invoice.pixCode || !gen.invoice.pixQrCode) throw new Error("fatura sem QR/copia-e-cola");
+  const due = new Date(now.getFullYear(), now.getMonth() + 1, 10);
+  const dueKey = `${due.getFullYear()}-${String(due.getMonth() + 1).padStart(2, "0")}-10`;
+  if (gen.invoice.dueDate !== dueKey) throw new Error(`vencimento ${gen.invoice.dueDate}, esperado ${dueKey}`);
+  globalThis.__billingInvoice = gen.invoice;
+  const again = await call("generateMonthlyInvoice", { storeId: indicatedId, referenceMonth: monthKey });
+  if (again.created || again.invoice.id !== gen.invoice.id) throw new Error("fatura duplicou no mesmo mês");
+  // loja grátis (sem vendas no mês) não gera fatura
+  const free = await call("createStore", { name: "Loja Gratis Mensalidade", email: `gratis-mens-${stamp}@exemplo.com`, taxId: "66677788899", whatsapp: `43922${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  globalThis.__freeStoreId = free.id;
+  const genFree = await call("generateMonthlyInvoice", { storeId: free.id, referenceMonth: monthKey });
+  if (genFree.invoice || genFree.feeCents !== 0) throw new Error(`loja grátis gerou fatura: ${JSON.stringify(genFree)}`);
+  // isolamento: a loja grátis não vê a fatura da outra
+  const other = await call("listInvoices", { storeId: free.id });
+  if (other.invoices.some((i) => i.id === gen.invoice.id)) throw new Error("fatura vazou para outra loja");
+  return `fatura #${gen.invoice.id} R$ 100 vence ${dueKey} provedor=${gen.invoice.provider}; grátis sem fatura; isolamento ok`;
+});
+
+await check("mensalidade: tolerância dias 11-12 aberta, 00:00 do dia 13 bloqueia, webhook pago desbloqueia", async () => {
+  const indicatedId = globalThis.__indicatedId;
+  const inv = globalThis.__billingInvoice;
+  const health = await (await fetch(`${BASE}/healthz`)).json();
+  const fmtDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const today = new Date();
+  // vencimento há 2 dias = hoje é dia 12 (tolerância): ainda aberta
+  const dueTolerance = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 2);
+  await call("saveInvoice", { id: inv.id, storeId: indicatedId, dueDate: fmtDate(dueTolerance), amountCents: inv.amountCents, status: "aberto", pixCode: inv.pixCode });
+  let list = await call("listInvoices", { storeId: indicatedId });
+  if (list.blocked) throw new Error("bloqueou na tolerância (dia 12)");
+  // vencimento há 3 dias = hoje é dia 13 (00:00 já passou): bloqueada
+  const dueBlock = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 3);
+  await call("saveInvoice", { id: inv.id, storeId: indicatedId, dueDate: fmtDate(dueBlock), amountCents: inv.amountCents, status: "aberto", pixCode: inv.pixCode });
+  list = await call("listInvoices", { storeId: indicatedId });
+  const mine = list.invoices.find((i) => i.id === inv.id);
+  if (!list.blocked || !mine.blocking || mine.status !== "atrasado") throw new Error(`dia 13 tinha que bloquear: ${JSON.stringify(list)}`);
+  const menu = await call("getMenu", { storeId: indicatedId });
+  const itemId2 = menu.categories.flatMap((c) => c.items)[0].id;
+  const err = await callExpectError("placeOrder", { storeId: indicatedId, customerName: "Cliente Bloqueio", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
+  if (!/bloqueada por mensalidade/i.test(err)) throw new Error(`pedido bloqueado com mensagem errada: ${err}`);
+  if (health.paymentProvider !== "stub") return `bloqueio dia 13 ok; webhook pulado (provedor=${health.paymentProvider}, rode com PAYMENT_PROVIDER=stub)`;
+  // segredo errado não libera
+  await callExpectError("paymentWebhook", { provider: "stub", chargeId: inv.providerChargeId, status: "paid", secret: "errado" });
+  // webhook pago (endpoint HTTP, como o provedor chama) libera na hora
+  const wh = await fetch(`${BASE}/webhooks/pagamento`, { method: "POST", headers: { "content-type": "application/json", "x-webhook-secret": process.env.PAYMENT_WEBHOOK_SECRET ?? "teste-webhook" }, body: JSON.stringify({ chargeId: inv.providerChargeId, status: "paid" }) });
+  const whBody = await wh.json().catch(() => ({}));
+  if (!wh.ok || !whBody.paid || whBody.blocked) throw new Error(`webhook não liberou: HTTP ${wh.status} ${JSON.stringify(whBody)}`);
+  list = await call("listInvoices", { storeId: indicatedId });
+  if (list.blocked || list.invoices.find((i) => i.id === inv.id).status !== "pago") throw new Error("fatura não ficou paga/desbloqueada");
+  const order = await call("placeOrder", { storeId: indicatedId, customerName: "Cliente Liberado", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
+  if (!order.orderId) throw new Error("pedido não voltou depois de pagar");
+  return "dia 12 aberta, dia 13 bloqueada, webhook pago desbloqueou e pedido voltou";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {
