@@ -2648,7 +2648,7 @@ export const Actions = {
   loginStore: defineAction({
     description: "Login do lojista: encontra a loja pelo e-mail, WhatsApp ou CPF/CNPJ e confere a senha (hash). Lojas antigas sem senha cadastrada entram só com o identificador e podem criar a senha no Perfil.",
     request: z.object({ identifier: z.string().trim().min(3).max(120), password: z.string().max(72).default("") }),
-    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), hasPassword: z.boolean() })) }),
+    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), hasPassword: z.boolean(), totalOrders: z.number() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const raw = args.identifier.trim();
@@ -2669,7 +2669,12 @@ export const Actions = {
         if (args.password && (await verifyPassword(args.password, s.passwordHash))) ok.push(s);
       }
       if (ok.length === 0) throw new Error("Senha incorreta para esta loja. Tente de novo ou use a recuperação de senha.");
-      return { stores: ok.map((s) => ({ id: s.id, name: s.name, slug: s.slug, hasPassword: Boolean(s.passwordHash) })) };
+      // totalOrders ajuda a distinguir cadastros duplicados com o mesmo nome
+      // na tela de escolha: a loja de verdade é a que tem pedidos/cardápio.
+      const allOrders = await db.select({ storeId: schema.orders.storeId }).from(schema.orders);
+      const countByStore = new Map<number, number>();
+      for (const o of allOrders) countByStore.set(o.storeId, (countByStore.get(o.storeId) ?? 0) + 1);
+      return { stores: ok.map((s) => ({ id: s.id, name: s.name, slug: s.slug, hasPassword: Boolean(s.passwordHash), totalOrders: countByStore.get(s.id) ?? 0 })) };
     },
   }),
 

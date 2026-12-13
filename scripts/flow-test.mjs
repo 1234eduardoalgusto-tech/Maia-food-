@@ -205,6 +205,19 @@ await check("despacho sem motoboy + loja confirma entregue", async () => {
   return `pedido #${d.orderId} saiu sem motoboy e foi entregue pela loja`;
 });
 
+await check("pedidos entregues/cancelados não somem da listagem nem do login", async () => {
+  const d = await call("placeOrder", { storeId, customerName: "Cliente Cancelado", customerPhone: "43999999999", address: "Rua Teste, 999", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] });
+  await call("updateOrderStatus", { orderId: d.orderId, status: "cancelado", refusalReason: "teste" });
+  const list = await call("listOrders", { storeId, limit: 200 });
+  const entregues = list.orders.filter((o) => o.status === "entregue").length;
+  const cancelados = list.orders.filter((o) => o.status === "cancelado" || o.status === "recusado").length;
+  if (entregues < 2 || cancelados < 1) throw new Error(`entregues=${entregues} cancelados=${cancelados} total=${list.orders.length}`);
+  const login = await call("loginStore", { identifier: `teste-deploy-${stamp}@exemplo.com`, password: "teste1234" });
+  const mine = login.stores.find((s) => s.id === storeId);
+  if (!mine || mine.totalOrders !== list.orders.length || !mine.slug) throw new Error(`login sem total de pedidos/link: ${JSON.stringify(mine)}`);
+  return `entregues=${entregues} cancelados=${cancelados} login totalOrders=${mine.totalOrders} slug=${mine.slug}`;
+});
+
 await check("automação WhatsApp: salvar, token nunca volta, aviso aceito/saiu (stub)", async () => {
   const before = await call("getWhatsAppAutomation", { storeId });
   if (before.connected) throw new Error("loja nova não podia nascer conectada");

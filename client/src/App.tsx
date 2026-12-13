@@ -866,7 +866,7 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [found, setFound] = useState<{ id: number; name: string }[]>([]);
+  const [found, setFound] = useState<{ id: number; name: string; slug: string; totalOrders: number }[]>([]);
   const [searching, setSearching] = useState(false);
   const [showRecovery, setShowRecovery] = useState(false);
   const [recoveryMsg, setRecoveryMsg] = useState("");
@@ -881,7 +881,7 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
     try {
       const r = await api.loginStore({ identifier: idf, password });
       if (r.stores.length === 1) { onEnter(r.stores[0]!.id); return; }
-      setFound(r.stores.map((s) => ({ id: s.id, name: s.name })));
+      setFound(r.stores.map((s) => ({ id: s.id, name: s.name, slug: s.slug, totalOrders: s.totalOrders })));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Não foi possível entrar agora. Tente de novo.");
     } finally { setSearching(false); }
@@ -933,10 +933,10 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
       </button>
       {found.length > 1 && (
         <div className="grid gap-2">
-          <p className="text-sm font-semibold">Achamos mais de uma loja com esse dado. Toque na sua para entrar:</p>
+          <p className="text-sm font-semibold">Achamos mais de uma loja com esse dado. Toque na sua para entrar — a loja de verdade é a do link que você divulga e que tem pedidos:</p>
           {found.map((s) => (
-            <button key={s.id} type="button" onClick={() => onEnter(s.id)} className="flex items-center justify-between rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left font-display font-bold">
-              {s.name} <ChevronRight size={18} className="text-[var(--dim)]" />
+            <button key={s.id} type="button" onClick={() => onEnter(s.id)} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left font-display font-bold">
+              <span>{s.name}<span className="block text-sm font-semibold text-[var(--dim)]">maiafood.com.br/{s.slug} · {s.totalOrders} pedido{s.totalOrders === 1 ? "" : "s"}</span></span> <ChevronRight size={18} className="shrink-0 text-[var(--dim)]" />
             </button>
           ))}
         </div>
@@ -2753,7 +2753,7 @@ function ImpressorasTab({ store }: { store: Store }) {
 function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => void }) {
   const storeId = store.id;
   const queryClient = useQueryClient();
-  const orders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 100 }), refetchInterval: 5000 });
+  const orders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000 });
   const customers = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
   const [dayFilter, setDayFilter] = useState<"hoje" | "ontem" | "agendados" | "todos">("hoje");
   const [view, setView] = useState<"quadro" | "saiu" | "entregue" | "cancelados" | "cozinha">("quadro");
@@ -3032,6 +3032,13 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   const listSaiu = inStatus(["saiu"]);
   const listEntregues = inStatus(["entregue"]);
   const listCancelados = inStatus(["cancelado", "recusado"]);
+  // Contadores Saiu/Entregues/Cancelados são TOTAIS da loja, sem filtro de
+  // dia/tipo/busca: pedido entregue ou cancelado nunca "some" atrás do
+  // filtro "Pedidos hoje" (queixa do Eduardo: entregou ~5 e o contador
+  // marcava zero). Tocar no contador limpa os filtros e mostra a lista toda.
+  const totalSaiu = all.filter((o) => o.status === "saiu").length;
+  const totalEntregues = all.filter((o) => o.status === "entregue").length;
+  const totalCancelados = all.filter((o) => o.status === "cancelado" || o.status === "recusado").length;
 
   // Indicadores de HOJE, calculados só dos pedidos reais da loja (sem pedido, sem número).
   const todayOrders = all.filter((o) => dayKeyOf(new Date(o.createdAt)) === todayK);
@@ -3253,14 +3260,14 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     <button key={key} type="button" onClick={() => setDayFilter(key)} aria-pressed={dayFilter === key} className={`rounded-xl px-3.5 py-2 font-display text-sm font-bold ${dayFilter === key ? "bg-[#2c3e50] text-white" : "border border-[var(--border)] bg-white text-[var(--dim)]"}`}>{label}</button>
   );
   const countChip = (key: typeof view, label: string, n: number, bg: string) => (
-    <button type="button" onClick={() => setView(view === key ? "quadro" : key)} aria-pressed={view === key} className="rounded-xl px-3.5 py-2 font-display text-sm font-black text-white" style={{ background: bg, opacity: view === key || view === "quadro" ? 1 : 0.55 }}>{label} ({n})</button>
+    <button type="button" onClick={() => { if (view === key) { setView("quadro"); } else { setDayFilter("todos"); setTypeFilter("todos"); setTextSearch(""); setView(key); } }} aria-pressed={view === key} className="rounded-xl px-3.5 py-2 font-display text-sm font-black text-white" style={{ background: bg, opacity: view === key || view === "quadro" ? 1 : 0.55 }}>{label} ({n})</button>
   );
 
   return (
     <section className="mt-5">
       {/* Topo: loja, status e botões rápidos */}
       <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-display text-2xl font-black leading-tight">{store.name}</h3>
+        <h3 className="font-display text-2xl font-black leading-tight">{store.name}<span className="block text-sm font-semibold text-[var(--dim)]">{link}</span></h3>
         <span className={`rounded-full px-3 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{store.isOpen ? "Aberto" : "Fechado"}</span>
         {newCount > 0 && <span className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm font-black text-white">{newCount} novo{newCount > 1 ? "s" : ""}</span>}
         <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : store.deliveryOpen })} className={`rounded-xl px-3.5 py-2 font-display text-sm font-black text-white ${store.isOpen ? "bg-red-600" : "bg-emerald-600"}`}>{store.isOpen ? "Fechar loja" : "Abrir loja"}</button>
@@ -3321,19 +3328,26 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
       <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Contadores de pedidos">
         <span className="font-display text-sm font-black">Recebidos ({colRecebidos.length}) · Aceitos ({colAceitos.length}) · Prontos ({colProntos.length})</span>
         <span className="flex flex-wrap gap-2 sm:ml-auto">
-          {countChip("saiu", "Saiu", listSaiu.length, "#3b9eff")}
-          {countChip("entregue", "Entregues", listEntregues.length, "#9333a6")}
-          {countChip("cancelados", "Cancelados", listCancelados.length, "#e05656")}
+          {countChip("saiu", "Saiu", totalSaiu, "#3b9eff")}
+          {countChip("entregue", "Entregues", totalEntregues, "#9333a6")}
+          {countChip("cancelados", "Cancelados", totalCancelados, "#e05656")}
         </span>
       </div>
-      <p className="mt-1 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar para o motoboy tira do quadro e soma em Saiu; quando o motoboy confirma a entrega, sai dos pedidos em andamento e fica só em Entregues. Toque num contador para ver a lista dele; toque de novo para voltar ao quadro.</p>
+      <p className="mt-1 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar para o motoboy tira do quadro e soma em Saiu; quando o motoboy confirma a entrega, sai dos pedidos em andamento e fica só em Entregues. Os contadores Saiu, Entregues e Cancelados são o total da loja, sem filtro de dia. Toque num contador para ver a lista dele; toque de novo para voltar ao quadro.</p>
 
       </>)}
 
       {error && <p role="alert" className="mt-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
+      {orders.isError && (
+        <div role="alert" className="mt-4 rounded-2xl border-2 border-red-300 bg-red-50 p-4">
+          <p className="font-display font-black text-red-700">Não consegui carregar os pedidos agora.</p>
+          <p className="mt-1 text-sm text-red-700">Os contadores podem estar desatualizados — nenhum pedido foi apagado. Confira a internet e tente de novo.</p>
+          <button type="button" onClick={() => void orders.refetch()} className="mt-3 rounded-xl bg-red-600 px-4 py-2.5 font-display text-sm font-black text-white">Tentar de novo</button>
+        </div>
+      )}
       {orders.isPending && <p className="mt-4 text-[var(--dim)]">Carregando pedidos…</p>}
-      {!orders.isPending && all.length === 0 && (
-        <p className="mt-6 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido aqui ainda. Quando um cliente pedir pelo cardápio — ou você lançar pelo PDV — o pedido aparece nesta tela.</p>
+      {!orders.isPending && !orders.isError && all.length === 0 && (
+        <p className="mt-6 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido nesta loja ainda ({link}). Quando um cliente pedir por esse link — ou você lançar pelo PDV — o pedido aparece nesta tela. Se você pediu por outro link/cadastro, o pedido fica naquela outra loja.</p>
       )}
 
       {!orders.isPending && view === "cozinha" && (
