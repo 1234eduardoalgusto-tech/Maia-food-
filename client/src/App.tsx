@@ -215,6 +215,12 @@ export function waIntlPhone(raw: string): string {
   return d;
 }
 
+/** Código de confirmação da entrega: últimos 4 dígitos do telefone do cliente. */
+export function deliveryCodeOf(phone: string): string {
+  const d = (phone ?? "").replace(/\D/g, "");
+  return d.length >= 4 ? d.slice(-4) : "";
+}
+
 /** Telefone brasileiro legível para mostrar na tela: (43) 98823-8587. */
 export function fmtPhoneBR(raw: string): string {
   let d = (raw ?? "").replace(/\D/g, "");
@@ -2767,6 +2773,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   const [printCopied, setPrintCopied] = useState(false);
   const [printTried, setPrintTried] = useState(false);
   const [waSheet, setWaSheet] = useState<Order | null>(null);
+  const [waSheetKind, setWaSheetKind] = useState<"pedido" | "saiu">("pedido");
   const [waSheetCopied, setWaSheetCopied] = useState(false);
   const [waSheetShowMsg, setWaSheetShowMsg] = useState(false);
   const [waSheetBlocked, setWaSheetBlocked] = useState(false);
@@ -2962,8 +2969,18 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar o pedido."),
   });
   const dispatch = useMutation({
-    mutationFn: async (args: { orderId: number; courierId: number }) => api.assignCourierAndDispatch(args),
-    onSuccess: () => { queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    mutationFn: async (args: { order: Order; courierId: number | null; courierName: string }) => api.assignCourierAndDispatch({ orderId: args.order.id, courierId: args.courierId }),
+    onSuccess: (_data, args) => {
+      queryClient.invalidateQueries({ queryKey: ["orders", storeId] });
+      queryClient.invalidateQueries({ queryKey: ["stores"] });
+      // Despachou (com ou sem motoboy): abre na hora o aviso de WhatsApp do
+      // cliente com a mensagem "seu pedido saiu para entrega" pronta. O botão
+      // continua no cartão do pedido em Saiu, para avisar de novo se precisar.
+      const num = waIntlPhone(args.order.customerPhone);
+      if (num.length === 12 || num.length === 13) {
+        openWaSheet({ ...args.order, status: "saiu", courier: args.courierName, courierId: args.courierId, dispatchedAt: new Date().toISOString() }, "saiu");
+      }
+    },
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível despachar o pedido."),
   });
   const saveCustPhone = useMutation({
@@ -3074,7 +3091,17 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   const printOrder = (order: Order) => { setPrintCopied(false); setPrintTried(false); setPrintView(order); };
 
   /** Mensagem completa do pedido para o WhatsApp DO CLIENTE (itens, total, status, pagamento, endereço). Fonte única: o cartão do pedido e a tela de envio usam o mesmo texto. */
-  const customerWaMessage = (order: Order): string => {
+  const customerWaMessage = (order: Order, kind: "pedido" | "saiu" = "pedido"): string => {
+    if (kind === "saiu") {
+      return [
+        `Olá, ${order.customerName.split(" ")[0]}! Aqui é da ${store.name}. 🛵`,
+        "",
+        `Seu pedido #${order.id} saiu para entrega${order.courier ? `, com o motoboy ${order.courier}` : ""}. Já já chega aí!`,
+        deliveryCodeOf(order.customerPhone) ? `Na entrega, informe o código de confirmação: *${deliveryCodeOf(order.customerPhone)}*` : "",
+        order.address ? `Entrega em: ${order.address}` : "",
+        `Total: ${fmt(order.totalCents)} — pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
+      ].filter((l) => l !== "").join("\n");
+    }
     const meta = ORDER_STATUS.find((s) => s.key === order.status)!;
     return [
       `Olá, ${order.customerName.split(" ")[0]}! Aqui é da ${store.name}.`,
@@ -3106,7 +3133,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
    * mostra o aviso com o link para copiar, e a folha de compartilhamento do
    * aparelho fica como caminho que não depende de link.
    */
-  const openWaSheet = (order: Order) => { setWaSheetCopied(false); setWaSheetShowMsg(false); setWaSheetBlocked(false); setWaSheetLinkCopied(false); setWaTrying(false); setWaNotice(null); setWaSheet(order); };
+  const openWaSheet = (order: Order, kind: "pedido" | "saiu" = "pedido") => { setWaSheetCopied(false); setWaSheetShowMsg(false); setWaSheetBlocked(false); setWaSheetLinkCopied(false); setWaTrying(false); setWaNotice(null); setWaSheetKind(kind); setWaSheet(order); };
 
   const renderCard = (order: Order) => {
     const meta = ORDER_STATUS.find((s) => s.key === order.status)!;
@@ -3153,15 +3180,19 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           Pagamento: <strong className="text-[var(--text)]">{order.paymentMethod}</strong>{order.paid ? " · pago" : " · a receber"}
           {order.changeForCents != null && <> · troco para {fmt(order.changeForCents)}</>}
           {order.courier && <><br />Motoboy: <strong className="text-[var(--text)]">{order.courier}</strong>{order.dispatchedAt && <> · saiu às {new Date(order.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</>}{order.deliveredAt && <> · entregue às {new Date(order.deliveredAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</>}</>}
+          {(order.status === "pronto" || order.status === "saiu") && deliveryCodeOf(order.customerPhone) && <><br />Código de confirmação da entrega: <strong className="font-display text-base tracking-[0.2em] text-[var(--text)]">{deliveryCodeOf(order.customerPhone)}</strong> <span>(últimos 4 dígitos do telefone do cliente — conferir na entrega)</span></>}
           {order.deliveryProblem && <><br /><span className="font-bold text-amber-700 dark:text-amber-300">Problema na entrega avisado pelo motoboy: {order.deliveryProblem}</span></>}
           {order.notes && <><br />Obs: {order.notes}</>}
         </p>
         <div className="mt-3 flex flex-wrap items-center gap-2">
-          {meta.next && (
+          {meta.next && order.status !== "pronto" && order.status !== "saiu" && (
             <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: meta.next! })} className={btnPrimary}>{meta.nextLabel}</button>
           )}
-          {order.status !== "entregue" && order.status !== "cancelado" && (
-            <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: "entregue" })} className={btnGhost}>Marcar Entregue</button>
+          {order.status === "saiu" && waCustValid && (
+            <button type="button" onClick={() => openWaSheet(order, "saiu")} className="inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 px-4 py-2.5 font-display font-bold text-white"><MessageCircle size={16} /> Avisar no WhatsApp do cliente</button>
+          )}
+          {(order.status === "novo" || order.status === "preparando" || order.status === "pronto" || order.status === "saiu") && (
+            <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: "entregue" })} className={order.status === "saiu" ? btnPrimary : btnGhost}>{order.status === "saiu" ? "Confirmar entregue" : "Marcar Entregue"}</button>
           )}
           {!order.paid && (
             <button type="button" disabled={setPaidCourier.isPending} onClick={() => setPaidCourier.mutate({ orderId: order.id, paid: true })} className={btnGhost}>Marcar Como Pago</button>
@@ -3190,8 +3221,9 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
                 <option value="">Escolher motoboy…</option>
                 {activeCouriers.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}
               </select>
-              <button type="button" disabled={dispatch.isPending || !(dispatchDraft[order.id] ?? "")} onClick={() => dispatch.mutate({ orderId: order.id, courierId: Number(dispatchDraft[order.id]) })} className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#14201b] px-4 py-2.5 font-display font-bold text-white disabled:opacity-50"><Bike size={16} /> Despachar para entrega</button>
-              {activeCouriers.length === 0 && <span className="text-xs font-semibold text-amber-700">Cadastre um motoboy em Configurações &gt; Motoboys para despachar para ele.</span>}
+              <button type="button" disabled={dispatch.isPending || !(dispatchDraft[order.id] ?? "")} onClick={() => dispatch.mutate({ order, courierId: Number(dispatchDraft[order.id]), courierName: activeCouriers.find((c) => c.id === Number(dispatchDraft[order.id]))?.name ?? "" })} className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#14201b] px-4 py-2.5 font-display font-bold text-white disabled:opacity-50"><Bike size={16} /> Despachar para entrega</button>
+              <button type="button" disabled={dispatch.isPending} onClick={() => dispatch.mutate({ order, courierId: null, courierName: "" })} className="inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 px-4 py-2.5 font-display font-bold text-white disabled:opacity-50"><Bike size={16} /> Saiu para entrega (sem motoboy)</button>
+              {activeCouriers.length === 0 && <span className="text-xs font-semibold text-amber-700">Sem motoboy cadastrado? Toque em “Saiu para entrega (sem motoboy)” — ou cadastre em Configurações &gt; Motoboys para despachar para ele.</span>}
             </>
           )}
           {order.status !== "cancelado" && order.status !== "recusado" && order.status !== "entregue" && (
@@ -3211,7 +3243,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   const columns: { key: string; title: string; headerCls: string; orders: Order[]; empty: string }[] = [
     { key: "recebidos", title: "RECEBIDOS", headerCls: "bg-[#f7c948] text-[#14201b]", orders: colRecebidos, empty: "Nenhum pedido novo agora." },
     { key: "aceitos", title: "ACEITOS / EM PREPARAÇÃO", headerCls: "bg-[#3b9eff] text-white", orders: colAceitos, empty: "Nada em preparação. Aceite um pedido recebido para ele vir para cá." },
-    { key: "prontos", title: "PRONTOS", headerCls: "bg-[#14201b] text-white", orders: colProntos, empty: "Nenhum pedido pronto. Daqui você despacha escolhendo o motoboy." },
+    { key: "prontos", title: "PRONTOS", headerCls: "bg-[#14201b] text-white", orders: colProntos, empty: "Nenhum pedido pronto. Daqui você despacha escolhendo o motoboy — ou sem motoboy, direto." },
   ];
   const viewList = view === "saiu" ? listSaiu : view === "entregue" ? listEntregues : listCancelados;
   const viewTitle = view === "saiu" ? "Saiu para entrega" : view === "entregue" ? "Entregues (histórico)" : "Cancelados e recusados";
@@ -3433,7 +3465,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
 
       {waSheet && (() => {
         const num = waIntlPhone(waSheet.customerPhone);
-        const msg = customerWaMessage(waSheet);
+        const msg = customerWaMessage(waSheet, waSheetKind);
         const waHref = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
         return (
           <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/60 sm:items-center sm:p-4" role="dialog" aria-modal="true" aria-label={`Enviar o pedido ${waSheet.id} no WhatsApp do cliente`}>
@@ -3445,7 +3477,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
                 </button>
               </div>
               <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">
-                Vai para <strong>{waSheet.customerName}</strong> no WhatsApp <strong>{fmtPhoneBR(waSheet.customerPhone)}</strong> (número +{num}), com a mensagem do pedido já pronta.
+                Vai para <strong>{waSheet.customerName}</strong> no WhatsApp <strong>{fmtPhoneBR(waSheet.customerPhone)}</strong> (número +{num}), com {waSheetKind === "saiu" ? "o aviso “seu pedido saiu para entrega”" : "a mensagem do pedido"} já pronto.
               </p>
               {waNotice && (
                 <p role="status" className={`mt-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${waNotice.kind === "ok" ? "bg-emerald-50 text-emerald-900" : "bg-amber-50 text-amber-900"}`}>{waNotice.text}</p>
@@ -5970,6 +6002,11 @@ export function OrderTracking({ orderId, phone }: { orderId: number; phone: stri
           <Bike size={18} /> Seu pedido saiu para entrega!{data.courierName ? ` Motoboy: ${data.courierName}.` : ""}{data.dispatchedAt ? ` Saiu às ${new Date(data.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.` : ""}
         </p>
       )}
+      {data.status === "saiu" && data.deliveryCode && (
+        <p role="status" className="mt-2 rounded-xl bg-[var(--gold)] px-3 py-2.5 text-center font-display text-sm font-black text-black">
+          Informe este código ao motoboy na entrega: <span className="text-xl tracking-[0.3em]">{data.deliveryCode}</span>
+        </p>
+      )}
       {finalBad ? (
         <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 font-semibold text-red-700 dark:bg-red-950 dark:text-red-200">Pedido {data.status === "recusado" ? "recusado" : "cancelado"} pela loja.{data.refusalReason ? ` Motivo: ${data.refusalReason}` : ""}</p>
       ) : (
@@ -6081,6 +6118,7 @@ function CourierDeliveryCard({ delivery, session, first, position, total, onMove
           ? <>Já pago no {delivery.paymentMethod} — nada a receber</>
           : <>Receber {fmt(delivery.totalCents)} · {delivery.paymentMethod}{delivery.changeForCents != null && delivery.changeForCents > 0 ? ` · troco para ${fmt(delivery.changeForCents)}` : ""}</>}
       </p>
+      {delivery.deliveryCode && <p className="mt-2 rounded-xl bg-[var(--gold)] px-3 py-2 text-center font-display text-sm font-black text-black">Código de confirmação: <span className="text-xl tracking-[0.3em]">{delivery.deliveryCode}</span><span className="block text-xs font-bold">Confira com o cliente na entrega (últimos 4 dígitos do telefone dele).</span></p>}
       {delivery.deliveryProblem && <p role="status" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-bold text-amber-900 dark:bg-amber-950 dark:text-amber-100">Problema avisado para a loja: {delivery.deliveryProblem}</p>}
       <div className="mt-3 grid grid-cols-3 gap-2">
         {phoneDigits

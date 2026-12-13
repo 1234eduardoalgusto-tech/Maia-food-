@@ -1702,6 +1702,12 @@ export function phonesMatch(a: string, b: string): boolean {
   return short.length >= 8 && long.endsWith(short);
 }
 
+/** Código de confirmação da entrega: últimos 4 dígitos do telefone do cliente. */
+export function deliveryCodeOf(phone: string): string {
+  const d = (phone ?? "").replace(/\D/g, "");
+  return d.length >= 4 ? d.slice(-4) : "";
+}
+
 export const Actions = {
 
   ownerLogin: defineAction({
@@ -1866,7 +1872,7 @@ export const Actions = {
   getOrderStatus: defineAction({
     description: "Acompanhamento do pedido pelo cliente: retorna o status atual do pedido (conferindo o telefone do pedido) para a tela de acompanhamento em tempo real.",
     request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().max(30).default("") }),
-    response: z.object({ id: z.number(), status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), dispatchedAt: z.string().nullable(), deliveredAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
+    response: z.object({ id: z.number(), status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), deliveryCode: z.string(), dispatchedAt: z.string().nullable(), deliveredAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
@@ -1875,7 +1881,7 @@ export const Actions = {
       const store = await requireStore(db, order.storeId);
       const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
       const [review] = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.orderId, order.id));
-      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
+      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", deliveryCode: deliveryCodeOf(order.customerPhone), dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
     },
   }),
 
@@ -4142,18 +4148,22 @@ export const Actions = {
   }),
 
   assignCourierAndDispatch: defineAction({
-    description: "Despacha um pedido para um motoboy cadastrado da loja: o pedido vira 'Saiu para entrega', guarda motoboy e horário de saída, e aparece na hora na tela do motoboy.",
-    request: z.object({ orderId: z.number().int().positive(), courierId: z.number().int().positive() }),
+    description: "Despacha um pedido: com courierId, para um motoboy cadastrado da loja (aparece na hora na tela dele); sem courierId (null), a loja despacha direto, sem motoboy cadastrado. Nos dois casos o pedido vira 'Saiu para entrega' com horário de saída, o cliente vê no acompanhamento, e a loja pode confirmar 'Entregue' manualmente depois.",
+    request: z.object({ orderId: z.number().int().positive(), courierId: z.number().int().positive().nullable().default(null) }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
-      const [courier] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, args.courierId));
-      if (!courier || courier.storeId !== order.storeId) throw new Error("Motoboy não encontrado nesta loja.");
-      if (!courier.active) throw new Error("Este motoboy está desativado. Ative o cadastro dele em Configurações > Motoboys para despachar.");
       if (order.status !== "novo" && order.status !== "preparando" && order.status !== "pronto") throw new Error("Só dá para despachar pedido Recebido, Em preparação ou Pronto.");
-      await db.update(schema.orders).set({ status: "saiu", courierId: courier.id, courier: courier.name, dispatchedAt: new Date(), deliveryProblem: "" }).where(eq(schema.orders.id, args.orderId));
+      if (args.courierId === null) {
+        await db.update(schema.orders).set({ status: "saiu", courierId: null, courier: "", dispatchedAt: new Date(), deliveryProblem: "" }).where(eq(schema.orders.id, args.orderId));
+      } else {
+        const [courier] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, args.courierId));
+        if (!courier || courier.storeId !== order.storeId) throw new Error("Motoboy não encontrado nesta loja.");
+        if (!courier.active) throw new Error("Este motoboy está desativado. Ative o cadastro dele em Configurações > Motoboys para despachar.");
+        await db.update(schema.orders).set({ status: "saiu", courierId: courier.id, courier: courier.name, dispatchedAt: new Date(), deliveryProblem: "" }).where(eq(schema.orders.id, args.orderId));
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -4190,7 +4200,7 @@ export const Actions = {
       deliveries: z.array(z.object({
         id: z.number(), customerName: z.string(), customerPhone: z.string(), address: z.string(), notes: z.string(),
         paymentMethod: z.string(), changeForCents: z.number().nullable(), totalCents: z.number(), paid: z.boolean(),
-        dispatchedAt: z.string().nullable(), deliveryProblem: z.string(),
+        dispatchedAt: z.string().nullable(), deliveryProblem: z.string(), deliveryCode: z.string(),
         lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })),
       })),
     }),
@@ -4205,7 +4215,7 @@ export const Actions = {
       const deliveries = rows.filter((o) => o.status === "saiu").map((o) => ({
         id: o.id, customerName: o.customerName, customerPhone: o.customerPhone, address: o.address, notes: o.notes ?? "",
         paymentMethod: o.paymentMethod, changeForCents: o.changeForCents, totalCents: o.totalCents, paid: o.paid ?? false,
-        dispatchedAt: o.dispatchedAt ? o.dispatchedAt.toISOString() : null, deliveryProblem: o.deliveryProblem ?? "",
+        dispatchedAt: o.dispatchedAt ? o.dispatchedAt.toISOString() : null, deliveryProblem: o.deliveryProblem ?? "", deliveryCode: deliveryCodeOf(o.customerPhone),
         lines: allLines.filter((l) => l.orderId === o.id).map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })),
       }));
       return { courierName: courier.name, storeName: store.name, deliveredTodayCount, deliveries };

@@ -188,6 +188,23 @@ await check("motoboy: cadastro, login, despacho e entrega", async () => {
   return `motoboy #${courierId}; cliente viu saiu (+55) e entregue com horário`;
 });
 
+await check("despacho sem motoboy + loja confirma entregue", async () => {
+  const d = await call("placeOrder", {
+    storeId, customerName: "Cliente Sem Motoboy", customerPhone: "43999999999",
+    address: "Rua Teste, 456", paymentMethod: "Pix",
+    lines: [{ itemId, qty: 1 }],
+  });
+  await call("updateOrderStatus", { orderId: d.orderId, status: "preparando" });
+  await call("updateOrderStatus", { orderId: d.orderId, status: "pronto" });
+  await call("assignCourierAndDispatch", { orderId: d.orderId, courierId: null });
+  const saiu = await call("getOrderStatus", { orderId: d.orderId, phone: "43999999999" });
+  if (saiu.status !== "saiu" || !saiu.dispatchedAt || saiu.courierName !== "" || saiu.deliveryCode !== "9999") throw new Error(`cliente tinha que ver saiu sem motoboy + código 9999: ${JSON.stringify(saiu)}`);
+  await call("updateOrderStatus", { orderId: d.orderId, status: "entregue" });
+  const entregue = await call("getOrderStatus", { orderId: d.orderId, phone: "43999999999" });
+  if (entregue.status !== "entregue" || !entregue.deliveredAt) throw new Error(`loja tinha que confirmar entregue: ${JSON.stringify(entregue)}`);
+  return `pedido #${d.orderId} saiu sem motoboy e foi entregue pela loja`;
+});
+
 await check("getViewerSession vazio fora da Muse (esperado)", async () => {
   const d = await call("getViewerSession", {});
   if (d.storeId || d.courierId) throw new Error("sessão de conta não deveria existir fora da Muse");
