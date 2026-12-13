@@ -205,6 +205,33 @@ await check("despacho sem motoboy + loja confirma entregue", async () => {
   return `pedido #${d.orderId} saiu sem motoboy e foi entregue pela loja`;
 });
 
+await check("automação WhatsApp: salvar, token nunca volta, aviso aceito/saiu (stub)", async () => {
+  const before = await call("getWhatsAppAutomation", { storeId });
+  if (before.connected) throw new Error("loja nova não podia nascer conectada");
+  const noCred = await call("testWhatsAppAutomation", { storeId });
+  if (noCred.ok || !/Não conectado/.test(noCred.message)) throw new Error(`sem credenciais tinha que ser honesto: ${JSON.stringify(noCred)}`);
+  const saved = await call("saveWhatsAppAutomation", { storeId, enabled: true, phoneNumberId: "123456789012345", accessToken: "token-de-teste-nao-real", clearToken: false, outExtraText: "Pedido saiu p/ entrega", robotMode: "ia" });
+  if (!saved.connected) throw new Error("salvar com credenciais tinha que conectar");
+  const cfg = await call("getWhatsAppAutomation", { storeId });
+  if (!cfg.enabled || !cfg.hasToken || !cfg.connected || cfg.robotMode !== "ia" || cfg.outExtraText !== "Pedido saiu p/ entrega") throw new Error(`config inesperada: ${JSON.stringify(cfg)}`);
+  if (JSON.stringify(cfg).includes("token-de-teste")) throw new Error("token vazou na resposta");
+  const stores = await call("listStores", {});
+  if (JSON.stringify(stores).includes("token-de-teste")) throw new Error("token vazou no listStores");
+  const test = await call("testWhatsAppAutomation", { storeId });
+  if (!test.message) throw new Error("teste de conexão sem mensagem");
+  // Com WHATSAPP_API_STUB=1 no servidor, o aviso é enviado de verdade pelo
+  // caminho do código (stub da Graph API); sem stub, a falha é registrada
+  // e o pedido segue — nos dois casos o fluxo não trava.
+  const d = await call("placeOrder", { storeId, customerName: "Cliente WhatsApp", customerPhone: "43999999999", address: "Rua Teste, 789", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] });
+  const accepted = await call("updateOrderStatus", { orderId: d.orderId, status: "preparando" });
+  if (!accepted.whatsappNotice) throw new Error("aceitar tinha que tentar avisar no WhatsApp");
+  await call("updateOrderStatus", { orderId: d.orderId, status: "pronto" });
+  const dispatched = await call("assignCourierAndDispatch", { orderId: d.orderId, courierId: null });
+  if (!dispatched.whatsappNotice) throw new Error("despachar tinha que tentar avisar no WhatsApp");
+  const cfg2 = await call("getWhatsAppAutomation", { storeId });
+  return `teste="${test.message.slice(0, 40)}" aceito="${accepted.whatsappNotice.slice(0, 50)}" saiu="${dispatched.whatsappNotice.slice(0, 50)}" ultimo="${cfg2.lastEvent.slice(0, 60)}"`;
+});
+
 await check("getViewerSession vazio fora da Muse (esperado)", async () => {
   const d = await call("getViewerSession", {});
   if (d.storeId || d.courierId) throw new Error("sessão de conta não deveria existir fora da Muse");

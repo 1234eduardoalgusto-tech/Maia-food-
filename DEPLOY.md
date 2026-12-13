@@ -35,6 +35,23 @@ aprovação do Eduardo antes de qualquer gasto.
   A sessão dura 30 dias neste aparelho; trocar a variável invalida as
   sessões antigas.
 
+## 3c. Automação WhatsApp (API oficial da Meta, por loja)
+
+- Cada loja conecta o próprio número em Configurações > Automação
+  WhatsApp: Phone Number ID + token da conta Business verificada na Meta.
+  O token fica só no servidor (banco da loja) e nunca volta para a tela.
+- Com interruptor ligado e credenciais salvas, aceitar o pedido e
+  despachar enviam o aviso automático ao cliente (Graph API
+  `/{phone-number-id}/messages`). Sem conexão, nada é fingido: vale o
+  botão manual de WhatsApp no pedido. Falha de envio é registrada na
+  tela da automação e na Saúde do Sistema, sem travar o pedido.
+- Custo das mensagens é da Meta (~R$ 0,035/msg de utilidade no Brasil),
+  cobrado na conta Business da loja. Fora da janela de 24h a Meta pode
+  exigir template de utilidade aprovado — se o envio for recusado, o
+  motivo aparece no último evento da tela.
+- `WHATSAPP_API_STUB=1` existe só para teste local (simula a Graph API);
+  nunca definir em produção.
+
 ## 4. IA externa (opcional — decidir antes ou depois)
 
 - [ ] Decidir: publicar com Atendimento IA em fallback (sem custo) ou

@@ -4457,6 +4457,72 @@ function PauseTab({ storeId, menu, loading }: { storeId: number; menu: Menu | un
 
 type ConfigSub = "gerais" | "opcionais" | "logo" | "redes" | "usuarios" | "motoboys" | "horarios" | "agendamento" | "descontos" | "taxa" | "pagamento" | "multicidades" | "ifood" | "food99" | "entregas99" | "api" | "automacao" | "nota" | "bloquear" | "mapamesas";
 
+function WhatsAppAutomationSettings({ store, onNavigate }: { store: Store; onNavigate?: (t: PanelScreen) => void }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["wa-automation", store.id], queryFn: () => api.getWhatsAppAutomation({ storeId: store.id }) });
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [phoneNumberId, setPhoneNumberId] = useState<string | null>(null);
+  const [token, setToken] = useState("");
+  const [outExtraText, setOutExtraText] = useState<string | null>(null);
+  const [robotMode, setRobotMode] = useState<"maiafood" | "ia" | null>(null);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const d = q.data;
+  const curEnabled = enabled ?? d?.enabled ?? false;
+  const curPhoneId = phoneNumberId ?? d?.phoneNumberId ?? "";
+  const curExtra = outExtraText ?? d?.outExtraText ?? "";
+  const curRobot = robotMode ?? d?.robotMode ?? "maiafood";
+  const inv = () => qc.invalidateQueries({ queryKey: ["wa-automation", store.id] });
+  const save = useMutation({
+    mutationFn: () => api.saveWhatsAppAutomation({ storeId: store.id, enabled: curEnabled, phoneNumberId: curPhoneId.trim(), accessToken: token.trim(), clearToken: false, outExtraText: curExtra.trim(), robotMode: curRobot }),
+    onSuccess: (r) => { setToken(""); setErr(""); setMsg(r.connected ? "Salvo e conectado: os avisos de pedido aceito e saiu para entrega vão automáticos." : "Salvo. Ainda não conectado — confira o interruptor, o Phone Number ID e o token."); inv(); },
+    onError: (e) => { setMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível salvar a automação."); },
+  });
+  const test = useMutation({
+    mutationFn: () => api.testWhatsAppAutomation({ storeId: store.id }),
+    onSuccess: (r) => { setErr(""); setMsg(r.message); inv(); },
+    onError: (e) => { setMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível testar a conexão."); },
+  });
+  if (q.isLoading) return <p className="text-sm text-[var(--dim)]">Carregando automação…</p>;
+  return (
+    <div className="space-y-3">
+      <div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+        <h4 className="font-display text-lg font-black">Automação via API oficial WhatsApp</h4>
+        <p className="mt-1">Com a API oficial conectada, o MaiaFood envia sozinho o status do pedido para o cliente: <strong>pedido aceito</strong> (com link de acompanhamento, itens, total e pagamento) e <strong>saiu para entrega</strong> (com o código de confirmação). É o modo mais seguro e estável.</p>
+        <p className="mt-2">É necessário ter uma <strong>conta Business verificada na Meta</strong> e o número da loja ligado nela.</p>
+        <p className="mt-2"><strong>Custo:</strong> as mensagens são cobradas diretamente pela Meta, cerca de <strong>R$ 0,035 por mensagem</strong> de aviso (utilidade). Sem conexão, nada é enviado automaticamente — o botão manual de WhatsApp no pedido continua funcionando.</p>
+        <p className={`mt-3 rounded-xl px-3 py-2 font-semibold ${d?.connected ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>{d?.connected ? "✅ WhatsApp conectado. As atualizações dos pedidos serão enviadas automaticamente para seus clientes." : "⚠️ Não conectado ainda. Preencha os dados abaixo, salve e teste a conexão."}</p>
+        <div className="mt-3 space-y-3">
+          <div><label htmlFor="wa-phone-id" className={labelCls}>Phone Number ID (ID do número na Meta)</label><input id="wa-phone-id" {...FIELDS.saveWhatsAppAutomation.phoneNumberId} className={inputCls} value={curPhoneId} onChange={(e) => setPhoneNumberId(e.target.value)} placeholder="Ex.: 123456789012345" inputMode="numeric" /></div>
+          <div><label htmlFor="wa-token" className={labelCls}>Token de acesso da API oficial</label><input id="wa-token" type="password" autoComplete="off" className={inputCls} value={token} onChange={(e) => setToken(e.target.value)} placeholder={d?.hasToken ? "Token já salvo — deixe vazio para manter" : "Cole o token gerado na Meta"} /><p className="mt-1 text-xs text-[var(--dim)]">O token fica guardado só no servidor e nunca aparece de volta na tela.</p></div>
+          <div><label htmlFor="wa-extra" className={labelCls}>Texto extra na mensagem de “Pedido saiu p/ entrega”</label><input id="wa-extra" {...FIELDS.saveWhatsAppAutomation.outExtraText} className={inputCls} value={curExtra} onChange={(e) => setOutExtraText(e.target.value)} placeholder="Ex.: Pedido saiu p/ entrega" /></div>
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3">
+            <span className="font-semibold">Quero usar a automação WhatsApp</span>
+            <input type="checkbox" checked={curEnabled} onChange={(e) => setEnabled(e.target.checked)} className="h-6 w-6 shrink-0 accent-emerald-600" aria-label="Quero usar a automação WhatsApp" />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" disabled={save.isPending} onClick={() => { setMsg(""); setErr(""); save.mutate(); }} className={`${btnPrimary} disabled:opacity-50`}>{save.isPending ? "Salvando…" : "Salvar"}</button>
+            <button type="button" disabled={test.isPending} onClick={() => { setMsg(""); setErr(""); test.mutate(); }} className={`${btnGhost} disabled:opacity-50`}>{test.isPending ? "Testando…" : "Testar conexão"}</button>
+          </div>
+          {d?.lastEvent && <p className="text-xs text-[var(--dim)]">Último evento: {d.lastEvent}</p>}
+        </div>
+      </div>
+      <div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+        <h4 className="font-display text-lg font-black">Robô de atendimento</h4>
+        <p className="mt-1">Escolha quem responde o cliente no atendimento:</p>
+        <div className="mt-3 space-y-2">
+          <button type="button" onClick={() => setRobotMode("maiafood")} className={`w-full rounded-xl px-4 py-3 text-left font-display font-bold ${curRobot === "maiafood" ? "bg-emerald-600 text-white" : "border border-[var(--border)] bg-white"}`}>Robô MaiaFood (gratuito)<span className="block text-xs font-semibold opacity-80">Respostas básicas: horário, taxa, sugestão do cardápio e status do pedido.</span></button>
+          <button type="button" onClick={() => setRobotMode("ia")} className={`w-full rounded-xl px-4 py-3 text-left font-display font-bold ${curRobot === "ia" ? "bg-[#7c3aed] text-white" : "border border-[var(--border)] bg-white"}`}>Robô IA (adicional R$ 49,90/mês)<span className="block text-xs font-semibold opacity-80">Atendimento inteligente completo, monta o pedido pela conversa. A escolha fica salva; a cobrança do adicional é combinada com o MaiaFood, nada é cobrado sem aviso.</span></button>
+        </div>
+        <button type="button" disabled={save.isPending} onClick={() => { setMsg(""); setErr(""); save.mutate(); }} className={`${btnPrimary} mt-3 disabled:opacity-50`}>{save.isPending ? "Salvando…" : "Salvar robô escolhido"}</button>
+        {onNavigate && <button type="button" onClick={() => onNavigate("atendimento")} className={`${btnGhost} mt-3 ml-2`}>Abrir Atendimento IA</button>}
+      </div>
+      {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}
+      {msg && <p role="status" className="text-sm font-semibold text-emerald-600">{msg}</p>}
+    </div>
+  );
+}
+
 function MotoboysSettings({ store }: { store: Store }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["couriers", store.id], queryFn: () => api.listCouriers({ storeId: store.id }) });
@@ -4721,10 +4787,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
           <p><strong>API aberta em preparação.</strong> A chave de API e os webhooks entram quando a integração oficial estiver liberada para a plataforma.</p>
           <p className="mt-2 text-[var(--dim)]">O ID da loja no Maia Food é <strong>{store.slug}</strong> — é ele que identifica sua loja no link do cardápio e nas integrações.</p>
         </div>)}
-        {sub === "automacao" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
-          <p>As mensagens para clientes ficam em <strong>Disparos WhatsApp</strong>, em 4 passos, com consentimento dos clientes. Automação automática (aniversário, cliente sumido) depende da API oficial do WhatsApp.</p>
-          {navBtn("disparos", "Abrir Disparos WhatsApp")}
-        </div>)}
+        {sub === "automacao" && <WhatsAppAutomationSettings store={store} onNavigate={onNavigate} />}
         {sub === "nota" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
           <p><strong>Emissão de nota fiscal ainda não configurada.</strong> Ela depende de um emissor fiscal contratado pela loja (certificado digital e credenciais do emissor).</p>
           <p className="mt-2 text-[var(--dim)]">Quando o emissor estiver contratado, esta tela guarda as credenciais dele. Nenhuma nota é emitida automaticamente por enquanto.</p>

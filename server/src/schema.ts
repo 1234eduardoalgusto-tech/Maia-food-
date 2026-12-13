@@ -49,6 +49,14 @@ export const stores = sqliteTable("stores", {
   approvalReason: text("approval_reason").notNull().default(""),
   showCourierName: integer("show_courier_name", { mode: "boolean" }).notNull().default(true),
   aiSupportEnabled: integer("ai_support_enabled", { mode: "boolean" }).notNull().default(true),
+  // Automação WhatsApp (API oficial da Meta), por loja. O token fica SÓ no
+  // servidor: nunca entra no storeShape nem em nenhuma resposta ao cliente.
+  waAutomationEnabled: integer("wa_automation_enabled", { mode: "boolean" }).notNull().default(false),
+  waPhoneNumberId: text("wa_phone_number_id").notNull().default(""),
+  waAccessToken: text("wa_access_token").notNull().default(""),
+  waOutExtraText: text("wa_out_extra_text").notNull().default(""),
+  waRobotMode: text("wa_robot_mode", { enum: ["maiafood", "ia"] }).notNull().default("maiafood"),
+  waLastEvent: text("wa_last_event").notNull().default(""),
   aiWelcomeMessage: text("ai_welcome_message").notNull().default(""),
   aiHandoffRules: text("ai_handoff_rules").notNull().default(""),
   loyaltyPointsMode: text("loyalty_points_mode", { enum: ["por_real", "fixo"] }).notNull().default("por_real"),
@@ -156,6 +164,8 @@ export const orders = sqliteTable("orders", {
   dispatchedAt: integer("dispatched_at", { mode: "timestamp_ms" }),
   deliveredAt: integer("delivered_at", { mode: "timestamp_ms" }),
   deliveryProblem: text("delivery_problem").notNull().default(""),
+  waAcceptedNotifiedAt: integer("wa_accepted_notified_at", { mode: "timestamp_ms" }),
+  waDispatchedNotifiedAt: integer("wa_dispatched_notified_at", { mode: "timestamp_ms" }),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 

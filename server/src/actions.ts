@@ -1708,6 +1708,105 @@ export function deliveryCodeOf(phone: string): string {
   return d.length >= 4 ? d.slice(-4) : "";
 }
 
+
+/* -------- Automação WhatsApp: API oficial da Meta (por loja) --------
+   O lojista conecta o número da loja dele (Phone Number ID + token da
+   conta Business verificada na Meta) em Configurações > Automação
+   WhatsApp. O token fica só no servidor (coluna wa_access_token) e nunca
+   é devolvido em nenhuma resposta. Sem interruptor ligado ou sem
+   credenciais, nada é enviado nem fingido: o botão manual de WhatsApp no
+   pedido continua sendo o caminho. Falha de envio nunca trava o pedido —
+   fica registrada em wa_last_event da loja e num evento de Saúde do
+   Sistema. WHATSAPP_API_STUB=1 (só teste local) simula a Graph API. */
+export function waIntlPhoneServer(raw: string): string {
+  let d = (raw ?? "").replace(/\D/g, "");
+  if (d.length === 10 || d.length === 11) d = `55${d}`;
+  return d;
+}
+function brlText(cents: number): string {
+  return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+export function buildWaOrderMessage(kind: "aceito" | "saiu", store: typeof schema.stores.$inferSelect, order: typeof schema.orders.$inferSelect, lines: { itemName: string; qty: number; unitPriceCents: number }[]): string {
+  const base = (envVar("PUBLIC_BASE_URL") || "https://maiafood.com.br").replace(/\/$/, "");
+  const estimate = order.orderType === "retirada" ? store.prepTimeMin : store.deliveryTimeMin;
+  const parts: string[] = [];
+  if (kind === "aceito") {
+    parts.push(`Pedido ${store.name} aceito! ✅`);
+    parts.push(`Link p/ acompanhar status:\n${base}/${store.slug}`);
+    parts.push(`Pedido: #${order.id}`);
+    parts.push(`Tipo: ${order.orderType === "retirada" ? "Retirada" : "Delivery"}`);
+    if (estimate > 0) parts.push(`Estimativa: ${estimate} minutos`);
+    parts.push("------------------------------");
+    for (const l of lines) parts.push(`➡️ ${l.qty}x ${l.itemName} ${brlText(l.qty * l.unitPriceCents)}`);
+    parts.push("------------------------------");
+    parts.push(`Itens: ${brlText(order.subtotalCents)}`);
+    if (order.discountCents > 0) parts.push(`Desconto: ${brlText(order.discountCents)}`);
+    parts.push(`Entrega: ${order.deliveryFeeCents > 0 ? brlText(order.deliveryFeeCents) : "grátis"}`);
+    parts.push(`TOTAL: ${brlText(order.totalCents)}`);
+    parts.push("------------------------------");
+    parts.push(`Pagamento: ${order.paymentMethod}${order.paid ? " (pago)" : ""}`);
+    if (order.changeForCents) parts.push(`Troco para: ${brlText(order.changeForCents)}`);
+  } else {
+    parts.push(`O seu pedido acaba de sair para entrega! 🛵`);
+    parts.push(`Pedido #${order.id} — ${store.name}`);
+    parts.push(`Acompanhe: ${base}/${store.slug}`);
+    if (order.courier) parts.push(`Motoboy: ${order.courier}`);
+    const code = deliveryCodeOf(order.customerPhone);
+    if (code) parts.push(`Na entrega, informe o código de confirmação: *${code}*`);
+    if ((store.waOutExtraText ?? "").trim()) parts.push(store.waOutExtraText.trim());
+  }
+  return parts.join("\n");
+}
+
+async function waGraphFetch(store: typeof schema.stores.$inferSelect, path: string, init: { method: string; body?: unknown }): Promise<any> {
+  if (envVar("WHATSAPP_API_STUB") === "1") return { stub: true, messages: [{ id: "wamid.stub" }], display_phone_number: "+55 00 00000-0000", verified_name: store.name };
+  const res = await fetch(`https://graph.facebook.com/v21.0/${path}`, {
+    method: init.method,
+    headers: { "content-type": "application/json", authorization: `Bearer ${store.waAccessToken}` },
+    body: init.body ? JSON.stringify(init.body) : undefined,
+  });
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data?.error?.message || `Graph API respondeu HTTP ${res.status}`);
+  return data;
+}
+
+/** Envia o aviso automático (aceito/saiu) se a loja conectou a API oficial.
+ *  Nunca lança: devolve um texto de estado para a tela e registra falha. */
+async function notifyCustomerWhatsApp(db: Db, orderId: number, kind: "aceito" | "saiu"): Promise<string> {
+  try {
+    const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, orderId));
+    if (!order) return "";
+    const store = await requireStore(db, order.storeId);
+    if (!store.waAutomationEnabled) return "Automação WhatsApp desligada nesta loja — use o botão manual de WhatsApp no pedido.";
+    if (!store.waPhoneNumberId.trim() || !store.waAccessToken.trim()) return "Automação WhatsApp não conectada (falta Phone Number ID/token) — use o botão manual de WhatsApp no pedido.";
+    if (kind === "aceito" && order.waAcceptedNotifiedAt) return "Cliente já avisado automaticamente (pedido aceito).";
+    if (kind === "saiu" && order.waDispatchedNotifiedAt) return "Cliente já avisado automaticamente (saiu para entrega).";
+    const to = waIntlPhoneServer(order.customerPhone);
+    if (to.length < 12) return "Cliente sem WhatsApp válido no pedido — aviso automático não enviado.";
+    const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id)).orderBy(asc(schema.orderItems.id));
+    const text = buildWaOrderMessage(kind, store, order, lines);
+    await waGraphFetch(store, `${store.waPhoneNumberId.trim()}/messages`, {
+      method: "POST",
+      body: { messaging_product: "whatsapp", recipient_type: "individual", to, type: "text", text: { body: text } },
+    });
+    const now = new Date();
+    await db.update(schema.orders).set(kind === "aceito" ? { waAcceptedNotifiedAt: now } : { waDispatchedNotifiedAt: now }).where(eq(schema.orders.id, order.id));
+    const label = kind === "aceito" ? "pedido aceito" : "saiu para entrega";
+    await db.update(schema.stores).set({ waLastEvent: `Aviso automático enviado (${label}, pedido #${order.id}) em ${now.toLocaleString("pt-BR")}.` }).where(eq(schema.stores.id, store.id));
+    return `Cliente avisado automaticamente no WhatsApp (${label}).`;
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    try {
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, orderId));
+      if (order) {
+        await db.update(schema.stores).set({ waLastEvent: `Falha no aviso automático (${kind}, pedido #${orderId}): ${msg}`.slice(0, 300) }).where(eq(schema.stores.id, order.storeId));
+        await db.insert(schema.healthEvents).values({ storeId: order.storeId, kind: "whatsapp_automacao", severity: "alerta", title: "Aviso automático de WhatsApp falhou", detail: `Pedido #${orderId} (${kind}): ${msg}`.slice(0, 400), refType: "order", refId: orderId, actionTaken: "Pedido seguiu normalmente; botão manual de WhatsApp continua disponível.", status: "aberto" });
+      }
+    } catch { /* registrar a falha nunca pode travar o pedido */ }
+    return `Aviso automático não enviado (${msg}). Use o botão manual de WhatsApp no pedido.`;
+  }
+}
+
 export const Actions = {
 
   ownerLogin: defineAction({
@@ -2002,8 +2101,8 @@ export const Actions = {
       status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]),
       refusalReason: z.string().trim().max(200).default(""),
     }),
-    response: z.object({ ok: z.literal(true) }),
-    async handler(ctx, args): Promise<{ ok: true }> {
+    response: z.object({ ok: z.literal(true), whatsappNotice: z.string().default("") }),
+    async handler(ctx, args): Promise<{ ok: true; whatsappNotice: string }> {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
@@ -2026,8 +2125,13 @@ export const Actions = {
         }
         await db.update(schema.orders).set({ loyaltyPointsCredited: 0 }).where(eq(schema.orders.id, order.id));
       }
+      // Automação WhatsApp: aceitou (novo → preparando) e saiu avisam o
+      // cliente sozinhos quando a loja conectou a API oficial.
+      let whatsappNotice = "";
+      if (order.status === "novo" && args.status === "preparando") whatsappNotice = await notifyCustomerWhatsApp(db, order.id, "aceito");
+      if (args.status === "saiu" && order.status !== "saiu") whatsappNotice = await notifyCustomerWhatsApp(db, order.id, "saiu");
       ctx.invalidateQueries();
-      return { ok: true };
+      return { ok: true, whatsappNotice };
     },
   }),
 
@@ -4147,11 +4251,70 @@ export const Actions = {
     },
   }),
 
+  getWhatsAppAutomation: defineAction({
+    description: "Configuração da Automação WhatsApp da loja (API oficial da Meta): interruptor, Phone Number ID, texto extra da saída, robô escolhido e último evento. O token nunca é devolvido — só se ele existe.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ enabled: z.boolean(), phoneNumberId: z.string(), hasToken: z.boolean(), connected: z.boolean(), outExtraText: z.string(), robotMode: z.enum(["maiafood", "ia"]), lastEvent: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const hasToken = Boolean(store.waAccessToken.trim());
+      return { enabled: store.waAutomationEnabled ?? false, phoneNumberId: store.waPhoneNumberId ?? "", hasToken, connected: Boolean(store.waAutomationEnabled && store.waPhoneNumberId.trim() && hasToken), outExtraText: store.waOutExtraText ?? "", robotMode: (store.waRobotMode ?? "maiafood") as "maiafood" | "ia", lastEvent: store.waLastEvent ?? "" };
+    },
+  }),
+
+  saveWhatsAppAutomation: defineAction({
+    description: "Salva a Automação WhatsApp da loja: interruptor, Phone Number ID, token da API oficial (vazio mantém o atual; clearToken apaga), texto extra da mensagem de saída e robô de atendimento escolhido. Robô IA é adicional de R$ 49,90/mês — a escolha fica salva, sem cobrança fingida.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      enabled: z.boolean(),
+      phoneNumberId: z.string().trim().max(40),
+      accessToken: z.string().trim().max(500).default(""),
+      clearToken: z.boolean().default(false),
+      outExtraText: z.string().trim().max(300).default(""),
+      robotMode: z.enum(["maiafood", "ia"]).default("maiafood"),
+    }),
+    response: z.object({ ok: z.literal(true), connected: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; connected: boolean }> {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const token = args.clearToken ? "" : args.accessToken.trim() || store.waAccessToken;
+      await db.update(schema.stores).set({ waAutomationEnabled: args.enabled, waPhoneNumberId: args.phoneNumberId.trim(), waAccessToken: token, waOutExtraText: args.outExtraText.trim(), waRobotMode: args.robotMode }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true, connected: Boolean(args.enabled && args.phoneNumberId.trim() && token.trim()) };
+    },
+  }),
+
+  testWhatsAppAutomation: defineAction({
+    description: "Testa a conexão da Automação WhatsApp com a Graph API da Meta usando o Phone Number ID e o token salvos da loja. Sem credenciais, responde o estado honesto de não conectado.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if (!store.waPhoneNumberId.trim() || !store.waAccessToken.trim()) {
+        return { ok: false, message: "Não conectado: preencha o Phone Number ID e o token da API oficial e salve antes de testar." };
+      }
+      try {
+        const data = await waGraphFetch(store, `${store.waPhoneNumberId.trim()}?fields=display_phone_number,verified_name`, { method: "GET" });
+        const message = `Conexão OK${data?.verified_name ? ` — ${data.verified_name}` : ""}${data?.display_phone_number ? ` (${data.display_phone_number})` : ""}.`;
+        await db.update(schema.stores).set({ waLastEvent: `Teste de conexão OK em ${new Date().toLocaleString("pt-BR")}.` }).where(eq(schema.stores.id, store.id));
+        ctx.invalidateQueries();
+        return { ok: true, message };
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        await db.update(schema.stores).set({ waLastEvent: `Teste de conexão falhou: ${msg}`.slice(0, 300) }).where(eq(schema.stores.id, store.id));
+        ctx.invalidateQueries();
+        return { ok: false, message: `Não conectou: ${msg}. Confira o Phone Number ID, o token e a conta Business verificada na Meta.` };
+      }
+    },
+  }),
+
   assignCourierAndDispatch: defineAction({
     description: "Despacha um pedido: com courierId, para um motoboy cadastrado da loja (aparece na hora na tela dele); sem courierId (null), a loja despacha direto, sem motoboy cadastrado. Nos dois casos o pedido vira 'Saiu para entrega' com horário de saída, o cliente vê no acompanhamento, e a loja pode confirmar 'Entregue' manualmente depois.",
     request: z.object({ orderId: z.number().int().positive(), courierId: z.number().int().positive().nullable().default(null) }),
-    response: z.object({ ok: z.literal(true) }),
-    async handler(ctx, args): Promise<{ ok: true }> {
+    response: z.object({ ok: z.literal(true), whatsappNotice: z.string().default("") }),
+    async handler(ctx, args): Promise<{ ok: true; whatsappNotice: string }> {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
@@ -4164,8 +4327,9 @@ export const Actions = {
         if (!courier.active) throw new Error("Este motoboy está desativado. Ative o cadastro dele em Configurações > Motoboys para despachar.");
         await db.update(schema.orders).set({ status: "saiu", courierId: courier.id, courier: courier.name, dispatchedAt: new Date(), deliveryProblem: "" }).where(eq(schema.orders.id, args.orderId));
       }
+      const whatsappNotice = await notifyCustomerWhatsApp(db, args.orderId, "saiu");
       ctx.invalidateQueries();
-      return { ok: true };
+      return { ok: true, whatsappNotice };
     },
   }),
 
