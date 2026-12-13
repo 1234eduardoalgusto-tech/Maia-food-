@@ -5,7 +5,7 @@
 // `demo:<key>` image keys that the client maps to bundled photos.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 
 function getDb(ctx: Ctx) {
@@ -2157,7 +2157,17 @@ export const Actions = {
   listOrders: defineAction({
     description: "Lista os pedidos de uma loja, mais recentes primeiro, com as linhas de cada pedido.",
     request: z.object({ storeId: z.number().int().positive(), limit: z.number().int().positive().max(200).default(100) }),
-    response: z.object({ orders: z.array(orderShape) }),
+    response: z.object({
+      orders: z.array(orderShape),
+      // Contadores por status de TODOS os pedidos da loja, calculados no
+      // servidor sem o limite da listagem: Saiu/Entregues/Cancelados do
+      // painel nunca dependem de quantos pedidos couberam na página.
+      counts: z.object({
+        novo: z.number(), preparando: z.number(), pronto: z.number(),
+        saiu: z.number(), entregue: z.number(), cancelado: z.number(),
+        recusado: z.number(), total: z.number(),
+      }),
+    }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
@@ -2167,8 +2177,17 @@ export const Actions = {
         .where(eq(schema.orders.storeId, args.storeId))
         .orderBy(desc(schema.orders.id))
         .limit(args.limit);
-      const allLines = await db.select().from(schema.orderItems).orderBy(asc(schema.orderItems.id));
+      const statusRows = await db
+        .select({ status: schema.orders.status })
+        .from(schema.orders)
+        .where(eq(schema.orders.storeId, args.storeId));
+      const counts = { novo: 0, preparando: 0, pronto: 0, saiu: 0, entregue: 0, cancelado: 0, recusado: 0, total: statusRows.length };
+      for (const r of statusRows) if (r.status in counts) counts[r.status as keyof typeof counts]++;
+      const allLines = rows.length > 0
+        ? await db.select().from(schema.orderItems).where(inArray(schema.orderItems.orderId, rows.map((o) => o.id))).orderBy(asc(schema.orderItems.id))
+        : [];
       return {
+        counts,
         orders: rows.map((o) => ({
           id: o.id,
           customerName: o.customerName,

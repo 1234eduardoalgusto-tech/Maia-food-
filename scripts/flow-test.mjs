@@ -212,6 +212,10 @@ await check("pedidos entregues/cancelados não somem da listagem nem do login", 
   const entregues = list.orders.filter((o) => o.status === "entregue").length;
   const cancelados = list.orders.filter((o) => o.status === "cancelado" || o.status === "recusado").length;
   if (entregues < 2 || cancelados < 1) throw new Error(`entregues=${entregues} cancelados=${cancelados} total=${list.orders.length}`);
+  // Contadores do servidor: totais da loja, iguais mesmo com limit=1.
+  const paged = await call("listOrders", { storeId, limit: 1 });
+  if (!list.counts || list.counts.entregue !== entregues || list.counts.cancelado + list.counts.recusado !== cancelados || list.counts.total !== list.orders.length) throw new Error(`counts divergem: ${JSON.stringify(list.counts)}`);
+  if (paged.orders.length !== 1 || paged.counts.total !== list.counts.total || paged.counts.entregue !== entregues) throw new Error(`counts com limit=1 divergem: ${JSON.stringify(paged.counts)}`);
   const login = await call("loginStore", { identifier: `teste-deploy-${stamp}@exemplo.com`, password: "teste1234" });
   const mine = login.stores.find((s) => s.id === storeId);
   if (!mine || mine.totalOrders !== list.orders.length || !mine.slug) throw new Error(`login sem total de pedidos/link: ${JSON.stringify(mine)}`);

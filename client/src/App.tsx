@@ -2727,7 +2727,7 @@ function PainelView({
 
       {screen === "inicio" && store && <InicioTab store={store} menu={menu.data} onNavigate={go} onLoja={onLoja} />}
       {screen === "inicio" && !store && <p className="mt-5 text-[var(--dim)]">Carregando sua loja…</p>}
-      {screen === "pedidos" && store && <OrdersTab store={store} onGo={go} />}
+      {screen === "pedidos" && store && <OrdersTab key={store.id} store={store} onGo={go} />}
       {screen === "pedidos" && !store && <p className="mt-5 text-[var(--dim)]">Carregando pedidos…</p>}
       {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
       {screen === "mesas" && <MesasTab storeId={storeId} onVerPedidos={() => go("pedidos")} onNovo={() => go("pdv")} />}
@@ -3087,9 +3087,12 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   // dia/tipo/busca: pedido entregue ou cancelado nunca "some" atrás do
   // filtro "Pedidos hoje" (queixa do Eduardo: entregou ~5 e o contador
   // marcava zero). Tocar no contador limpa os filtros e mostra a lista toda.
-  const totalSaiu = all.filter((o) => o.status === "saiu").length;
-  const totalEntregues = all.filter((o) => o.status === "entregue").length;
-  const totalCancelados = all.filter((o) => o.status === "cancelado" || o.status === "recusado").length;
+  // Contadores vêm do servidor (todos os pedidos da loja, sem limite da
+  // listagem); a conta local é só reserva se a resposta vier sem counts.
+  const serverCounts = orders.data?.counts;
+  const totalSaiu = serverCounts?.saiu ?? all.filter((o) => o.status === "saiu").length;
+  const totalEntregues = serverCounts?.entregue ?? all.filter((o) => o.status === "entregue").length;
+  const totalCancelados = serverCounts ? serverCounts.cancelado + serverCounts.recusado : all.filter((o) => o.status === "cancelado" || o.status === "recusado").length;
 
   // Indicadores de HOJE, calculados só dos pedidos reais da loja (sem pedido, sem número).
   const todayOrders = all.filter((o) => dayKeyOf(new Date(o.createdAt)) === todayK);
