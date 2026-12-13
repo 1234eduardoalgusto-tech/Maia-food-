@@ -426,6 +426,17 @@ await check("mensalidade: fatura gerada com QR/copia-e-cola (provedor stub/manua
   globalThis.__billingInvoice = gen.invoice;
   const again = await call("generateMonthlyInvoice", { storeId: indicatedId, referenceMonth: monthKey });
   if (again.created || again.invoice.id !== gen.invoice.id) throw new Error("fatura duplicou no mesmo mês");
+  // Cobrança expirada no provedor não prende a fatura: gerar de novo troca
+  // o QR/cobrança da MESMA fatura (stub simula a expiração via webhook).
+  const health = await (await fetch(`${BASE}/healthz`)).json();
+  if (health.paymentProvider === "stub" && gen.invoice.providerChargeId) {
+    await call("paymentWebhook", { provider: "stub", chargeId: gen.invoice.providerChargeId, status: "expired", secret: process.env.PAYMENT_WEBHOOK_SECRET ?? "teste-webhook" });
+    const regen = await call("generateMonthlyInvoice", { storeId: indicatedId, referenceMonth: monthKey });
+    if (regen.created || regen.invoice.id !== gen.invoice.id) throw new Error("regeneração duplicou a fatura");
+    if (!regen.invoice.providerChargeId || regen.invoice.providerChargeId === gen.invoice.providerChargeId) throw new Error(`QR não regenerou após expiração: ${JSON.stringify(regen.invoice)}`);
+    if (!regen.invoice.pixCode) throw new Error("fatura regenerada sem código PIX");
+    globalThis.__billingInvoice = regen.invoice;
+  }
   // loja grátis (sem vendas no mês) não gera fatura
   const free = await call("createStore", { name: "Loja Gratis Mensalidade", email: `gratis-mens-${stamp}@exemplo.com`, taxId: "66677788899", whatsapp: `43922${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
   globalThis.__freeStoreId = free.id;

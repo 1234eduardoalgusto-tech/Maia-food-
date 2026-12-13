@@ -226,12 +226,14 @@ async function createProviderPixCharge(args: {
     // waiting_transfer com QR em transactions.payments[0].payment_method.
     const pixCode = staticPixCode("stub@maiafood.teste", args.amountCents, "MAIA FOOD TESTE", args.externalReference);
     const order = {
-      id: `ORDTEST${args.externalReference.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 20)}`,
+      // Últimos 20 caracteres: incluem loja+mês (+ tentativa de regeneração),
+      // senão orders de meses/lojas diferentes colidiriam no stub.
+      id: `ORDTEST${args.externalReference.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(-20)}`,
       type: "online", processing_mode: "automatic",
       external_reference: args.externalReference,
       total_amount: amount.toFixed(2),
       status: "action_required", status_detail: "waiting_transfer",
-      transactions: { payments: [{ id: `PAYTEST${args.externalReference.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 20)}`, amount: amount.toFixed(2), status: "action_required", status_detail: "waiting_transfer", payment_method: { id: "pix", type: "bank_transfer", qr_code: pixCode, qr_code_base64: "" } }] },
+      transactions: { payments: [{ id: `PAYTEST${args.externalReference.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(-20)}`, amount: amount.toFixed(2), status: "action_required", status_detail: "waiting_transfer", payment_method: { id: "pix", type: "bank_transfer", qr_code: pixCode, qr_code_base64: "" } }] },
     };
     stubOrders().set(order.id, order);
     const pix = extractMercadoPagoOrderPix(order);
@@ -436,7 +438,68 @@ async function ensureMonthlyInvoice(db: Db, storeId: number, referenceMonth: str
   const found = (await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, storeId)))
     .find((i) => (i.referenceMonth ?? "") === referenceMonth);
   void existing;
-  if (found) return { invoice: found, created: false, feeCents: found.amountCents, salesCents: await salesOfMonth(db, storeId, parsed.year, parsed.month), warning: "" };
+  if (found) {
+    const salesCents = await salesOfMonth(db, storeId, parsed.year, parsed.month);
+    if (found.status === "pago") {
+      return { invoice: found, created: false, feeCents: found.amountCents, salesCents, warning: "" };
+    }
+    // Fatura aberta não fica presa no modo em que nasceu: se ela foi criada
+    // com PIX manual (provedor fora do ar/sem chave na época) e o provedor
+    // agora está configurado, ou se a cobrança do provedor expirou/foi
+    // cancelada/falhou, gera uma cobrança nova e troca o QR da MESMA
+    // fatura (sem duplicar fatura nem mudar valor/vencimento). Cobrança
+    // ainda pendente é mantida como está.
+    const provider = paymentProvider();
+    if (provider.configured) {
+      let needsNewCharge = !found.providerChargeId || (found.provider ?? "manual") === "manual" || !found.pixCode;
+      if (!needsNewCharge && found.provider === provider.name) {
+        const state = await providerChargeState(found.providerChargeId ?? "");
+        if (state === "paid") {
+          // Webhook se perdeu, mas o provedor confirma: marca paga e libera.
+          const [paidRow] = await db.update(schema.invoices)
+            .set({ status: "pago", paidAt: billingNow() })
+            .where(eq(schema.invoices.id, found.id)).returning();
+          await refreshBillingBlock(db, storeId);
+          return { invoice: paidRow ?? found, created: false, feeCents: found.amountCents, salesCents, warning: "" };
+        }
+        needsNewCharge = state === "expired" || state === "canceled" || state === "failed";
+      }
+      if (needsNewCharge) {
+        try {
+          const charge = await createProviderPixCharge({
+            amountCents: found.amountCents,
+            description: `Mensalidade MaiaFood ${referenceMonth} — ${store.name}`,
+            // Referência nova a cada regeneração: a antiga já foi usada
+            // como chave de idempotência no provedor.
+            externalReference: `maiafood-mensalidade-${storeId}-${referenceMonth}-r${Date.now().toString(36)}`,
+            dueDate: found.dueDate,
+            payerName: store.name, payerEmail: store.email ?? "", payerTaxId: store.taxId ?? "",
+          });
+          const [updated] = await db.update(schema.invoices)
+            .set({ pixCode: charge.pixCode, pixQrCode: charge.pixQrCode, provider: provider.name, providerChargeId: charge.chargeId })
+            .where(eq(schema.invoices.id, found.id)).returning();
+          return { invoice: updated ?? found, created: false, feeCents: found.amountCents, salesCents, warning: "QR da mensalidade regenerado na cobrança automática (a fatura era manual ou a cobrança anterior tinha expirado)." };
+        } catch (e) {
+          return { invoice: found, created: false, feeCents: found.amountCents, salesCents, warning: `Provedor de pagamento não regenerou a cobrança agora (${e instanceof Error ? e.message : "erro"}). A fatura segue com o PIX atual; tente de novo em instantes.` };
+        }
+      }
+      return { invoice: found, created: false, feeCents: found.amountCents, salesCents, warning: "" };
+    }
+    if (!found.pixCode) {
+      // Nasceu sem código (sem provedor e sem chave PIX da plataforma):
+      // se a chave já foi cadastrada, completa o PIX manual agora.
+      const pixKey = await platformSetting(db, "platform_pix_key");
+      if (pixKey) {
+        const holder = await platformSetting(db, "platform_pix_name");
+        const pixCode = staticPixCode(pixKey, found.amountCents, holder || "MAIA FOOD", `maiafood-mensalidade-${storeId}-${referenceMonth}`);
+        const [updated] = await db.update(schema.invoices)
+          .set({ pixCode, pixQrCode: pixCode, provider: "manual", providerChargeId: "" })
+          .where(eq(schema.invoices.id, found.id)).returning();
+        return { invoice: updated ?? found, created: false, feeCents: found.amountCents, salesCents, warning: "" };
+      }
+    }
+    return { invoice: found, created: false, feeCents: found.amountCents, salesCents, warning: "" };
+  }
   const salesCents = await salesOfMonth(db, storeId, parsed.year, parsed.month);
   const { tier, feeCents } = monthlyFeeForSales(salesCents, store.monthlyFeeCents);
   if (feeCents === null) return { invoice: null, created: false, feeCents: null, salesCents, warning: "Faixa Sob consulta: o dono do MaiaFood precisa configurar o valor da mensalidade desta loja antes de gerar a fatura." };
