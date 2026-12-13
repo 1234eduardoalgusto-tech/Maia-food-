@@ -23,6 +23,18 @@ aprovação do Eduardo antes de qualquer gasto.
       da Brangus são `demo:*`, embutidas no cliente).
 - [ ] Subir o serviço e conferir no log: `database ready` + 18 migrações.
 
+## 3b. Senha do dono da plataforma (OBRIGATÓRIO)
+
+- [ ] Definir a variável `MAIA_OWNER_PASSWORD` no serviço (Railway >
+      serviço > Variáveis > Nova variável) com a senha que SÓ o dono do
+      MaiaFood conhece, e implantar. Nunca commitar, nunca mandar no chat.
+- Sem essa variável, o Painel do dono fica trancado para todo mundo
+  (inclusive o dono) e as ações administrativas são recusadas no servidor.
+- Depois de definir: abrir maiafood.com.br > Painel do dono (só aparece na
+  página inicial, nunca no link da loja do cliente) > digitar a senha.
+  A sessão dura 30 dias neste aparelho; trocar a variável invalida as
+  sessões antigas.
+
 ## 4. IA externa (opcional — decidir antes ou depois)
 
 - [ ] Decidir: publicar com Atendimento IA em fallback (sem custo) ou

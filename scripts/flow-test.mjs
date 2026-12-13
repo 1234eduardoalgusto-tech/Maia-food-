@@ -48,12 +48,31 @@ function check(name, fn) {
 const PNG_1X1 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 let storeId, categoryId, itemId, orderId, courierId;
+const OWNER_PASSWORD = process.env.MAIA_OWNER_PASSWORD ?? "senha-dono-teste";
+let adminToken = "";
 
 await check("healthz", async () => {
   const r = await fetch(`${BASE}/healthz`);
   const j = await r.json();
   if (!j.ok || j.actions < 100) throw new Error(`healthz inesperado: ${JSON.stringify(j)}`);
   return `${j.actions} ações, IA=${j.aiConfigured ? "configurada" : "não configurada"}`;
+});
+
+await check("painel do dono: sem sessão, ação administrativa é recusada no servidor", async () => {
+  const err = await callExpectError("getOwnerOverview", {});
+  if (!/dono|MAIA_OWNER_PASSWORD/.test(err)) throw new Error(`erro inesperado: ${err}`);
+  const err2 = await callExpectError("ownerLogin", { password: "senha-errada" });
+  return err.slice(0, 60);
+});
+
+await check("painel do dono: login com a senha do servidor libera a sessão", async () => {
+  const d = await call("ownerLogin", { password: OWNER_PASSWORD });
+  if (!d.token) throw new Error("sem token");
+  adminToken = d.token;
+  const sess = await call("ownerSession", { adminToken });
+  if (!sess.configured || !sess.authenticated) throw new Error(JSON.stringify(sess));
+  const ov = await call("getOwnerOverview", { adminToken });
+  return `token ok, ${ov.totalStores} loja(s) na visão do dono`;
 });
 
 await check("página inicial serve 200", async () => {
@@ -161,8 +180,12 @@ await check("motoboy: cadastro, login, despacho e entrega", async () => {
   const list = await call("listCourierDeliveries", { courierId, password: "senha123" });
   const mine = (list.deliveries ?? list.orders ?? []).find((x) => x.id === orderId || x.orderId === orderId);
   if (!mine && JSON.stringify(list).indexOf(String(orderId)) < 0) throw new Error("pedido não apareceu nas entregas do motoboy");
+  const saiu = await call("getOrderStatus", { orderId, phone: "+55 43 99999-9999" });
+  if (saiu.status !== "saiu" || !saiu.dispatchedAt) throw new Error(`cliente tinha que ver saiu: ${JSON.stringify(saiu)}`);
   await call("courierConfirmDelivery", { orderId, courierId, password: "senha123" });
-  return `motoboy #${courierId}`;
+  const entregue = await call("getOrderStatus", { orderId, phone: "43999999999" });
+  if (entregue.status !== "entregue" || !entregue.deliveredAt) throw new Error(`cliente tinha que ver entregue: ${JSON.stringify(entregue)}`);
+  return `motoboy #${courierId}; cliente viu saiu (+55) e entregue com horário`;
 });
 
 await check("getViewerSession vazio fora da Muse (esperado)", async () => {
@@ -183,13 +206,13 @@ await check("Saúde do Sistema roda", async () => {
 });
 
 await check("loja suspensa pelo admin continua bloqueada para pedidos", async () => {
-  await call("setStoreApproval", { storeId, status: "suspensa", reason: "Teste de suspensão" });
+  await call("setStoreApproval", { storeId, status: "suspensa", reason: "Teste de suspensão", adminToken });
   const err = await callExpectError("placeOrder", {
     storeId, customerName: "Cliente Teste", customerPhone: "43999999999",
     address: "Rua Teste, 123", paymentMethod: "Pix",
     lines: [{ itemId, qty: 1 }],
   });
-  await call("setStoreApproval", { storeId, status: "aprovada" });
+  await call("setStoreApproval", { storeId, status: "aprovada", adminToken });
   return err.slice(0, 60);
 });
 
@@ -456,12 +479,12 @@ await check("mensalidade: tolerância dias 11-12 aberta, 00:00 do dia 13 bloquei
   const today = new Date();
   // vencimento há 2 dias = hoje é dia 12 (tolerância): ainda aberta
   const dueTolerance = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 2);
-  await call("saveInvoice", { id: inv.id, storeId: indicatedId, dueDate: fmtDate(dueTolerance), amountCents: inv.amountCents, status: "aberto", pixCode: inv.pixCode });
+  await call("saveInvoice", { adminToken, id: inv.id, storeId: indicatedId, dueDate: fmtDate(dueTolerance), amountCents: inv.amountCents, status: "aberto", pixCode: inv.pixCode });
   let list = await call("listInvoices", { storeId: indicatedId });
   if (list.blocked) throw new Error("bloqueou na tolerância (dia 12)");
   // vencimento há 3 dias = hoje é dia 13 (00:00 já passou): bloqueada
   const dueBlock = new Date(today.getFullYear(), today.getMonth(), today.getDate() - 3);
-  await call("saveInvoice", { id: inv.id, storeId: indicatedId, dueDate: fmtDate(dueBlock), amountCents: inv.amountCents, status: "aberto", pixCode: inv.pixCode });
+  await call("saveInvoice", { adminToken, id: inv.id, storeId: indicatedId, dueDate: fmtDate(dueBlock), amountCents: inv.amountCents, status: "aberto", pixCode: inv.pixCode });
   list = await call("listInvoices", { storeId: indicatedId });
   const mine = list.invoices.find((i) => i.id === inv.id);
   if (!list.blocked || !mine.blocking || mine.status !== "atrasado") throw new Error(`dia 13 tinha que bloquear: ${JSON.stringify(list)}`);

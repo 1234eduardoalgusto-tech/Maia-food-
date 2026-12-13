@@ -631,6 +631,20 @@ export async function clearStoreSession() {
   try { await api.forgetStoreSession({ deviceKey: getDeviceKey(), token }); } catch { /* o aparelho já esqueceu a sessão; o servidor limpa quando der */ }
 }
 
+/* Sessão do dono da plataforma: token assinado pelo servidor depois da senha
+   (MAIA_OWNER_PASSWORD). Fica guardado neste aparelho; cliente no link da
+   loja nunca vê o Painel do dono. */
+const LS_OWNER_TOKEN_KEY = "maia-food:owner-token";
+export function readOwnerToken(): string {
+  try { return window.localStorage.getItem(LS_OWNER_TOKEN_KEY) ?? ""; } catch { return ""; }
+}
+export function saveOwnerToken(token: string) {
+  try {
+    if (token) window.localStorage.setItem(LS_OWNER_TOKEN_KEY, token);
+    else window.localStorage.removeItem(LS_OWNER_TOKEN_KEY);
+  } catch { /* armazenamento indisponível: entra de novo na próxima */ }
+}
+
 export function App() {
   const [view, setView] = useState<View>({ kind: "home" });
   const [restored, setRestored] = useState(false);
@@ -754,10 +768,10 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      {view.kind === "painel" ? (
-        /* Dentro do painel da loja o topo fica limpo: só a marca MaiaFood, sem a
-           barra Início/Rede social/Painel do dono e sem o nome da loja repetido.
-           Rede social e Painel do dono continuam na tela inicial (fora do painel). */
+      {view.kind === "painel" || view.kind === "loja" || view.kind === "atendimento" ? (
+        /* Topo limpo dentro do painel da loja E no link do cliente: cliente vê
+           só cardápio, entrega e acompanhamento — sem Início/Rede social e,
+           principalmente, sem Painel do dono. */
         <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
           <div className="mx-auto flex max-w-5xl items-center px-4 py-2.5">
             <span className="font-display text-lg font-black tracking-tight text-[var(--text)]">Maia<span className="text-[var(--accent)]">Food</span></span>
@@ -780,17 +794,14 @@ export function App() {
           >
             <Megaphone size={16} /> Rede social
           </button>
+          {view.kind === "home" && (
           <button
             type="button"
             onClick={() => setView({ kind: "dono" })}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 font-display text-sm font-bold ${view.kind === "dono" ? "bg-[var(--ink)] text-[var(--on-ink)]" : "text-[var(--dim)]"}`}
+            className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 font-display text-sm font-bold text-[var(--dim)]"
           >
             <LayoutDashboard size={16} /> Painel do dono
           </button>
-          {view.kind === "loja" && (
-            <span className="ml-auto truncate text-sm font-semibold text-[var(--dim)]">
-              {stores.data?.stores.find((s) => s.id === view.storeId)?.name ?? ""}
-            </span>
           )}
         </nav>
       </header>
@@ -800,7 +811,7 @@ export function App() {
         {view.kind === "home" && (
           <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={savedStore} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} />
         )}
-        {view.kind === "loja" && <LojaView storeId={view.storeId} onPainel={() => goPainel(view.storeId)} onAtendimento={() => { setView({ kind: "atendimento", storeId: view.storeId }); window.scrollTo({ top: 0 }); }} />}
+        {view.kind === "loja" && <LojaView storeId={view.storeId} onAtendimento={() => { setView({ kind: "atendimento", storeId: view.storeId }); window.scrollTo({ top: 0 }); }} />}
         {view.kind === "atendimento" && <AiChatView storeId={view.storeId} onBack={() => goLoja(view.storeId)} />}
         {view.kind === "painel" && (
           <PainelView
@@ -964,7 +975,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
     enabled: Boolean(referralCode),
   });
   const create = useMutation({
-    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), segment, referralCode, password, createdByOwner: Boolean(byOwner) }),
+    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), segment, referralCode, password, createdByOwner: Boolean(byOwner), adminToken: byOwner ? readOwnerToken() : "" }),
     onSuccess: (result) => {
       clearReferralCode();
       queryClient.invalidateQueries({ queryKey: ["stores"] });
@@ -1211,9 +1222,8 @@ function HomeView({
               <p className="mt-1"><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store.segment}</span></p>
               <p className="mt-1 line-clamp-2 flex-1 text-sm text-[var(--dim)]">{store.description || "Cardápio digital desta loja no MaiaFood."}</p>
               <p className="mt-2 text-sm text-[var(--dim)]">{store.itemCount} {store.itemCount === 1 ? "item" : "itens"} no cardápio · Entrega {store.deliveryFeeCents === 0 ? "grátis" : fmt(store.deliveryFeeCents)}</p>
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <button type="button" onClick={() => onLoja(store.id)} className="rounded-xl bg-[var(--accent)] px-3 py-2.5 font-display text-sm font-bold text-[var(--on-accent)]">Ver cardápio</button>
-                <button type="button" onClick={() => onPainel(store.id)} className="rounded-xl border border-[var(--border)] px-3 py-2.5 font-display text-sm font-bold">Painel da loja</button>
+              <div className="mt-4">
+                <button type="button" onClick={() => onLoja(store.id)} className="w-full rounded-xl bg-[var(--accent)] px-3 py-2.5 font-display text-sm font-bold text-[var(--on-accent)]">Ver cardápio</button>
               </div>
             </article>
           ))}
@@ -1272,7 +1282,23 @@ function HomeView({
 type CartLine = { key: string; item: MenuItem; qty: number; note: string; unitPriceCents: number; optionsText: string; selections: ItemSelections };
 const EMPTY_SEL: ItemSelections = { sizeName: "", flavorNames: [], extraNames: [], compSelections: [] };
 
-function LojaView({ storeId, onPainel, onAtendimento }: { storeId: number; onPainel: () => void; onAtendimento: () => void }) {
+/* Último pedido do cliente nesta loja, guardado no aparelho: ao reabrir o
+   link, o acompanhamento volta sozinho já mostrando o status atual
+   (saiu para entrega / entregue), sem precisar digitar número e telefone. */
+function lastOrderKey(storeId: number) { return `maia-food:last-order:${storeId}`; }
+function readLastOrder(storeId: number): { orderId: number; phone: string } | null {
+  try {
+    const raw = window.localStorage.getItem(lastOrderKey(storeId));
+    if (!raw) return null;
+    const j = JSON.parse(raw) as { orderId?: number; phone?: string };
+    return j.orderId && j.orderId > 0 ? { orderId: j.orderId, phone: j.phone ?? "" } : null;
+  } catch { return null; }
+}
+function saveLastOrder(storeId: number, orderId: number, phone: string) {
+  try { window.localStorage.setItem(lastOrderKey(storeId), JSON.stringify({ orderId, phone })); } catch { /* sem armazenamento: acompanhamento manual continua */ }
+}
+
+function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: () => void }) {
   const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
   const queryClient = useQueryClient();
   const [cart, setCart] = useState<Record<string, CartLine>>({});
@@ -1299,7 +1325,7 @@ function LojaView({ storeId, onPainel, onAtendimento }: { storeId: number; onPai
   const [couponMsg, setCouponMsg] = useState("");
   const [trackId, setTrackId] = useState("");
   const [trackPhone, setTrackPhone] = useState("");
-  const [tracking, setTracking] = useState<{ orderId: number; phone: string } | null>(null);
+  const [tracking, setTracking] = useState<{ orderId: number; phone: string } | null>(() => readLastOrder(storeId));
   const [menuSearch, setMenuSearch] = useState("");
   const [loyalty, setLoyalty] = useState<ApiResponse<typeof api, "getCustomerLoyalty"> | null>(null);
   const [loyaltyMsg, setLoyaltyMsg] = useState("");
@@ -1409,6 +1435,8 @@ function LojaView({ storeId, onPainel, onAtendimento }: { storeId: number; onPai
         notes.trim() ? `Observações: ${notes.trim()}` : "",
       ].filter(Boolean);
       setPlaced({ orderId: result.orderId, waText: textLines.join("\n"), phone: customerPhone.trim() });
+      saveLastOrder(storeId, result.orderId, customerPhone.trim());
+      setTracking({ orderId: result.orderId, phone: customerPhone.trim() });
       setWaCopied(false);
       setWaShowMsg(false);
       setCart({});
@@ -1462,9 +1490,6 @@ function LojaView({ storeId, onPainel, onAtendimento }: { storeId: number; onPai
           <span className={`rounded-full px-3 py-1.5 text-sm font-bold ${store!.isOpen ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100" : "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-100"}`}>
             {store!.isOpen ? "Aberta agora" : "Fechada no momento"}
           </span>
-          <button type="button" onClick={onPainel} className="text-sm font-semibold text-[var(--accent)] underline underline-offset-2">
-            Sou a loja: abrir o painel
-          </button>
         </div>
       </div>
 
@@ -1576,7 +1601,7 @@ function LojaView({ storeId, onPainel, onAtendimento }: { storeId: number; onPai
         <div className="mt-3 flex flex-wrap gap-2">
           <input aria-label="Número do pedido para acompanhar" className={inputCls + " max-w-40"} value={trackId} onChange={(e) => setTrackId(e.target.value)} placeholder="Nº do pedido" inputMode="numeric" />
           <input aria-label="Telefone usado no pedido" className={inputCls + " max-w-52"} value={trackPhone} onChange={(e) => setTrackPhone(e.target.value)} placeholder="Seu telefone" inputMode="tel" />
-          <button type="button" className={btnPrimary} onClick={() => { const id = Number(trackId); if (id > 0) setTracking({ orderId: id, phone: trackPhone.trim() }); }}>Acompanhar</button>
+          <button type="button" className={btnPrimary} onClick={() => { const id = Number(trackId); if (id > 0) { setTracking({ orderId: id, phone: trackPhone.trim() }); saveLastOrder(storeId, id, trackPhone.trim()); } }}>Acompanhar</button>
         </div>
         {tracking && <OrderTracking orderId={tracking.orderId} phone={tracking.phone} />}
       </section>
@@ -2524,10 +2549,10 @@ export function SaudeTab({ store, onNavigate }: { store: Store; onNavigate: (k: 
 export function SaudeGeralSection() {
   const qc = useQueryClient();
   const [ran, setRan] = useState(false);
-  const check = useQuery({ queryKey: ["health-platform"], queryFn: () => api.runPlatformHealthCheck({}), enabled: ran });
-  const events = useQuery({ queryKey: ["health-events-all"], queryFn: () => api.listHealthEvents({ storeId: null }) });
+  const check = useQuery({ queryKey: ["health-platform"], queryFn: () => api.runPlatformHealthCheck({ adminToken: readOwnerToken() }), enabled: ran });
+  const events = useQuery({ queryKey: ["health-events-all"], queryFn: () => api.listHealthEvents({ storeId: null, adminToken: readOwnerToken() }) });
   const resolve = useMutation({
-    mutationFn: async (eventId: number) => api.resolveHealthEvent({ eventId, storeId: null }),
+    mutationFn: async (eventId: number) => api.resolveHealthEvent({ eventId, storeId: null, adminToken: readOwnerToken() }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["health-events-all"] }); qc.invalidateQueries({ queryKey: ["health-platform"] }); },
   });
   const shown = (ran && check.data ? check.data.events : events.data?.events) ?? [];
@@ -5561,7 +5586,7 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
 
 function PlatformAdmin() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
+  const q = useQuery({ queryKey: ["platform-owner"], queryFn: () => api.getPlatformSettings({ adminToken: readOwnerToken() }) });
   const KEYS: { key: string; label: string; placeholder?: string }[] = [
     { key: "support_whatsapp", label: "WhatsApp do suporte (com DDD)" },
     { key: "support_hours", label: "Horários do suporte", placeholder: "Ex.: Seg a Sáb, 8h às 23h" },
@@ -5580,7 +5605,7 @@ function PlatformAdmin() {
   const [saved, setSaved] = useState(false);
   if (q.data && !loaded) { setVals(q.data.settings); setLoaded(true); }
   const save = useMutation({
-    mutationFn: async () => api.savePlatformSettings({ entries: KEYS.map((k) => ({ key: k.key, value: (vals[k.key] ?? "").trim() })) }),
+    mutationFn: async () => api.savePlatformSettings({ adminToken: readOwnerToken(), entries: KEYS.map((k) => ({ key: k.key, value: (vals[k.key] ?? "").trim() })) }),
     onSuccess: () => { setSaved(true); qc.invalidateQueries({ queryKey: ["platform"] }); },
   });
   const [invStore, setInvStore] = useState("");
@@ -5590,17 +5615,17 @@ function PlatformAdmin() {
   const [invMsg, setInvMsg] = useState("");
   const storesQ = useQuery({ queryKey: ["stores"], queryFn: () => api.listStores({}) });
   const genInvoice = useMutation({
-    mutationFn: async () => api.saveInvoice({ id: null, storeId: Number(invStore), dueDate: invDue, amountCents: parseBRL(invAmount) ?? 0, status: "aberto", pixCode: invPix.trim() }),
+    mutationFn: async () => api.saveInvoice({ adminToken: readOwnerToken(), id: null, storeId: Number(invStore), dueDate: invDue, amountCents: parseBRL(invAmount) ?? 0, status: "aberto", pixCode: invPix.trim() }),
     onSuccess: () => { setInvMsg("Mensalidade gerada — a loja vê na tela Pagamento Mensalidade do painel dela."); qc.invalidateQueries({ queryKey: ["invoices"] }); },
     onError: (e) => setInvMsg(e instanceof Error ? e.message : "Erro ao gerar mensalidade."),
   });
   const partnersQ = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners({}) });
   const [pName, setPName] = useState(""); const [pCat, setPCat] = useState(""); const [pDesc, setPDesc] = useState(""); const [pSite, setPSite] = useState(""); const [pWa, setPWa] = useState(""); const [pErr, setPErr] = useState("");
   const savePartner = useMutation({
-    mutationFn: async () => api.savePartner({ id: null, name: pName.trim(), category: pCat.trim(), description: pDesc.trim(), siteUrl: pSite.trim(), whatsapp: pWa.trim(), active: true }),
+    mutationFn: async () => api.savePartner({ adminToken: readOwnerToken(), id: null, name: pName.trim(), category: pCat.trim(), description: pDesc.trim(), siteUrl: pSite.trim(), whatsapp: pWa.trim(), active: true }),
     onSuccess: () => { setPName(""); setPDesc(""); qc.invalidateQueries({ queryKey: ["partners"] }); },
   });
-  const delPartner = useMutation({ mutationFn: async (id: number) => api.deletePartner({ id }), onSuccess: () => qc.invalidateQueries({ queryKey: ["partners"] }) });
+  const delPartner = useMutation({ mutationFn: async (id: number) => api.deletePartner({ id, adminToken: readOwnerToken() }), onSuccess: () => qc.invalidateQueries({ queryKey: ["partners"] }) });
   return (
     <div className="mt-8 space-y-6">
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -5905,7 +5930,7 @@ export function AiChatView({ storeId, onBack }: { storeId: number; onBack: () =>
 
 export function OrderTracking({ orderId, phone }: { orderId: number; phone: string }) {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["order-status", orderId, phone], queryFn: () => api.getOrderStatus({ orderId, phone }), refetchInterval: 4000 });
+  const q = useQuery({ queryKey: ["order-status", orderId, phone], queryFn: () => api.getOrderStatus({ orderId, phone }), refetchInterval: 4000, refetchIntervalInBackground: true, refetchOnWindowFocus: true, staleTime: 0 });
   const [notice, setNotice] = useState("");
   const [stars, setStars] = useState(0);
   const [comment, setComment] = useState("");
@@ -5935,6 +5960,11 @@ export function OrderTracking({ orderId, phone }: { orderId: number; phone: stri
       <p className="font-display font-black">Pedido #{data.id} · {data.storeName}</p>
       <p className="text-sm text-[var(--dim)]">Total {fmt(data.totalCents)} · feito às {new Date(data.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</p>
       {notice && <p role="status" className="mt-2 rounded-xl bg-[var(--gold)] px-3 py-2 font-display text-sm font-black text-black">{notice}</p>}
+      {data.status === "entregue" && (
+        <p role="status" className="mt-2 flex items-center gap-2 rounded-xl bg-emerald-600 px-3 py-2.5 font-display text-sm font-black text-white">
+          <Check size={18} /> Pedido entregue!{data.deliveredAt ? ` Entregue às ${new Date(data.deliveredAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.` : ""} Bom apetite!
+        </p>
+      )}
       {data.status === "saiu" && (
         <p role="status" className="mt-2 flex items-center gap-2 rounded-xl bg-emerald-50 px-3 py-2 font-display text-sm font-black text-emerald-800 dark:bg-emerald-950 dark:text-emerald-100">
           <Bike size={18} /> Seu pedido saiu para entrega!{data.courierName ? ` Motoboy: ${data.courierName}.` : ""}{data.dispatchedAt ? ` Saiu às ${new Date(data.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.` : ""}
@@ -6320,7 +6350,7 @@ export function SocialPostCard({ post, deviceKey, onOpenStore, adminRemove }: { 
   const like = useMutation({ mutationFn: async () => api.toggleSocialLike({ postId: post.id, deviceKey }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
   const follow = useMutation({ mutationFn: async () => api.toggleSocialFollow({ storeId: post.storeId, deviceKey }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
   const addComment = useMutation({ mutationFn: async () => api.addSocialComment({ postId: post.id, authorName: author.trim() || "Cliente", text: comment.trim() }), onSuccess: () => { setComment(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
-  const remove = useMutation({ mutationFn: async () => api.deleteSocialPost({ id: post.id }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
+  const remove = useMutation({ mutationFn: async () => api.deleteSocialPost({ id: post.id, adminToken: readOwnerToken() }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro.") });
   const kindLabel = post.kind === "promocao" ? "Promoção" : post.kind === "novidade" ? "Novidade" : post.kind === "video" ? "Vídeo" : "Foto";
   const shareText = encodeURIComponent(`${post.storeName} no MaiaFood: ${post.text || kindLabel}${post.couponCode ? ` · Cupom: ${post.couponCode}` : ""}`);
   return (
@@ -6705,7 +6735,7 @@ export function ApprovalControls({ storeId, status }: { storeId: number; status:
   const [reason, setReason] = useState("");
   const [msg, setMsg] = useState("");
   const setApproval = useMutation({
-    mutationFn: async (a: { status: "aprovada" | "recusada" | "suspensa"; reason?: string }) => api.setStoreApproval({ storeId, status: a.status, reason: a.reason ?? "" }),
+    mutationFn: async (a: { status: "aprovada" | "recusada" | "suspensa"; reason?: string }) => api.setStoreApproval({ storeId, status: a.status, reason: a.reason ?? "", adminToken: readOwnerToken() }),
     onSuccess: () => { setMsg("Status atualizado!"); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["owner-overview"] }); },
     onError: (e) => setMsg(e instanceof Error ? e.message : "Erro ao atualizar."),
   });
@@ -6721,9 +6751,9 @@ export function ApprovalControls({ storeId, status }: { storeId: number; status:
 }
 
 export function AdminGeral({ stores }: { stores: Store[] }) {
-  const allOrders = useQuery({ queryKey: ["admin-orders"], queryFn: () => api.listAllOrders({ limit: 150 }) });
-  const allInvoices = useQuery({ queryKey: ["admin-invoices"], queryFn: () => api.listAllInvoices({}) });
-  const audit = useQuery({ queryKey: ["admin-audit"], queryFn: () => api.listAdminAudit({}) });
+  const allOrders = useQuery({ queryKey: ["admin-orders"], queryFn: () => api.listAllOrders({ limit: 150, adminToken: readOwnerToken() }) });
+  const allInvoices = useQuery({ queryKey: ["admin-invoices"], queryFn: () => api.listAllInvoices({ adminToken: readOwnerToken() }) });
+  const audit = useQuery({ queryKey: ["admin-audit"], queryFn: () => api.listAdminAudit({ adminToken: readOwnerToken() }) });
   const [storeFilter, setStoreFilter] = useState("todas");
   const [statusFilter, setStatusFilter] = useState("todos");
   const orders = (allOrders.data?.orders ?? []).filter((o) => (storeFilter === "todas" || o.storeId === Number(storeFilter)) && (statusFilter === "todos" || o.status === statusFilter));
@@ -6788,7 +6818,55 @@ export function AdminGeral({ stores }: { stores: Store[] }) {
   );
 }
 
-function DonoView({
+function DonoView(props: {
+  stores: Store[];
+  loading: boolean;
+  onLoja: (id: number) => void;
+  onPainel: (id: number) => void;
+}) {
+  const [token, setToken] = useState(readOwnerToken());
+  const [password, setPassword] = useState("");
+  const [err, setErr] = useState("");
+  const session = useQuery({ queryKey: ["owner-session", token], queryFn: () => api.ownerSession({ adminToken: token }) });
+  const login = useMutation({
+    mutationFn: async () => api.ownerLogin({ password }),
+    onSuccess: (r) => { saveOwnerToken(r.token); setToken(r.token); setPassword(""); setErr(""); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível entrar."),
+  });
+  if (session.isPending) return <p className="py-10 text-[var(--dim)]">Conferindo o acesso do dono…</p>;
+  if (!session.data?.authenticated) {
+    return (
+      <div className="mx-auto max-w-md pt-10">
+        <section className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6">
+          <h1 className="font-display text-2xl font-black">Painel do dono — Maia Food</h1>
+          <p className="mt-1 text-sm text-[var(--dim)]">Área restrita ao dono da plataforma. Cliente e lojista não entram aqui: o cliente usa o link da loja e o lojista entra pelo login da loja dele.</p>
+          {session.data && !session.data.configured ? (
+            <p role="alert" className="mt-4 rounded-xl bg-amber-100 px-3 py-2 text-sm font-bold text-amber-900">Falta um passo para trancar de vez: defina a senha do dono na variável <strong>MAIA_OWNER_PASSWORD</strong> do servidor (Railway &gt; serviço renascimento angelical &gt; Variáveis &gt; Nova variável), implante e volte aqui para entrar com essa senha. Enquanto ela não existe, o painel fica fechado para todo mundo.</p>
+          ) : (
+            <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setErr(""); login.mutate(); }}>
+              <div>
+                <label htmlFor="owner-pass" className={labelCls}>Senha do dono</label>
+                <input id="owner-pass" type="password" autoComplete="current-password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="A senha que você definiu na Railway" />
+              </div>
+              {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}
+              <button type="submit" disabled={login.isPending || !password} className={`${btnPrimary} w-full`}>{login.isPending ? "Entrando…" : "Entrar no Painel do dono"}</button>
+            </form>
+          )}
+        </section>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <div className="flex justify-end pt-3">
+        <button type="button" className="text-sm font-semibold text-[var(--dim)] underline underline-offset-2" onClick={() => { saveOwnerToken(""); setToken(""); }}>Sair do Painel do dono</button>
+      </div>
+      <DonoPanel {...props} />
+    </div>
+  );
+}
+
+function DonoPanel({
   stores,
   loading,
   onLoja,
@@ -6802,7 +6880,7 @@ function DonoView({
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
   const invalidate = () => { queryClient.invalidateQueries({ queryKey: ["stores"] }); queryClient.invalidateQueries({ queryKey: ["owner-overview"] }); };
-  const overview = useQuery({ queryKey: ["owner-overview"], queryFn: () => api.getOwnerOverview({}) });
+  const overview = useQuery({ queryKey: ["owner-overview"], queryFn: () => api.getOwnerOverview({ adminToken: readOwnerToken() }) });
   const onErr = (e: unknown) => setError(e instanceof Error ? e.message : "Algo deu errado. Tente de novo.");
 
   const activeRevenue = stores.filter((s) => s.subscriptionStatus === "ativa").reduce((sum, s) => sum + s.monthlyFeeCents, 0);
@@ -6929,13 +7007,13 @@ function OwnerStoreRow({
       const tier = PLAN_TIERS.find((t) => t.key === plan);
       const feeCents = plan === "sob_consulta" ? parseBRL(fee) : (tier?.feeCents ?? parseBRL(fee));
       if (feeCents === null || feeCents === undefined) throw new Error("Mensalidade inválida.");
-      return api.updateStoreSubscription({ storeId: store.id, plan, monthlyFeeCents: feeCents, subscriptionStatus: status });
+      return api.updateStoreSubscription({ storeId: store.id, plan, monthlyFeeCents: feeCents, subscriptionStatus: status, adminToken: readOwnerToken() });
     },
     onSuccess: () => { setSaved(true); invalidate(); },
     onError,
   });
   const remove = useMutation({
-    mutationFn: async () => api.deleteStore({ storeId: store.id }),
+    mutationFn: async () => api.deleteStore({ storeId: store.id, adminToken: readOwnerToken() }),
     onSuccess: invalidate,
     onError,
   });

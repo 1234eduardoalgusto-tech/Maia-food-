@@ -130,6 +130,51 @@ export function billingNow(): Date {
   return new Date();
 }
 
+
+/* -------- Painel do dono da plataforma: senha + sessão (2026-12-13) --------
+   O Painel do dono NÃO é público: cliente no link da loja vê só cardápio,
+   entrega e acompanhamento. A senha do dono fica SÓ na variável de ambiente
+   do servidor MAIA_OWNER_PASSWORD (Railway > serviço > Variáveis) — nunca no
+   código, nunca no banco, nunca no chat. Sem a variável, o painel fica
+   trancado e a tela de entrada explica o que falta. Depois de digitar a
+   senha certa, o servidor emite um token de sessão assinado (HMAC com a
+   própria senha, validade 30 dias); TODA ação administrativa confere esse
+   token no servidor — esconder o botão sozinho não protege nada. Trocar a
+   variável na Railway invalida as sessões antigas na hora. */
+export function ownerPasswordConfigured(): boolean {
+  return Boolean(envVar("MAIA_OWNER_PASSWORD") || envVar("OWNER_PASSWORD") || envVar("ADMIN_PASSWORD"));
+}
+function ownerPassword(): string {
+  return envVar("MAIA_OWNER_PASSWORD") || envVar("OWNER_PASSWORD") || envVar("ADMIN_PASSWORD");
+}
+async function ownerHmac(message: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(ownerPassword()), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(message));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+export async function issueOwnerToken(): Promise<{ token: string; expiresAt: string }> {
+  const exp = Date.now() + 30 * 24 * 60 * 60 * 1000;
+  const sig = await ownerHmac(`maia-owner:v1:${exp}`);
+  return { token: `v1.${exp}.${sig}`, expiresAt: new Date(exp).toISOString() };
+}
+export async function isOwnerTokenValid(token: string): Promise<boolean> {
+  if (!ownerPasswordConfigured() || !token) return false;
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") return false;
+  const exp = Number(parts[1]);
+  if (!Number.isFinite(exp) || exp < Date.now()) return false;
+  const expected = await ownerHmac(`maia-owner:v1:${exp}`);
+  const given = parts[2] ?? "";
+  if (given.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < given.length; i++) diff |= given.charCodeAt(i) ^ expected.charCodeAt(i);
+  return diff === 0;
+}
+export async function requireOwner(adminToken: string): Promise<void> {
+  if (!ownerPasswordConfigured()) throw new Error("Painel do dono trancado: falta definir a senha do dono na variável MAIA_OWNER_PASSWORD do servidor (Railway > Variáveis).");
+  if (!(await isOwnerTokenValid(adminToken))) throw new Error("Acesso restrito ao dono da plataforma. Entre com a senha do dono para continuar.");
+}
+
 export type PaymentProviderName = "manual" | "mercadopago" | "asaas" | "stub";
 
 export function paymentProvider(): { name: PaymentProviderName; configured: boolean; label: string } {
@@ -1641,7 +1686,49 @@ async function listHealthEventsMapped(db: Db, storeId: number | null, limit: num
     }));
 }
 
+
+/** Telefone comparável do acompanhamento: ignora +55 e formatação, compara DDD+número. */
+export function phoneKey(raw: string): string {
+  let d = (raw ?? "").replace(/\D/g, "");
+  if (d.length > 11 && d.startsWith("55")) d = d.slice(2);
+  return d;
+}
+export function phonesMatch(a: string, b: string): boolean {
+  const x = phoneKey(a), y = phoneKey(b);
+  if (!x || !y) return false;
+  if (x === y) return true;
+  // Um lado sem DDD (8/9 dígitos) casa com o final do outro.
+  const [short, long] = x.length < y.length ? [x, y] : [y, x];
+  return short.length >= 8 && long.endsWith(short);
+}
+
 export const Actions = {
+
+  ownerLogin: defineAction({
+    description: "Entrada do dono da plataforma no Painel do dono: confere a senha definida na variável MAIA_OWNER_PASSWORD do servidor e devolve um token de sessão assinado (30 dias). Cliente e lojista não entram aqui.",
+    request: z.object({ password: z.string().min(1).max(200) }),
+    response: z.object({ token: z.string(), expiresAt: z.string() }),
+    async handler(ctx, args) {
+      if (!ownerPasswordConfigured()) throw new Error("Painel do dono trancado: falta definir a senha do dono na variável MAIA_OWNER_PASSWORD do servidor (Railway > serviço > Variáveis > nova variável). Depois de salvar e implantar, volte aqui e entre com essa senha.");
+      const given = args.password;
+      const expected = ownerPassword();
+      let diff = given.length ^ expected.length;
+      for (let i = 0; i < Math.max(given.length, expected.length); i++) diff |= (given.charCodeAt(i) || 0) ^ (expected.charCodeAt(i) || 0);
+      if (diff !== 0) throw new Error("Senha do dono não confere.");
+      await auditLog(ctx.db<typeof schema>(), "dono_entrou", "Entrada no Painel do dono da plataforma");
+      return issueOwnerToken();
+    },
+  }),
+
+  ownerSession: defineAction({
+    description: "Confere se a sessão do dono da plataforma salva neste aparelho ainda vale e se a senha do dono já foi configurada no servidor.",
+    request: z.object({ adminToken: z.string().max(300).default("") }),
+    response: z.object({ configured: z.boolean(), authenticated: z.boolean() }),
+    async handler(_ctx, args) {
+      return { configured: ownerPasswordConfigured(), authenticated: await isOwnerTokenValid(args.adminToken) };
+    },
+  }),
+
   listStores: defineAction({
     description: "Lista todas as lojas cadastradas no Maia Food, com contagem de itens e pedidos pendentes.",
     request: z.object({}),
@@ -1779,18 +1866,16 @@ export const Actions = {
   getOrderStatus: defineAction({
     description: "Acompanhamento do pedido pelo cliente: retorna o status atual do pedido (conferindo o telefone do pedido) para a tela de acompanhamento em tempo real.",
     request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().max(30).default("") }),
-    response: z.object({ id: z.number(), status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), dispatchedAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
+    response: z.object({ id: z.number(), status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), dispatchedAt: z.string().nullable(), deliveredAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
-      const orderPhone = order.customerPhone.replace(/\D/g, "");
-      const given = args.phone.replace(/\D/g, "");
-      if (orderPhone && given && orderPhone !== given) throw new Error("Telefone não confere com o deste pedido.");
+      if (order.customerPhone && args.phone && !phonesMatch(order.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
       const store = await requireStore(db, order.storeId);
       const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
       const [review] = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.orderId, order.id));
-      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
+      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
     },
   }),
 
@@ -1802,9 +1887,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
-      const orderPhone = order.customerPhone.replace(/\D/g, "");
-      const given = args.phone.replace(/\D/g, "");
-      if (orderPhone && given && orderPhone !== given) throw new Error("Telefone não confere com o deste pedido.");
+      if (order.customerPhone && args.phone && !phonesMatch(order.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
       if (order.status !== "entregue") throw new Error("A avaliação abre depois que o pedido é entregue.");
       const [existing] = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.orderId, order.id));
       if (existing) {
@@ -1925,6 +2008,7 @@ export const Actions = {
       if (args.status === "entregue") await creditLoyaltyOnDelivery(db, order, store);
       if (args.status === "entregue" && !order.deliveredAt) await db.update(schema.orders).set({ deliveredAt: new Date() }).where(eq(schema.orders.id, args.orderId));
       if (args.status === "pronto" && !order.readyAt) await db.update(schema.orders).set({ readyAt: new Date() }).where(eq(schema.orders.id, args.orderId));
+      if (args.status === "saiu" && !order.dispatchedAt) await db.update(schema.orders).set({ dispatchedAt: new Date() }).where(eq(schema.orders.id, args.orderId));
       // Estorno: pedido cancelado/recusado depois de já ter creditado pontos
       if ((args.status === "cancelado" || args.status === "recusado") && (order.loyaltyPointsCredited ?? 0) > 0 && phone) {
         const credited = order.loyaltyPointsCredited ?? 0;
@@ -2298,10 +2382,11 @@ export const Actions = {
       // Código de quem indicou, vindo do link individual (/?r=<código>).
       referralCode: z.string().trim().max(60).default(""),
       password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72).default(""),
-      createdByOwner: z.boolean().default(false),
+      createdByOwner: z.boolean().default(false), adminToken: z.string().max(300).default(""), 
     }),
     response: z.object({ id: z.number(), slug: z.string(), referralCode: z.string(), referredByStoreId: z.number().nullable(), referredByName: z.string() }),
     async handler(ctx, args) {
+      if (args.createdByOwner) await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const taxDigits = args.taxId.replace(/\D/g, "");
       if (taxDigits.length !== 11 && taxDigits.length !== 14) {
@@ -2507,9 +2592,10 @@ export const Actions = {
 
   setStoreApproval: defineAction({
     description: "Administrador geral aprova, recusa (com motivo), suspende ou reativa uma loja do marketplace. Registra a ação no histórico do administrador.",
-    request: z.object({ storeId: z.number().int().positive(), status: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]), reason: z.string().trim().max(300).default("") }),
+    request: z.object({ storeId: z.number().int().positive(), status: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]), reason: z.string().trim().max(300).default(""), adminToken: z.string().max(300).default(""), }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       await db.update(schema.stores).set({ approvalStatus: args.status, approvalReason: args.status === "aprovada" ? "" : args.reason }).where(eq(schema.stores.id, args.storeId));
@@ -2651,11 +2737,12 @@ export const Actions = {
   }),
 
   deleteSocialPost: defineAction({
-    description: "Remove uma publicação social. Com storeId, só a loja dona remove; sem storeId, é remoção do administrador geral (registrada no histórico).",
-    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null) }),
+    description: "Remove uma publicação social. Com storeId, só a loja dona remove; sem storeId, é remoção do administrador geral (exige a sessão do dono, registrada no histórico).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null), adminToken: z.string().max(300).default("") }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
+      if (!args.storeId) await requireOwner(args.adminToken);
       const [post] = await db.select().from(schema.socialPosts).where(eq(schema.socialPosts.id, args.id));
       if (post && args.storeId && post.storeId !== args.storeId) throw new Error("Esta publicação é de outra loja.");
       if (post && !args.storeId) await auditLog(db, "publicacao_removida_admin", `Post #${post.id} da loja #${post.storeId}`);
@@ -2761,9 +2848,10 @@ export const Actions = {
 
   listAllOrders: defineAction({
     description: "Administrador geral: pedidos de todas as lojas, mais recentes primeiro, com o nome da loja.",
-    request: z.object({ limit: z.number().int().positive().max(300).default(120) }),
+    request: z.object({ limit: z.number().int().positive().max(300).default(120), adminToken: z.string().max(300).default(""), }),
     response: z.object({ orders: z.array(z.object({ id: z.number(), storeId: z.number(), storeName: z.string(), customerName: z.string(), totalCents: z.number(), status: z.string(), createdAt: z.string() })) }),
     async handler(ctx, args) {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const stores = await db.select().from(schema.stores);
       const nameOf = new Map(stores.map((s) => [s.id, s.name]));
@@ -2774,9 +2862,10 @@ export const Actions = {
 
   listAllInvoices: defineAction({
     description: "Administrador geral: mensalidades de todas as lojas, com vencimento e status.",
-    request: z.object({}),
+    request: z.object({ adminToken: z.string().max(300).default(""), }),
     response: z.object({ invoices: z.array(z.object({ id: z.number(), storeId: z.number(), storeName: z.string(), dueDate: z.string(), amountCents: z.number(), status: z.string() })) }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const stores = await db.select().from(schema.stores);
       const nameOf = new Map(stores.map((s) => [s.id, s.name]));
@@ -2787,9 +2876,10 @@ export const Actions = {
 
   listAdminAudit: defineAction({
     description: "Administrador geral: registro de ações importantes (aprovações, suspensões, remoções e cadastros).",
-    request: z.object({}),
+    request: z.object({ adminToken: z.string().max(300).default(""), }),
     response: z.object({ entries: z.array(z.object({ id: z.number(), action: z.string(), detail: z.string(), createdAt: z.string() })) }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const rows = await db.select().from(schema.adminAudit).orderBy(desc(schema.adminAudit.id)).limit(100);
       return { entries: rows.map((r) => ({ id: r.id, action: r.action, detail: r.detail, createdAt: r.createdAt.toISOString() })) };
@@ -2802,10 +2892,10 @@ export const Actions = {
       storeId: z.number().int().positive(),
       plan: z.enum(["gratis", "essencial", "profissional", "sob_consulta", "basico", "completo"]),
       monthlyFeeCents: z.number().int().min(0).max(100_000_00),
-      subscriptionStatus: z.enum(["ativa", "pendente", "suspensa", "bloqueada"]),
-    }),
+      subscriptionStatus: z.enum(["ativa", "pendente", "suspensa", "bloqueada"]), adminToken: z.string().max(300).default(""), }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
       const normalized = normalizePlan(args.plan as string);
@@ -2819,10 +2909,11 @@ export const Actions = {
   }),
 
   deleteStore: defineAction({
-    description: "Exclui uma loja e todo o seu cardápio e pedidos.",
-    request: z.object({ storeId: z.number().int().positive() }),
+    description: "Exclui uma loja e todo o seu cardápio e pedidos. Só o dono da plataforma, com a sessão dele.",
+    request: z.object({ storeId: z.number().int().positive(), adminToken: z.string().max(300).default(""), }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const storeOrders = await db.select({ id: schema.orders.id }).from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
       for (const o of storeOrders) {
@@ -3427,14 +3518,15 @@ export const Actions = {
   }),
 
   getOwnerOverview: defineAction({
-    description: "Visão geral do dono do Maia Food: MRR, lojas por status, vendas de hoje, faturamento do mês e plano por faixa de cada loja.",
-    request: z.object({}),
+    description: "Visão geral do dono do Maia Food: MRR, lojas por status, vendas de hoje, faturamento do mês e plano por faixa de cada loja. Só com a sessão do dono.",
+    request: z.object({ adminToken: z.string().max(300).default(""), }),
     response: z.object({
       totalStores: z.number(), activeStores: z.number(), pendingStores: z.number(), suspendedStores: z.number(), mrrCents: z.number(),
       todaySalesCents: z.number(), todayOrders: z.number(), monthSalesCents: z.number(),
       perStore: z.array(z.object({ storeId: z.number(), name: z.string(), email: z.string(), whatsapp: z.string(), taxId: z.string(), approvalStatus: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]), approvalReason: z.string(), dueDate: z.string(), todayCents: z.number(), todayCount: z.number(), totalCents: z.number(), totalCount: z.number(), monthCents: z.number(), monthCount: z.number(), tierKey: z.enum(["gratis", "essencial", "profissional", "sob_consulta"]), tierLabel: z.string(), suggestedFeeCents: z.number().nullable(), monthlyFeeCents: z.number() })),
     }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const stores = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
       const allOrders = await db.select().from(schema.orders);
@@ -3607,23 +3699,28 @@ export const Actions = {
   }),
 
   getPlatformSettings: defineAction({
-    description: "Lê as configurações da plataforma Maia Food definidas pelo dono (WhatsApps, horários, regra de vencimento, treinamento, grupos).",
-    request: z.object({}),
+    description: "Lê as configurações da plataforma Maia Food definidas pelo dono (WhatsApps, horários, regra de vencimento, treinamento, grupos). A chave PIX da plataforma só volta para a sessão do dono.",
+    request: z.object({ adminToken: z.string().max(300).default(""), }),
     response: z.object({ settings: z.record(z.string(), z.string()) }),
-    async handler(ctx) {
+    async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const rows = await db.select().from(schema.platformSettings);
+      const isOwner = await isOwnerTokenValid(args.adminToken);
       const settings: Record<string, string> = {};
-      for (const r of rows) settings[r.key] = r.value;
+      for (const r of rows) {
+        if (!isOwner && (r.key === "platform_pix_key" || r.key === "platform_pix_name")) continue;
+        settings[r.key] = r.value;
+      }
       return { settings };
     },
   }),
 
   savePlatformSettings: defineAction({
     description: "Salva configurações da plataforma (dono do Maia Food): contatos, regra de vencimento/bloqueio, treinamento e links de grupos.",
-    request: z.object({ entries: z.array(z.object({ key: z.string().min(1).max(60), value: z.string().max(500) })).max(30) }),
+    request: z.object({ entries: z.array(z.object({ key: z.string().min(1).max(60), value: z.string().max(500) })).max(30), adminToken: z.string().max(300).default(""), }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       for (const e of args.entries) {
         const [existing] = await db.select().from(schema.platformSettings).where(eq(schema.platformSettings.key, e.key));
@@ -3751,9 +3848,10 @@ export const Actions = {
 
   saveInvoice: defineAction({
     description: "Dono gera/edita uma mensalidade de uma loja (vencimento, valor, status e código PIX copia e cola). Marcar como paga desbloqueia a loja se era essa fatura que bloqueava.",
-    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), dueDate: z.string().trim().max(20).default(""), amountCents: z.number().int().min(0).max(100000000), status: z.enum(["aberto", "pago"]).default("aberto"), pixCode: z.string().trim().max(1000).default("") }),
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), dueDate: z.string().trim().max(20).default(""), amountCents: z.number().int().min(0).max(100000000), status: z.enum(["aberto", "pago"]).default("aberto"), pixCode: z.string().trim().max(1000).default(""), adminToken: z.string().max(300).default(""), }),
     response: z.object({ id: z.number(), blocked: z.boolean() }),
     async handler(ctx, args) {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
       let id = args.id;
@@ -3903,9 +4001,10 @@ export const Actions = {
 
   savePartner: defineAction({
     description: "Dono cadastra/edita um parceiro (maquininha, gráfica, tablets, nota fiscal, crédito, logística).",
-    request: z.object({ id: z.number().int().positive().nullable().default(null), name: z.string().trim().min(1).max(80), category: z.string().trim().max(60).default(""), description: z.string().trim().max(300).default(""), siteUrl: z.string().trim().max(300).default(""), whatsapp: z.string().trim().max(30).default(""), active: z.boolean().default(true) }),
+    request: z.object({ id: z.number().int().positive().nullable().default(null), name: z.string().trim().min(1).max(80), category: z.string().trim().max(60).default(""), description: z.string().trim().max(300).default(""), siteUrl: z.string().trim().max(300).default(""), whatsapp: z.string().trim().max(30).default(""), active: z.boolean().default(true), adminToken: z.string().max(300).default("") }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       if (args.id) { await db.update(schema.partners).set({ name: args.name, category: args.category, description: args.description, siteUrl: args.siteUrl, whatsapp: args.whatsapp.replace(/\D/g, ""), active: args.active }).where(eq(schema.partners.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
       const [row] = await db.insert(schema.partners).values({ name: args.name, category: args.category, description: args.description, siteUrl: args.siteUrl, whatsapp: args.whatsapp.replace(/\D/g, ""), active: args.active }).returning();
@@ -3915,10 +4014,11 @@ export const Actions = {
   }),
 
   deletePartner: defineAction({
-    description: "Exclui um parceiro cadastrado.",
-    request: z.object({ id: z.number().int().positive() }),
+    description: "Exclui um parceiro cadastrado. Só o dono da plataforma.",
+    request: z.object({ id: z.number().int().positive(), adminToken: z.string().max(300).default(""), }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       await db.delete(schema.partners).where(eq(schema.partners.id, args.id));
       ctx.invalidateQueries(); return { ok: true };
@@ -4528,9 +4628,10 @@ export const Actions = {
 
   listHealthEvents: defineAction({
     description: "Histórico da Saúde do Sistema de uma loja (ou de todas, no painel do administrador geral): erros encontrados, o que foi corrigido sozinho e o que está esperando o lojista.",
-    request: z.object({ storeId: z.number().int().positive().nullable().default(null) }),
+    request: z.object({ storeId: z.number().int().positive().nullable().default(null), adminToken: z.string().max(300).default(""), }),
     response: z.object({ events: z.array(healthEventShape) }),
     async handler(ctx, args) {
+      if (!args.storeId) await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       if (args.storeId) await requireStore(db, args.storeId);
       return { events: await listHealthEventsMapped(db, args.storeId, args.storeId ? 60 : 100) };
@@ -4538,10 +4639,11 @@ export const Actions = {
   }),
 
   runPlatformHealthCheck: defineAction({
-    description: "Saúde do Sistema de TODAS as lojas (administrador geral): roda a verificação em cada loja, corrige o que é seguro e devolve o resumo por loja e os avisos recentes de toda a plataforma.",
-    request: z.object({}),
+    description: "Saúde do Sistema de TODAS as lojas (administrador geral): roda a verificação em cada loja, corrige o que é seguro e devolve o resumo por loja e os avisos recentes de toda a plataforma. Só com a sessão do dono.",
+    request: z.object({ adminToken: z.string().max(300).default(""), }),
     response: z.object({ stores: z.array(z.object({ storeId: z.number(), storeName: z.string(), openCount: z.number(), criticalCount: z.number(), fixedNow: z.number() })), events: z.array(healthEventShape) }),
-    async handler(ctx) {
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const stores = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
       const summary = [];
@@ -4557,9 +4659,10 @@ export const Actions = {
 
   resolveHealthEvent: defineAction({
     description: "Marca um aviso da Saúde do Sistema como resolvido (o lojista já cuidou dele). Não apaga o histórico — o aviso continua registrado como resolvido.",
-    request: z.object({ eventId: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null) }),
+    request: z.object({ eventId: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null), adminToken: z.string().max(300).default(""), }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
+      if (!args.storeId) await requireOwner(args.adminToken);
       const db = ctx.db<typeof schema>();
       const [ev] = await db.select().from(schema.healthEvents).where(eq(schema.healthEvents.id, args.eventId));
       if (!ev) throw new Error("Aviso não encontrado.");
