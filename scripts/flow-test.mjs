@@ -459,17 +459,42 @@ await check("mensalidade: tolerância dias 11-12 aberta, 00:00 do dia 13 bloquei
   const err = await callExpectError("placeOrder", { storeId: indicatedId, customerName: "Cliente Bloqueio", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
   if (!/bloqueada por mensalidade/i.test(err)) throw new Error(`pedido bloqueado com mensagem errada: ${err}`);
   if (health.paymentProvider !== "stub") return `bloqueio dia 13 ok; webhook pulado (provedor=${health.paymentProvider}, rode com PAYMENT_PROVIDER=stub)`;
+  if (!/^ORDTEST/.test(inv.providerChargeId)) throw new Error(`stub tinha que simular order da API de Orders (ORD...): ${inv.providerChargeId}`);
   // segredo errado não libera
   await callExpectError("paymentWebhook", { provider: "stub", chargeId: inv.providerChargeId, status: "paid", secret: "errado" });
-  // webhook pago (endpoint HTTP, como o provedor chama) libera na hora
-  const wh = await fetch(`${BASE}/webhooks/pagamento`, { method: "POST", headers: { "content-type": "application/json", "x-webhook-secret": process.env.PAYMENT_WEBHOOK_SECRET ?? "teste-webhook" }, body: JSON.stringify({ chargeId: inv.providerChargeId, status: "paid" }) });
-  const whBody = await wh.json().catch(() => ({}));
-  if (!wh.ok || !whBody.paid || whBody.blocked) throw new Error(`webhook não liberou: HTTP ${wh.status} ${JSON.stringify(whBody)}`);
+  // Webhook no formato da API de Orders do Mercado Pago: POST
+  // ?data.id=ORD...&type=order, corpo { type:"order", data:{ id } },
+  // x-signature = HMAC-SHA256 do manifesto com a chave secreta.
+  const { createHmac, randomUUID } = await import("node:crypto");
+  const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET ?? "teste-webhook";
+  const sendOrderWebhook = async (status, secret = webhookSecret) => {
+    const ts = String(Math.floor(Date.now() / 1000));
+    const requestId = randomUUID();
+    const manifest = `id:${inv.providerChargeId.toLowerCase()};request-id:${requestId};ts:${ts};`;
+    const v1 = createHmac("sha256", secret).update(manifest).digest("hex");
+    const res = await fetch(`${BASE}/webhooks/pagamento?data.id=${encodeURIComponent(inv.providerChargeId)}&type=order`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-signature": `ts=${ts},v1=${v1}`, "x-request-id": requestId },
+      // status só existe no stub: simula o estado da order no provedor;
+      // a confirmação consulta esse estado (processed/accredited).
+      body: JSON.stringify({ type: "order", action: "order.updated", data: { id: inv.providerChargeId }, status }),
+    });
+    return { res, body: await res.json().catch(() => ({})) };
+  };
+  // assinatura errada é recusada e não libera
+  const bad = await sendOrderWebhook("paid", "segredo-errado");
+  if (bad.res.ok || bad.body.paid) throw new Error(`assinatura errada tinha que recusar: HTTP ${bad.res.status}`);
+  // order ainda aguardando transferência (action_required) não libera
+  const pending = await sendOrderWebhook("action_required");
+  if (!pending.res.ok || pending.body.paid || !pending.body.blocked) throw new Error(`pendente não podia liberar: ${JSON.stringify(pending.body)}`);
+  // order processada/acreditada libera na hora
+  const wh = await sendOrderWebhook("processed");
+  if (!wh.res.ok || !wh.body.paid || wh.body.blocked) throw new Error(`webhook não liberou: HTTP ${wh.res.status} ${JSON.stringify(wh.body)}`);
   list = await call("listInvoices", { storeId: indicatedId });
   if (list.blocked || list.invoices.find((i) => i.id === inv.id).status !== "pago") throw new Error("fatura não ficou paga/desbloqueada");
   const order = await call("placeOrder", { storeId: indicatedId, customerName: "Cliente Liberado", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
   if (!order.orderId) throw new Error("pedido não voltou depois de pagar");
-  return "dia 12 aberta, dia 13 bloqueada, webhook pago desbloqueou e pedido voltou";
+  return "dia 12 aberta, dia 13 bloqueada, assinatura errada recusada, pendente não liberou, order processed desbloqueou e pedido voltou";
 });
 
 const failed = results.filter((r) => !r.ok);

@@ -100,6 +100,10 @@ function monthLabelPt(year: number, month: number): string {
  * nunca no código. Sem provedor configurado, nada é fingido: a fatura usa
  * o PIX manual (chave PIX da plataforma) e a tela avisa o estado honesto.
  *   PAYMENT_PROVIDER=mercadopago | asaas | stub (stub = só teste local)
+ *   Mercado Pago = Checkout Transparente / API de Orders (POST /v1/orders,
+ *   type=online, Pix bank_transfer); webhook tópico "order" configurado no
+ *   painel de desenvolvedores, assinatura x-signature validada com a chave
+ *   secreta do painel de webhooks (= PAYMENT_WEBHOOK_SECRET).
  *   PAYMENT_API_KEY=... (ou MERCADOPAGO_ACCESS_TOKEN / ASAAS_API_KEY)
  *   PAYMENT_WEBHOOK_SECRET=... (segredo do webhook)
  *   PAYMENT_ENV=sandbox | production (Asaas; padrão production)
@@ -217,33 +221,59 @@ async function createProviderPixCharge(args: {
   const provider = paymentProvider();
   const amount = Math.round(args.amountCents) / 100;
   if (provider.name === "stub") {
-    // Só para teste local (PAYMENT_PROVIDER=stub): código claramente de teste.
-    const chargeId = `stub-${args.externalReference}`;
+    // Só para teste local (PAYMENT_PROVIDER=stub): simula a resposta da
+    // API de Orders do Mercado Pago — order nasce action_required /
+    // waiting_transfer com QR em transactions.payments[0].payment_method.
     const pixCode = staticPixCode("stub@maiafood.teste", args.amountCents, "MAIA FOOD TESTE", args.externalReference);
-    return { chargeId, pixCode, pixQrCode: pixCode };
+    const order = {
+      id: `ORDTEST${args.externalReference.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 20)}`,
+      type: "online", processing_mode: "automatic",
+      external_reference: args.externalReference,
+      total_amount: amount.toFixed(2),
+      status: "action_required", status_detail: "waiting_transfer",
+      transactions: { payments: [{ id: `PAYTEST${args.externalReference.replace(/[^A-Za-z0-9]/g, "").toUpperCase().slice(0, 20)}`, amount: amount.toFixed(2), status: "action_required", status_detail: "waiting_transfer", payment_method: { id: "pix", type: "bank_transfer", qr_code: pixCode, qr_code_base64: "" } }] },
+    };
+    stubOrders().set(order.id, order);
+    const pix = extractMercadoPagoOrderPix(order);
+    return { chargeId: order.id, pixCode: pix.qrCode, pixQrCode: pix.qrCode };
   }
   if (!provider.configured) throw new Error("Provedor de pagamento não configurado no servidor.");
   const key = paymentApiKey();
-  const base = envVar("PUBLIC_BASE_URL").replace(/\/$/, "");
-  const notificationUrl = base ? `${base}/webhooks/pagamento` : undefined;
   if (provider.name === "mercadopago") {
-    const res = await fetch("https://api.mercadopago.com/v1/payments", {
+    // Checkout Transparente / API de Orders (a API de Payments será
+    // descontinuada): POST /v1/orders, type=online, processamento
+    // automático, Pix como payment_method { id: "pix", type:
+    // "bank_transfer" }. external_reference é obrigatório no Pix
+    // (máx. 64 caracteres: letras, números, hífen e sublinhado).
+    // Notificação NÃO vai no corpo: o webhook (tópico "order") é
+    // configurado no painel de desenvolvedores do Mercado Pago.
+    const amountStr = amount.toFixed(2);
+    const expiration = new Date(`${args.dueDate}T23:59:59-03:00`);
+    if (!Number.isNaN(expiration.getTime())) expiration.setDate(expiration.getDate() + 60);
+    const res = await fetch("https://api.mercadopago.com/v1/orders", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "x-idempotency-key": args.externalReference },
       body: JSON.stringify({
-        transaction_amount: amount,
+        type: "online",
+        processing_mode: "automatic",
+        external_reference: args.externalReference.slice(0, 64),
+        total_amount: amountStr,
         description: args.description,
-        payment_method_id: "pix",
-        external_reference: args.externalReference,
-        ...(notificationUrl ? { notification_url: notificationUrl } : {}),
         payer: { email: args.payerEmail || "lojista@maiafood.com.br", first_name: args.payerName || "Loja" },
+        transactions: {
+          payments: [{
+            amount: amountStr,
+            ...(Number.isNaN(expiration.getTime()) ? {} : { date_of_expiration: expiration.toISOString() }),
+            payment_method: { id: "pix", type: "bank_transfer" },
+          }],
+        },
       }),
     });
     const body: any = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(`Mercado Pago respondeu HTTP ${res.status} ao gerar o PIX.`);
-    const tx = body?.point_of_interaction?.transaction_data ?? {};
-    if (!body?.id || !tx.qr_code) throw new Error("Mercado Pago não devolveu o código PIX da cobrança.");
-    return { chargeId: String(body.id), pixCode: String(tx.qr_code), pixQrCode: tx.qr_code_base64 ? `data:image/png;base64,${tx.qr_code_base64}` : String(tx.qr_code) };
+    const pix = extractMercadoPagoOrderPix(body);
+    if (!body?.id || !pix.qrCode) throw new Error("Mercado Pago não devolveu o código PIX da cobrança.");
+    return { chargeId: String(body.id), pixCode: pix.qrCode, pixQrCode: pix.qrCodeBase64 ? `data:image/png;base64,${pix.qrCodeBase64}` : pix.qrCode };
   }
   // Asaas: cliente (por CPF/CNPJ da loja) -> cobrança PIX -> QR Code.
   const asaasBase = envVar("PAYMENT_ENV").toLowerCase() === "sandbox" ? "https://api-sandbox.asaas.com/v3" : "https://api.asaas.com/v3";
@@ -266,21 +296,65 @@ async function createProviderPixCharge(args: {
   return { chargeId: String(pay.id), pixCode: String(qr.payload), pixQrCode: qr.encodedImage ? `data:image/png;base64,${qr.encodedImage}` : String(qr.payload) };
 }
 
-/** Confere no provedor se a cobrança está paga (não confia só no webhook). */
-async function providerChargeIsPaid(chargeId: string): Promise<boolean> {
+/** Orders simuladas do stub de teste (só PAYMENT_PROVIDER=stub). */
+function stubOrders(): Map<string, any> {
+  const g = globalThis as any;
+  if (!g.__maiaStubOrders) g.__maiaStubOrders = new Map();
+  return g.__maiaStubOrders;
+}
+
+/** QR/copia-e-cola de uma order Pix da API de Orders. */
+export function extractMercadoPagoOrderPix(order: any): { qrCode: string; qrCodeBase64: string; ticketUrl: string } {
+  const pm = order?.transactions?.payments?.[0]?.payment_method ?? {};
+  return {
+    qrCode: String(pm.qr_code ?? ""),
+    qrCodeBase64: String(pm.qr_code_base64 ?? ""),
+    ticketUrl: String(pm.ticket_url ?? ""),
+  };
+}
+
+export type ProviderChargeState = "paid" | "pending" | "expired" | "canceled" | "failed" | "unknown";
+
+/**
+ * Estado de uma order da API de Orders: paga só quando a order/transação
+ * está processed (accredited); action_required/waiting_transfer = Pix
+ * aguardando pagamento; expired/canceled/failed/refunded não liberam.
+ */
+export function mercadoPagoOrderState(order: any): ProviderChargeState {
+  const pay = order?.transactions?.payments?.[0] ?? {};
+  const statuses = [String(order?.status ?? ""), String(pay.status ?? "")];
+  const details = [String(order?.status_detail ?? ""), String(pay.status_detail ?? "")];
+  if (statuses.includes("processed") || details.includes("accredited")) return "paid";
+  if (statuses.includes("expired") || details.includes("expired")) return "expired";
+  if (statuses.includes("canceled") || statuses.includes("cancelled") || details.includes("canceled")) return "canceled";
+  if (statuses.some((x) => ["failed", "refunded", "rejected"].includes(x))) return "failed";
+  if (statuses.some((x) => ["created", "processing", "action_required"].includes(x))) return "pending";
+  return "unknown";
+}
+
+/** Consulta a cobrança no provedor (não confia só no payload do webhook). */
+async function providerChargeState(chargeId: string): Promise<ProviderChargeState> {
   const provider = paymentProvider();
-  if (provider.name === "stub") return true;
-  if (!provider.configured) return false;
+  if (provider.name === "stub") {
+    const order = stubOrders().get(chargeId);
+    return order ? mercadoPagoOrderState(order) : "unknown";
+  }
+  if (!provider.configured) return "unknown";
   const key = paymentApiKey();
   if (provider.name === "mercadopago") {
-    const res = await fetch(`https://api.mercadopago.com/v1/payments/${encodeURIComponent(chargeId)}`, { headers: { authorization: `Bearer ${key}` } });
+    const res = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(chargeId)}`, { headers: { authorization: `Bearer ${key}` } });
     const body: any = await res.json().catch(() => ({}));
-    return res.ok && body?.status === "approved";
+    return res.ok ? mercadoPagoOrderState(body) : "unknown";
   }
   const asaasBase = envVar("PAYMENT_ENV").toLowerCase() === "sandbox" ? "https://api-sandbox.asaas.com/v3" : "https://api.asaas.com/v3";
   const res = await fetch(`${asaasBase}/payments/${encodeURIComponent(chargeId)}`, { headers: { access_token: key } });
   const body: any = await res.json().catch(() => ({}));
-  return res.ok && ["RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"].includes(String(body?.status ?? ""));
+  if (!res.ok) return "unknown";
+  const st = String(body?.status ?? "");
+  if (["RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"].includes(st)) return "paid";
+  if (st === "OVERDUE") return "expired";
+  if (["REFUNDED", "DELETED", "CHARGEBACK_REQUESTED"].includes(st)) return "failed";
+  return "pending";
 }
 
 async function platformSetting(db: Db, key: string): Promise<string> {
@@ -3564,7 +3638,7 @@ export const Actions = {
   }),
 
   paymentWebhook: defineAction({
-    description: "Webhook do provedor de pagamento: confirma o pagamento da cobrança PIX (conferindo no provedor, exceto stub de teste), marca a fatura como paga e desbloqueia a loja na hora. Exige o segredo PAYMENT_WEBHOOK_SECRET do servidor.",
+    description: "Webhook do provedor de pagamento (Mercado Pago: tópico order da API de Orders, assinatura x-signature validada no servidor com a chave secreta do painel de webhooks): confirma o pagamento consultando a order no provedor, marca a fatura como paga e desbloqueia a loja na hora. Exige o segredo PAYMENT_WEBHOOK_SECRET do servidor.",
     request: z.object({
       provider: z.string().trim().max(30).default(""),
       chargeId: z.string().trim().min(1).max(120),
@@ -3584,9 +3658,26 @@ export const Actions = {
         return { ok: true, paid: true, invoiceId: invoice.id, storeId: invoice.storeId, blocked };
       }
       const provider = paymentProvider();
-      let paid = false;
-      if (provider.name === "stub") paid = ["paid", "approved", "RECEIVED", "CONFIRMED"].includes(args.status);
-      else paid = await providerChargeIsPaid(args.chargeId);
+      if (provider.name === "stub") {
+        // Simula a order mudando de estado no "provedor" (só teste local);
+        // a confirmação abaixo consulta esse estado, como no Mercado Pago.
+        const order = stubOrders().get(args.chargeId);
+        if (order) {
+          const st = args.status.toLowerCase();
+          if (["paid", "processed", "accredited", "approved"].includes(st)) {
+            order.status = "processed"; order.status_detail = "accredited";
+            order.transactions.payments[0].status = "processed";
+            order.transactions.payments[0].status_detail = "accredited";
+          } else if (["expired", "canceled", "cancelled", "failed"].includes(st)) {
+            order.status = st === "cancelled" ? "canceled" : st;
+            order.status_detail = order.status;
+            order.transactions.payments[0].status = order.status;
+            order.transactions.payments[0].status_detail = order.status;
+          }
+        }
+      }
+      const chargeState = await providerChargeState(args.chargeId);
+      const paid = chargeState === "paid";
       if (!paid) return { ok: true, paid: false, invoiceId: invoice.id, storeId: invoice.storeId, blocked: isInvoiceBlockingAt(invoice.dueDate, invoice.status, billingNow()) };
       await db.update(schema.invoices).set({ status: "pago", paidAt: new Date() }).where(eq(schema.invoices.id, invoice.id));
       const { blocked } = await refreshBillingBlock(db, invoice.storeId);

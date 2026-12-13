@@ -37,12 +37,16 @@
 //   LLM_MODEL (default gpt-4o-mini)
 //   PAYMENT_PROVIDER (mercadopago|asaas|stub) + PAYMENT_API_KEY +
 //   PAYMENT_WEBHOOK_SECRET + PUBLIC_BASE_URL — mensalidade automática PIX.
+//   Mercado Pago (API de Orders): PAYMENT_API_KEY = Access Token de
+//   produção; PAYMENT_WEBHOOK_SECRET = chave secreta gerada no painel
+//   de desenvolvedores (Webhooks > Configurar notificações, evento
+//   "Order (Mercado Pago)") — valida a assinatura x-signature.
 //   Sem provedor, a fatura usa PIX manual e nada é fingido como automático.
 
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -279,11 +283,35 @@ const server = Bun.serve({
       if (req.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405 });
       let payload: any = {};
       try { payload = await req.json(); } catch { /* corpo vazio/inválido */ }
-      // Mercado Pago: { data: { id } } · Asaas: { event, payment: { id } }
-      // Stub de teste: { chargeId, status } + header x-webhook-secret.
-      const chargeId = String(payload?.chargeId ?? payload?.data?.id ?? payload?.payment?.id ?? "");
+      // Mercado Pago (API de Orders): POST ?data.id=ORD...&type=order com
+      // corpo { type: "order", action: "order.updated", data: { id } } e
+      // header x-signature (ts=...,v1=HMAC-SHA256) + x-request-id.
+      // Asaas: { event, payment: { id } } + header asaas-access-token.
+      // Stub de teste: mesmo formato do Mercado Pago (assinado) ou
+      // { chargeId, status } + header x-webhook-secret.
+      const chargeId = String(url.searchParams.get("data.id") ?? payload?.chargeId ?? payload?.data?.id ?? payload?.payment?.id ?? "");
       const status = String(payload?.status ?? payload?.event ?? payload?.payment?.status ?? "");
-      const secret = req.headers.get("x-webhook-secret") ?? process.env.PAYMENT_WEBHOOK_SECRET ?? "";
+      const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET ?? "";
+      let secret = req.headers.get("x-webhook-secret") ?? req.headers.get("asaas-access-token") ?? "";
+      const xSignature = req.headers.get("x-signature");
+      if (xSignature || (process.env.PAYMENT_PROVIDER ?? "").toLowerCase() === "mercadopago") {
+        // Valida a assinatura do Mercado Pago: manifesto
+        // "id:{data.id};request-id:{x-request-id};ts:{ts};" (partes
+        // ausentes são omitidas; data.id alfanumérico em minúsculas),
+        // HMAC-SHA256 com a chave secreta do painel de webhooks.
+        const parts = Object.fromEntries(xSignature?.split(",").map((kv) => kv.split("=").map((x) => x.trim())) ?? []);
+        const requestId = req.headers.get("x-request-id") ?? "";
+        const manifestFor = (id: string) =>
+          `${id ? `id:${id};` : ""}${requestId ? `request-id:${requestId};` : ""}${parts.ts ? `ts:${parts.ts};` : ""}`;
+        const valid = Boolean(webhookSecret && parts.ts && parts.v1) &&
+          [chargeId, chargeId.toLowerCase()].some((id) => {
+            const expected = createHmac("sha256", webhookSecret).update(manifestFor(id)).digest("hex");
+            return expected.length === String(parts.v1).length &&
+              timingSafeEqual(Buffer.from(expected), Buffer.from(String(parts.v1)));
+          });
+        if (!valid) return Response.json({ error: "Webhook recusado: assinatura inválida." }, { status: 401 });
+        secret = webhookSecret;
+      }
       const def: any = (Actions as any).paymentWebhook;
       try {
         const args = def.request.parse({ provider: process.env.PAYMENT_PROVIDER ?? "", chargeId, status, secret });

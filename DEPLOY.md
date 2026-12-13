@@ -35,10 +35,24 @@ aprovação do Eduardo antes de qualquer gasto.
 - [ ] Conta do provedor (Mercado Pago ou Asaas) no CNPJ do dono do MaiaFood,
       para o dinheiro cair direto na conta/PJ dele.
 - [ ] Definir como variáveis do serviço (nunca commitar, nunca no painel):
-      `PAYMENT_PROVIDER=mercadopago` ou `asaas`, `PAYMENT_API_KEY=...`,
-      `PAYMENT_WEBHOOK_SECRET=...`, `PUBLIC_BASE_URL=https://maiafood.com.br`
-      e, no Asaas de teste, `PAYMENT_ENV=sandbox`.
-- [ ] Webhook do provedor apontando para `PUBLIC_BASE_URL/webhooks/pagamento`.
+      `PAYMENT_PROVIDER=mercadopago` ou `asaas`,
+      `PAYMENT_API_KEY` = chave do provedor (Mercado Pago: Access Token
+      de produção), `PAYMENT_WEBHOOK_SECRET` = segredo do webhook (ver
+      abaixo), `PUBLIC_BASE_URL=https://maiafood.com.br` e, no Asaas de
+      teste, `PAYMENT_ENV=sandbox`.
+- [ ] Mercado Pago (Checkout Transparente / **API de Orders** — a API de
+      Payments será descontinuada): aplicação no painel de
+      desenvolvedores com Tipo de API = API de Orders e ambiente de
+      produção ativado. Cobrança via `POST /v1/orders` (`type=online`,
+      Pix `bank_transfer`); confirmação via `GET /v1/orders/{id}`.
+- [ ] Webhook do Mercado Pago: painel de desenvolvedores > aplicação >
+      **Webhooks > Configurar notificações**, modo Produção, URL
+      `https://maiafood.com.br/webhooks/pagamento`, evento **Order
+      (Mercado Pago)** (tópico `order`). Ao salvar, o painel gera a
+      **chave secreta** da assinatura — é ela que vai em
+      `PAYMENT_WEBHOOK_SECRET` (valida o header `x-signature`); sem ela
+      o webhook é recusado. Asaas: webhook para a mesma URL com token
+      de autenticação igual a `PAYMENT_WEBHOOK_SECRET`.
 - [ ] Sem provedor: a fatura usa PIX manual (chave PIX da plataforma no
       Painel do Dono) e a tela avisa que a cobrança automática não está ativa.
       Regra: vence dia 10, tolerância dias 11 e 12, bloqueio 00:00 do dia 13,
