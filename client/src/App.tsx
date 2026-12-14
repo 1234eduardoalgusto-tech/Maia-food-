@@ -265,6 +265,14 @@ export function fmtPhoneBR(raw: string): string {
   return raw;
 }
 
+/** Telefone no formato internacional da tela de suporte. */
+export function fmtPhoneIntl(raw: string): string {
+  const d = waIntlPhone(raw);
+  if (d.length === 13) return `+${d.slice(0, 2)} ${d.slice(2, 4)} ${d.slice(4, 9)}-${d.slice(9)}`;
+  if (d.length === 12) return `+${d.slice(0, 2)} ${d.slice(2, 4)} ${d.slice(4, 8)}-${d.slice(8)}`;
+  return d ? `+${d}` : "";
+}
+
 /**
  * Copia um texto de verdade: tenta a área de transferência do aparelho e, se o
  * ambiente bloquear (acontece dentro de aplicativos), usa o método antigo de
@@ -662,6 +670,232 @@ function testOrderSound() {
   ensureOrderAudio();
   playOrderAlarmBurst();
   window.setTimeout(playOrderAlarmBurst, 450);
+}
+
+/**
+ * Configurações de Impressoras (layout da referência do Eduardo): impressão
+ * customizada por campos, modo avançado, impressão automática ao receber
+ * pedido novo, modo de impressão, tamanho da fonte e dispositivos
+ * Bluetooth para parear. A impressora fica ligada a ESTE aparelho, então
+ * modo/fonte/campos/dispositivo pareado moram no localStorage do aparelho
+ * (por loja); o liga/desliga da impressão automática e o nome da impressora
+ * continuam salvos na loja (servidor), como já eram.
+ *
+ * Bluetooth de verdade: Web Bluetooth (Chrome/Android) — "Escanear
+ * dispositivos" abre a lista do próprio navegador (a página não pode listar
+ * aparelhos sozinha, sem o lojista escolher), parear conecta e a comanda vai
+ * em ESC/POS para a característica de escrita da impressora. Navegador sem
+ * Web Bluetooth (iPhone/Safari, por exemplo) mostra o aviso honesto e a
+ * comanda continua imprimível pela janela de impressão do aparelho.
+ */
+type PrinterMode = "completa" | "resumida" | "cozinha";
+type PrinterFont = "pequena" | "normal" | "grande";
+type PrinterFields = {
+  loja: boolean; cliente: boolean; telefone: boolean; endereco: boolean;
+  precos: boolean; total: boolean; pagamento: boolean; observacoes: boolean;
+};
+type PrinterSettings = {
+  custom: boolean; advanced: boolean; mode: PrinterMode; font: PrinterFont;
+  paper: "58" | "80"; copies: number; fields: PrinterFields;
+  btName: string; btId: string;
+};
+const PRINTER_DEFAULTS: PrinterSettings = {
+  custom: false, advanced: false, mode: "completa", font: "normal",
+  paper: "80", copies: 1,
+  fields: { loja: true, cliente: true, telefone: true, endereco: true, precos: true, total: true, pagamento: true, observacoes: true },
+  btName: "", btId: "",
+};
+function printerSettingsKey(storeId: number): string { return `maia-food:printer:${storeId}`; }
+function loadPrinterSettings(storeId: number): PrinterSettings {
+  try {
+    const raw = readLocalValue(printerSettingsKey(storeId));
+    if (!raw) return { ...PRINTER_DEFAULTS, fields: { ...PRINTER_DEFAULTS.fields } };
+    const parsed = JSON.parse(raw) as Partial<PrinterSettings>;
+    return {
+      ...PRINTER_DEFAULTS, ...parsed,
+      fields: { ...PRINTER_DEFAULTS.fields, ...(parsed.fields ?? {}) },
+      copies: Math.min(3, Math.max(1, Number(parsed.copies) || 1)),
+    };
+  } catch { return { ...PRINTER_DEFAULTS, fields: { ...PRINTER_DEFAULTS.fields } }; }
+}
+function savePrinterSettings(storeId: number, s: PrinterSettings) {
+  writeLocalValue(printerSettingsKey(storeId), JSON.stringify(s));
+  try { window.dispatchEvent(new Event("maia-food:printer-changed")); } catch { /* sem evento: a tela atual já sabe */ }
+}
+const PRINTER_MODE_LABEL: Record<PrinterMode, string> = {
+  completa: "Impressão completa",
+  resumida: "Impressão resumida",
+  cozinha: "Só cozinha (itens e observações)",
+};
+const PRINTER_FONT_LABEL: Record<PrinterFont, string> = { pequena: "Pequena", normal: "Normal", grande: "Grande" };
+const PRINTER_FONT_PX: Record<PrinterFont, number> = { pequena: 12, normal: 14, grande: 17 };
+
+/** Quais blocos a comanda mostra, juntando modo + impressão customizada. */
+function receiptBlocks(s: PrinterSettings): PrinterFields {
+  if (s.custom) return s.fields;
+  if (s.mode === "cozinha") return { loja: true, cliente: true, telefone: false, endereco: false, precos: false, total: false, pagamento: false, observacoes: true };
+  if (s.mode === "resumida") return { loja: true, cliente: true, telefone: true, endereco: true, precos: false, total: true, pagamento: true, observacoes: true };
+  return { ...PRINTER_DEFAULTS.fields };
+}
+
+const ORDER_STATUS_LABEL: Record<string, string> = {
+  novo: "Recebido", preparando: "Em preparação", pronto: "Pronto",
+  saiu: "Saiu para entrega", entregue: "Entregue", cancelado: "Cancelado", recusado: "Recusado",
+};
+
+/** Texto puro da comanda respeitando modo/campos — serve para copiar, Bluetooth e teste. */
+function buildReceiptText(store: Store, order: Order, s: PrinterSettings): string {
+  const b = receiptBlocks(s);
+  const lines: string[] = [];
+  if (b.loja) {
+    lines.push(store.name.toUpperCase());
+    if (store.optionalFeatures.printPhoneTaxId && (store.whatsapp || store.taxId)) {
+      lines.push([store.whatsapp ? `Tel: ${fmtPhoneBR(store.whatsapp)}` : "", store.taxId ? `CNPJ/CPF: ${store.taxId}` : ""].filter(Boolean).join(" · "));
+    }
+  }
+  if (order.pickupCode) lines.push(`Senha do pedido: ${order.pickupCode}`);
+  lines.push(`PEDIDO #${order.id} — ${ORDER_STATUS_LABEL[order.status] ?? order.status}`);
+  lines.push(new Date(order.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }));
+  lines.push(`Tipo: ${order.orderType === "delivery" ? "Delivery" : order.orderType === "retirada" ? "Retirada" : order.orderType === "express" ? "Express" : "Mesa"}`);
+  if (b.cliente) lines.push(`Cliente: ${order.customerName}`);
+  if (b.telefone && order.customerPhone) lines.push(`Telefone: ${fmtPhoneBR(order.customerPhone)}`);
+  if (b.endereco && order.address) lines.push(`Endereço: ${order.address}`);
+  if (order.customerCpf) lines.push(`CPF: ${order.customerCpf}`);
+  lines.push("--------------------------------");
+  for (const l of order.lines) {
+    lines.push(b.precos ? `${l.qty}x ${l.itemName} — ${fmt(l.qty * l.unitPriceCents)}` : `${l.qty}x ${l.itemName}`);
+    if (l.optionsText) lines.push(`   ${l.optionsText}`);
+    if (b.observacoes && l.note) lines.push(`   Obs: ${l.note}`);
+  }
+  lines.push("--------------------------------");
+  if (b.total) {
+    if (b.precos) {
+      lines.push(`Subtotal: ${fmt(order.subtotalCents)}`);
+      lines.push(order.deliveryFeeCents > 0 ? `Entrega: ${fmt(order.deliveryFeeCents)}` : "Entrega: Grátis");
+      if (order.discountCents > 0) lines.push(`Desconto: -${fmt(order.discountCents)}`);
+      if (order.serviceFeeCents > 0) lines.push(`Taxa de serviço: ${fmt(order.serviceFeeCents)}`);
+      if (order.surchargeCents > 0) lines.push(`Adicional noturno: ${fmt(order.surchargeCents)}`);
+    }
+    lines.push(`TOTAL: ${fmt(order.totalCents)}`);
+  }
+  if (b.pagamento) {
+    lines.push(`Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`);
+    if (order.changeForCents != null && order.changeForCents > 0) lines.push(`Troco para: ${fmt(order.changeForCents)}`);
+  }
+  if (order.courier) lines.push(`Motoboy: ${order.courier}`);
+  if (order.dispatchedAt) lines.push(`Saiu para entrega: ${new Date(order.dispatchedAt).toLocaleString("pt-BR")}`);
+  if (order.deliveredAt) lines.push(`Entregue: ${new Date(order.deliveredAt).toLocaleString("pt-BR")}`);
+  if (order.couponCode) lines.push(`Cupom: ${order.couponCode}`);
+  if (b.observacoes && order.notes) lines.push(`Observações: ${order.notes}`);
+  if (order.refusalReason) lines.push(`Motivo do cancelamento/recusa: ${order.refusalReason}`);
+  return lines.join("\n");
+}
+
+/* --- Web Bluetooth + ESC/POS (impressoras térmicas BLE comuns) --- */
+type BtCharacteristic = {
+  properties: { write?: boolean; writeWithoutResponse?: boolean };
+  writeValue: (v: BufferSource) => Promise<void>;
+  writeValueWithoutResponse?: (v: BufferSource) => Promise<void>;
+};
+type BtDevice = {
+  id: string; name?: string;
+  gatt?: { connected: boolean; connect: () => Promise<{ getPrimaryServices: () => Promise<{ getCharacteristics: () => Promise<BtCharacteristic[]> }[]> }>; disconnect: () => void };
+  addEventListener?: (type: string, fn: () => void) => void;
+};
+type BtNavigator = {
+  bluetooth?: {
+    requestDevice: (opts: unknown) => Promise<BtDevice>;
+    getDevices?: () => Promise<BtDevice[]>;
+  };
+};
+function bluetoothApi(): BtNavigator["bluetooth"] | null {
+  try { return (navigator as unknown as BtNavigator).bluetooth ?? null; } catch { return null; }
+}
+let btPrinterDevice: BtDevice | null = null;
+let btPrinterChar: BtCharacteristic | null = null;
+function btPrinterConnected(): boolean {
+  return !!btPrinterChar && !!btPrinterDevice?.gatt?.connected;
+}
+/** Serviços BLE mais comuns em impressora térmica (para o navegador liberar o acesso). */
+const BT_PRINTER_SERVICES = [0x18f0, 0xff00, 0xffe0, 0xfff0, 0x1800, 0x1801, "49535343-fe7d-4ae5-8fa9-9fafd205e455", "e7810a71-73ae-499d-8c15-faa9aef0c3f2"];
+async function connectBtPrinter(device: BtDevice): Promise<void> {
+  if (!device.gatt) throw new Error("Este dispositivo não aceita conexão Bluetooth pelo navegador.");
+  const server = await device.gatt.connect();
+  const services = await server.getPrimaryServices();
+  for (const svc of services) {
+    const chars = await svc.getCharacteristics().catch(() => [] as BtCharacteristic[]);
+    const writable = chars.find((c) => c.properties.writeWithoutResponse || c.properties.write);
+    if (writable) {
+      btPrinterDevice = device;
+      btPrinterChar = writable;
+      device.addEventListener?.("gattserverdisconnected", () => {
+        btPrinterChar = null;
+        try { window.dispatchEvent(new Event("maia-food:printer-changed")); } catch { /* tela lê no próximo toque */ }
+      });
+      try { window.dispatchEvent(new Event("maia-food:printer-changed")); } catch { /* idem */ }
+      return;
+    }
+  }
+  throw new Error("Conectou, mas não achei a porta de impressão neste dispositivo. Ele pode não ser uma impressora Bluetooth compatível (BLE).");
+}
+/** Escanear/parear: abre a lista de dispositivos do navegador e conecta no escolhido. */
+async function scanAndPairBtPrinter(): Promise<{ name: string; id: string }> {
+  const bt = bluetoothApi();
+  if (!bt) throw new Error("Este navegador não suporta Bluetooth (Web Bluetooth). No Android, use o Chrome; no iPhone, a impressão sai pela janela de impressão do aparelho.");
+  const device = await bt.requestDevice({ acceptAllDevices: true, optionalServices: BT_PRINTER_SERVICES });
+  await connectBtPrinter(device);
+  return { name: device.name || "Impressora Bluetooth", id: device.id };
+}
+/** Reconecta na impressora já pareada neste navegador, sem abrir a lista de novo. */
+async function reconnectBtPrinter(btId: string): Promise<boolean> {
+  if (btPrinterConnected()) return true;
+  const bt = bluetoothApi();
+  if (!bt?.getDevices || !btId) return false;
+  try {
+    const devices = await bt.getDevices();
+    const device = devices.find((d) => d.id === btId) ?? devices[0];
+    if (!device) return false;
+    await connectBtPrinter(device);
+    return btPrinterConnected();
+  } catch { return false; }
+}
+function disconnectBtPrinter() {
+  try { btPrinterDevice?.gatt?.disconnect(); } catch { /* já desconectada */ }
+  btPrinterDevice = null;
+  btPrinterChar = null;
+  try { window.dispatchEvent(new Event("maia-food:printer-changed")); } catch { /* tela lê no próximo toque */ }
+}
+/** Comanda em ESC/POS: fonte, largura do papel e corte no fim. */
+function escPosBytes(text: string, s: PrinterSettings): Uint8Array {
+  const width = s.paper === "58" ? 32 : 48;
+  const clean = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e\n]/g, "");
+  const wrapped: string[] = [];
+  for (const raw of clean.split("\n")) {
+    let line = raw;
+    while (line.length > width) { wrapped.push(line.slice(0, width)); line = `  ${line.slice(width)}`; }
+    wrapped.push(line);
+  }
+  const body = new TextEncoder().encode(wrapped.join("\n") + "\n\n\n");
+  const sizeByte = s.font === "grande" ? 0x11 : s.font === "pequena" ? 0x00 : 0x01;
+  const head = new Uint8Array([0x1b, 0x40, 0x1b, 0x61, 0x00, 0x1d, 0x21, sizeByte]);
+  const tail = new Uint8Array([0x1d, 0x21, 0x00, 0x1d, 0x56, 0x42, 0x00]);
+  const out = new Uint8Array(head.length + body.length + tail.length);
+  out.set(head, 0); out.set(body, head.length); out.set(tail, head.length + body.length);
+  return out;
+}
+async function printTextBluetooth(text: string, s: PrinterSettings): Promise<void> {
+  if (!btPrinterConnected() && !(await reconnectBtPrinter(s.btId))) {
+    throw new Error("Impressora Bluetooth não está conectada neste aparelho. Vá em Impressoras → Escanear dispositivos e pareie de novo.");
+  }
+  const bytes = escPosBytes(text, s);
+  for (let copy = 0; copy < s.copies; copy++) {
+    for (let i = 0; i < bytes.length; i += 180) {
+      const chunk = bytes.slice(i, i + 180);
+      if (btPrinterChar!.writeValueWithoutResponse) await btPrinterChar!.writeValueWithoutResponse(chunk);
+      else await btPrinterChar!.writeValue(chunk);
+      await new Promise((r) => setTimeout(r, 30));
+    }
+  }
 }
 
 function readCookieValue(name: string): string {
@@ -2170,7 +2404,7 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   contas: "Contas a Pagar e Receber",
   mensalidade: "Pagamento Mensalidade",
   config: "Configurações",
-  impressoras: "Impressoras",
+  impressoras: "Configurações de Impressoras",
   integracoes: "Integrações / iFood",
   suporte: "Suporte",
   parceiros: "Parceiros",
@@ -2957,6 +3191,37 @@ function PainelView({
     return () => stopOrderAlarm();
   }, [waitingNew, soundOn, storeId, audioReady]);
   const store = menu.data?.store ?? stores.find((s) => s.id === storeId);
+  // Impressão automática ao receber pedido novo (Configurações de
+  // Impressoras): imprime a comanda na impressora Bluetooth pareada neste
+  // aparelho. Pedido que já estava na tela quando o painel abriu não
+  // imprime (sem enxurrada de comanda antiga) e cada pedido imprime uma vez
+  // só neste aparelho. Sem impressora conectada, avisa na tela — nunca finge
+  // que imprimiu.
+  const [autoPrintNotice, setAutoPrintNotice] = useState("");
+  const seenOrderIdsRef = useRef<Set<number> | null>(null);
+  useEffect(() => { seenOrderIdsRef.current = null; setAutoPrintNotice(""); }, [storeId]);
+  useEffect(() => {
+    const orders = panelOrders.data?.orders;
+    if (!orders || !store) return;
+    if (seenOrderIdsRef.current === null) {
+      seenOrderIdsRef.current = new Set(orders.map((o) => o.id));
+      return;
+    }
+    const fresh = orders.filter((o) => o.status === "novo" && !seenOrderIdsRef.current!.has(o.id));
+    for (const o of orders) seenOrderIdsRef.current.add(o.id);
+    if (fresh.length === 0 || !store.autoPrint) return;
+    const settings = loadPrinterSettings(storeId);
+    void (async () => {
+      for (const order of fresh) {
+        try {
+          await printTextBluetooth(buildReceiptText(store, order, settings), settings);
+          setAutoPrintNotice(`Comanda do pedido #${order.id} impressa automaticamente${settings.btName ? ` em ${settings.btName}` : ""}.`);
+        } catch {
+          setAutoPrintNotice(`Pedido #${order.id} chegou e a impressão automática está ligada, mas nenhuma impressora Bluetooth está conectada neste aparelho. Abra Pedidos → Imprimir, ou pareie em Impressoras → Escanear dispositivos.`);
+        }
+      }
+    })();
+  }, [panelOrders.data, store, storeId]);
   const go = (s: PanelScreen) => setScreen(s);
 
   const quickNav: { key: PanelScreen; label: string; icon: ReactNode }[] = [
@@ -3020,6 +3285,14 @@ function PainelView({
               ? <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => setOrderSoundOn(false)}><BellOff size={17} /> Silenciar</button>
               : <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => { setOrderSoundOn(true); ensureOrderAudio(); setAudioReady(orderAudioReady()); }}><Volume2 size={17} /> Ligar som</button>}
           </span>
+        </div>
+      )}
+
+      {autoPrintNotice && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border border-[#e7e7e0] bg-[#f6f6f3] p-3 text-sm font-semibold" role="status">
+          <Printer size={18} />
+          <span className="min-w-0 flex-1">{autoPrintNotice}</span>
+          <button type="button" className="rounded-lg border border-[#d8d8d2] bg-white px-3 py-1.5 font-display font-bold" onClick={() => setAutoPrintNotice("")}>Entendi</button>
         </div>
       )}
 
@@ -3093,29 +3366,271 @@ function ImpressorasTab({ store }: { store: Store }) {
   const queryClient = useQueryClient();
   const [autoPrint, setAutoPrint] = useState(store.autoPrint);
   const [printerName, setPrinterName] = useState(store.printerName);
+  const [settings, setSettings] = useState<PrinterSettings>(() => loadPrinterSettings(store.id));
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [scanning, setScanning] = useState(false);
+  const [connected, setConnected] = useState(btPrinterConnected);
+  const [pickMode, setPickMode] = useState(false);
+  const [pickFont, setPickFont] = useState(false);
+  const btSupported = bluetoothApi() !== null;
+
+  useEffect(() => {
+    const sync = () => setConnected(btPrinterConnected());
+    window.addEventListener("maia-food:printer-changed", sync);
+    return () => window.removeEventListener("maia-food:printer-changed", sync);
+  }, []);
+
+  const update = (patch: Partial<PrinterSettings>) => {
+    setSettings((prev) => {
+      const next = { ...prev, ...patch, fields: patch.fields ?? prev.fields };
+      savePrinterSettings(store.id, next);
+      return next;
+    });
+    setSaved(false);
+  };
+
   const save = useMutation({
     mutationFn: async () => api.updateStoreSettingsFull({
       storeId: store.id, name: store.name, description: store.description, whatsapp: store.whatsapp, email: store.email, taxId: store.taxId, address: store.address, hours: store.hours,
       deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
       prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
-      autoPrint, printerName: printerName.trim(), openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
+      autoPrint, printerName: (settings.btName || printerName).trim(), openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
       loyaltyEnabled: store.loyaltyEnabled, cashbackPercent: store.cashbackPercent,
     }),
     onSuccess: () => { setSaved(true); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar."),
   });
+
+  const scan = async () => {
+    setError(""); setNotice(""); setScanning(true);
+    try {
+      const paired = await scanAndPairBtPrinter();
+      update({ btName: paired.name, btId: paired.id });
+      setPrinterName(paired.name);
+      setConnected(true);
+      setNotice(`Impressora ${paired.name} emparelhada neste aparelho. Toque em "Imprimir comanda de teste" para conferir.`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      // Cancelar a lista do navegador não é erro: só avisa que nada pareou.
+      setError(/cancel|notfounderror|user/i.test(msg) && !/não suporta/i.test(msg)
+        ? "Nenhum dispositivo foi escolhido — nada foi pareado. Toque em Escanear dispositivos e escolha a impressora na lista do navegador."
+        : msg || "Não foi possível parear. Confira se a impressora está ligada e perto do aparelho.");
+    } finally { setScanning(false); }
+  };
+
+  const testOrder: Order = {
+    id: 0, status: "novo", orderType: "delivery", customerName: "Cliente de teste",
+    customerPhone: "", address: "Rua de teste, 123", customerCpf: "", pickupCode: "",
+    createdAt: new Date().toISOString(), lines: [
+      { qty: 1, itemName: "Item de teste", optionsText: "", note: "Sem cebola", unitPriceCents: 1000 },
+      { qty: 2, itemName: "Outro item", optionsText: "Adicional de teste", note: "", unitPriceCents: 500 },
+    ],
+    subtotalCents: 2000, deliveryFeeCents: 500, discountCents: 0, serviceFeeCents: 0,
+    surchargeCents: 0, totalCents: 2500, paymentMethod: "PIX", paid: false,
+    changeForCents: null, courier: "", couponCode: "", notes: "Comanda de teste do MaiaFood",
+    refusalReason: "",
+  } as unknown as Order;
+
+  const printTest = async () => {
+    setError(""); setNotice("");
+    if (connected || settings.btId) {
+      try {
+        await printTextBluetooth(buildReceiptText(store, testOrder, settings), settings);
+        setConnected(true);
+        setNotice("Comanda de teste enviada para a impressora Bluetooth.");
+        return;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "A impressora Bluetooth não respondeu.");
+        return;
+      }
+    }
+    try { window.print(); setNotice("Sem impressora Bluetooth pareada, a comanda de teste abriu na janela de impressão do aparelho."); }
+    catch { setError("Este aparelho bloqueou a janela de impressão. Pareie uma impressora Bluetooth ou abra o MaiaFood no navegador."); }
+  };
+
+  const toggleRow = (title: string, desc: string, on: boolean, set: (v: boolean) => void) => (
+    <div className="flex items-center gap-3 border-b border-[#e7e7e0] py-4 last:border-b-0">
+      <div className="min-w-0 flex-1">
+        <p className="font-display text-lg font-black">{title}</p>
+        {desc && <p className="text-sm text-[#5c6b62]">{desc}</p>}
+      </div>
+      <button
+        type="button" role="switch" aria-checked={on} aria-label={title}
+        onClick={() => set(!on)}
+        className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${on ? "bg-[#0f766e]" : "bg-[#c9c9c2]"}`}
+      >
+        <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${on ? "left-7" : "left-1"}`} />
+      </button>
+    </div>
+  );
+
+  const fieldLabels: { key: keyof PrinterFields; label: string }[] = [
+    { key: "loja", label: "Nome da loja" },
+    { key: "cliente", label: "Nome do cliente" },
+    { key: "telefone", label: "Telefone do cliente" },
+    { key: "endereco", label: "Endereço de entrega" },
+    { key: "precos", label: "Preço de cada item" },
+    { key: "total", label: "Subtotal, entrega e total" },
+    { key: "pagamento", label: "Forma de pagamento e troco" },
+    { key: "observacoes", label: "Observações do pedido" },
+  ];
+
   return (
     <section className="mt-5 max-w-2xl">
-      <p className="text-sm text-[var(--dim)]">Só impressoras aqui: qual impressora a loja usa e se a comanda imprime sozinha quando chega pedido.</p>
-      <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setSaved(false); setError(""); save.mutate(); }}>
-        <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={autoPrint} onChange={(e) => setAutoPrint(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Imprimir comanda automaticamente ao chegar pedido</span></label>
-        <div><label htmlFor="imp-name" className={labelCls}>Nome da impressora</label><input id="imp-name" {...FIELDS.updateStoreSettingsFull.printerName} className={inputCls} value={printerName} onChange={(e) => setPrinterName(e.target.value)} placeholder="Ex.: Térmica cozinha — USB" /><p className="mt-1 text-xs text-[var(--dim)]">A impressão usa a janela de impressão do navegador. Confira em Pedidos → Imprimir.</p></div>
-        {error && <p role="alert" className="text-sm font-semibold text-red-600">{error}</p>}
-        {saved && <p role="status" className="text-sm font-semibold text-emerald-600">Impressora salva.</p>}
-        <button type="submit" disabled={save.isPending} className={`${btnPrimary} w-full py-3`}>{save.isPending ? "Salvando…" : "Salvar impressora"}</button>
-      </form>
+      <div className="rounded-3xl bg-[#f6f6f3] p-4 sm:p-5">
+        {toggleRow("Impressão customizada", "Montar o conteúdo da impressão no dispositivo, escolhendo o que imprimir em cada linha.", settings.custom, (v) => update({ custom: v }))}
+        {settings.custom && (
+          <div className="mb-2 grid grid-cols-1 gap-1.5 rounded-2xl bg-white p-3 sm:grid-cols-2">
+            {fieldLabels.map((f) => (
+              <label key={f.key} className="flex cursor-pointer items-center gap-2.5 rounded-xl px-2 py-2 text-sm font-semibold hover:bg-[#f6f6f3]">
+                <input
+                  type="checkbox" checked={settings.fields[f.key]}
+                  onChange={(e) => update({ fields: { ...settings.fields, [f.key]: e.target.checked } })}
+                  className="h-5 w-5 accent-[#0f766e]"
+                />
+                {f.label}
+              </label>
+            ))}
+            <p className="px-2 text-xs text-[#5c6b62] sm:col-span-2">Os itens do pedido sempre saem na comanda. O resto é você quem escolhe aqui.</p>
+          </div>
+        )}
+        {toggleRow("Modo Avançado", "", settings.advanced, (v) => update({ advanced: v }))}
+        {settings.advanced && (
+          <div className="mb-2 space-y-3 rounded-2xl bg-white p-3">
+            <div>
+              <p className="text-sm font-bold">Largura do papel</p>
+              <div className="mt-1.5 grid grid-cols-2 gap-2">
+                {(["58", "80"] as const).map((p) => (
+                  <button key={p} type="button" aria-pressed={settings.paper === p} onClick={() => update({ paper: p })}
+                    className={`rounded-xl px-3 py-2.5 font-display font-bold ${settings.paper === p ? "bg-[#0f766e] text-white" : "border border-[#d8d8d2] bg-white"}`}>
+                    {p} mm
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <p className="text-sm font-bold">Cópias por pedido (Bluetooth)</p>
+              <div className="mt-1.5 grid grid-cols-3 gap-2">
+                {[1, 2, 3].map((n) => (
+                  <button key={n} type="button" aria-pressed={settings.copies === n} onClick={() => update({ copies: n })}
+                    className={`rounded-xl px-3 py-2.5 font-display font-bold ${settings.copies === n ? "bg-[#0f766e] text-white" : "border border-[#d8d8d2] bg-white"}`}>
+                    {n} {n === 1 ? "via" : "vias"}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div>
+              <label htmlFor="imp-name" className="text-sm font-bold">Nome da impressora (sem Bluetooth)</label>
+              <input id="imp-name" {...FIELDS.updateStoreSettingsFull.printerName} className={`${inputCls} mt-1.5`} value={printerName}
+                onChange={(e) => { setPrinterName(e.target.value); setSaved(false); }} placeholder="Ex.: Térmica cozinha — USB" />
+              <p className="mt-1 text-xs text-[#5c6b62]">Impressora USB/rede imprime pela janela de impressão do aparelho, em Pedidos → Imprimir.</p>
+            </div>
+          </div>
+        )}
+        {toggleRow("Impressão Automática", "Impressão automática ao receber novos pedidos, na impressora Bluetooth pareada neste aparelho.", autoPrint, (v) => { setAutoPrint(v); setSaved(false); })}
+
+        <div className="border-b border-[#e7e7e0] py-4">
+          <p className="font-display text-lg font-black">Modo de impressão</p>
+          <div className="mt-2 rounded-2xl bg-white p-2">
+            <p className="rounded-xl bg-[#0f766e] px-4 py-3 font-display text-lg font-bold text-white">{PRINTER_MODE_LABEL[settings.mode]}</p>
+            {pickMode ? (
+              <div className="mt-2 space-y-1.5">
+                {(Object.keys(PRINTER_MODE_LABEL) as PrinterMode[]).map((m) => (
+                  <button key={m} type="button" onClick={() => { update({ mode: m, custom: false }); setPickMode(false); }}
+                    className={`w-full rounded-xl border px-4 py-2.5 text-left font-display font-bold ${settings.mode === m && !settings.custom ? "border-[#0f766e] text-[#0f766e]" : "border-[#d8d8d2]"}`}>
+                    {PRINTER_MODE_LABEL[m]}
+                  </button>
+                ))}
+                <p className="px-1 text-xs text-[#5c6b62]">Escolher um modo desliga a impressão customizada. Para montar linha a linha, ligue a customizada acima.</p>
+              </div>
+            ) : (
+              <button type="button" onClick={() => setPickMode(true)} className="mt-2 w-full rounded-xl border border-[#0f766e] px-4 py-2.5 font-display font-bold text-[#0f766e]">Alterar</button>
+            )}
+          </div>
+        </div>
+
+        <div className="border-b border-[#e7e7e0] py-4">
+          <p className="font-display text-lg font-black">Tamanho da Fonte</p>
+          <div className="mt-2 rounded-2xl bg-white p-2">
+            <p className="rounded-xl bg-[#0f766e] px-4 py-3 font-display text-lg font-bold text-white">{PRINTER_FONT_LABEL[settings.font]}</p>
+            {pickFont ? (
+              <div className="mt-2 space-y-1.5">
+                {(Object.keys(PRINTER_FONT_LABEL) as PrinterFont[]).map((f) => (
+                  <button key={f} type="button" onClick={() => { update({ font: f }); setPickFont(false); }}
+                    className={`w-full rounded-xl border px-4 py-2.5 text-left font-display font-bold ${settings.font === f ? "border-[#0f766e] text-[#0f766e]" : "border-[#d8d8d2]"}`}
+                    style={{ fontSize: PRINTER_FONT_PX[f] + 2 }}>
+                    {PRINTER_FONT_LABEL[f]}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <button type="button" onClick={() => setPickFont(true)} className="mt-2 w-full rounded-xl border border-[#0f766e] px-4 py-2.5 font-display font-bold text-[#0f766e]">Alterar</button>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3 pt-4">
+          <p className="min-w-0 flex-1 font-display text-lg font-black">Escanear dispositivos</p>
+          <button type="button" onClick={() => void scan()} disabled={scanning || !btSupported}
+            aria-label="Escanear dispositivos Bluetooth"
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-[#0284c7] disabled:opacity-40">
+            <RefreshCw size={26} className={scanning ? "animate-spin" : ""} />
+          </button>
+        </div>
+        {!btSupported && (
+          <p role="alert" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">
+            Este navegador não suporta Bluetooth (Web Bluetooth) — no iPhone/Safari é assim mesmo. Para parear a impressora, abra o MaiaFood no Chrome do Android. Aqui, a comanda imprime pela janela de impressão do aparelho.
+          </p>
+        )}
+        {btSupported && (
+          <p className="mt-1 text-sm text-[#5c6b62]">Toque no botão de escanear: a lista de dispositivos abre no próprio navegador e você escolhe a impressora para parear.</p>
+        )}
+      </div>
+
+      <div className="mt-4 rounded-3xl bg-[#f6f6f3] p-4 sm:p-5">
+        {settings.btName ? (
+          <div className={`flex items-center gap-3 rounded-2xl border-2 bg-white px-4 py-3 ${connected ? "border-emerald-500" : "border-[#e7e7e0]"}`}>
+            <div className="min-w-0 flex-1">
+              <p className="truncate font-display text-lg font-black">{settings.btName}</p>
+              <p className="text-sm text-[#5c6b62]">Impressora Bluetooth deste aparelho</p>
+            </div>
+            {connected ? (
+              <span className="shrink-0 font-display font-black text-emerald-600">EMPARELHADO</span>
+            ) : (
+              <button type="button" onClick={() => void scan()} disabled={scanning || !btSupported} className="shrink-0 font-display text-lg font-bold text-[#0284c7] disabled:opacity-40">Parear</button>
+            )}
+          </div>
+        ) : (
+          <p className="text-sm font-semibold text-[#5c6b62]">Nenhum dispositivo pareado ainda. Escaneie acima e escolha a impressora na lista do navegador.</p>
+        )}
+        {settings.btName && (
+          <button type="button" onClick={() => { disconnectBtPrinter(); update({ btName: "", btId: "" }); setConnected(false); setNotice("Impressora despareada deste aparelho."); }}
+            className="mt-3 text-sm font-bold text-red-600 underline underline-offset-2">
+            Desparear impressora
+          </button>
+        )}
+      </div>
+
+      <div className="mt-4 rounded-3xl bg-[#f6f6f3] p-4 sm:p-5">
+        <p className="font-display text-lg font-black">Comanda de teste</p>
+        <p className="mt-0.5 text-sm text-[#5c6b62]">É assim que a comanda vai sair com as escolhas acima ({PRINTER_MODE_LABEL[settings.mode].toLowerCase()}, fonte {PRINTER_FONT_LABEL[settings.font].toLowerCase()}).</p>
+        <div id="comanda-print" className="mt-3 rounded-2xl border-2 border-dashed border-[#c9c9c2] bg-white p-4">
+          <pre className="whitespace-pre-wrap font-mono leading-snug" style={{ fontSize: PRINTER_FONT_PX[settings.font] }}>{buildReceiptText(store, testOrder, settings)}</pre>
+        </div>
+        <button type="button" onClick={() => void printTest()} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">
+          <Printer size={18} /> Imprimir comanda de teste
+        </button>
+      </div>
+
+      {error && <p role="alert" className="mt-4 text-sm font-semibold text-red-600">{error}</p>}
+      {notice && <p role="status" className="mt-4 text-sm font-semibold text-emerald-700">{notice}</p>}
+      {saved && <p role="status" className="mt-4 text-sm font-semibold text-emerald-600">Configurações de impressora salvas.</p>}
+      <button type="button" disabled={save.isPending} onClick={() => { setSaved(false); setError(""); save.mutate(); }} className={`${btnPrimary} mt-4 w-full py-3`}>
+        {save.isPending ? "Salvando…" : "Salvar configurações"}
+      </button>
+      <p className="mt-2 text-xs text-[#5c6b62]">Modo, fonte e dispositivo pareado valem neste aparelho. A impressão automática e o nome da impressora ficam salvos na loja.</p>
     </section>
   );
 }
@@ -3159,6 +3674,8 @@ function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScree
   const [printView, setPrintView] = useState<Order | null>(null);
   const [printCopied, setPrintCopied] = useState(false);
   const [printTried, setPrintTried] = useState(false);
+  const [printBtBusy, setPrintBtBusy] = useState(false);
+  const [printBtMsg, setPrintBtMsg] = useState("");
   const [waSheet, setWaSheet] = useState<Order | null>(null);
   const [waSheetKind, setWaSheetKind] = useState<"pedido" | "saiu">("pedido");
   const [waSheetCopied, setWaSheetCopied] = useState(false);
@@ -3448,41 +3965,9 @@ function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScree
   };
   const lateCount = todayOrders.filter(isLate).length;
 
-  /** Texto puro da comanda completa do pedido — é o que o botão Copiar comanda da tela de impressão entrega. */
-  const receiptText = (order: Order): string => {
-    const meta = ORDER_STATUS.find((s) => s.key === order.status);
-    const lines = [
-      store.name.toUpperCase(),
-      `PEDIDO #${order.id} — ${meta?.label ?? order.status}`,
-      new Date(order.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }),
-      `Tipo: ${order.orderType === "delivery" ? "Delivery" : order.orderType === "retirada" ? "Retirada" : order.orderType === "express" ? "Express" : "Mesa"}`,
-      "",
-      `Cliente: ${order.customerName}`,
-      order.customerPhone ? `Telefone: ${order.customerPhone}` : "",
-      order.address ? `Endereço: ${order.address}` : "",
-      "--------------------------------",
-      ...order.lines.flatMap((l) => [
-        `${l.qty}x ${l.itemName} — ${fmt(l.qty * l.unitPriceCents)}`,
-        ...(l.optionsText ? [`   ${l.optionsText}`] : []),
-        ...(l.note ? [`   Obs: ${l.note}`] : []),
-      ]),
-      "--------------------------------",
-      `Subtotal: ${fmt(order.subtotalCents)}`,
-      order.deliveryFeeCents > 0 ? `Entrega: ${fmt(order.deliveryFeeCents)}` : "",
-      order.discountCents > 0 ? `Desconto: -${fmt(order.discountCents)}` : "",
-      `TOTAL: ${fmt(order.totalCents)}`,
-      "",
-      `Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
-      order.changeForCents != null && order.changeForCents > 0 ? `Troco para: ${fmt(order.changeForCents)}` : "",
-      order.courier ? `Motoboy: ${order.courier}` : "",
-      order.dispatchedAt ? `Saiu para entrega: ${new Date(order.dispatchedAt).toLocaleString("pt-BR")}` : "",
-      order.deliveredAt ? `Entregue: ${new Date(order.deliveredAt).toLocaleString("pt-BR")}` : "",
-      order.couponCode ? `Cupom: ${order.couponCode}` : "",
-      order.refusalReason ? `Motivo do cancelamento/recusa: ${order.refusalReason}` : "",
-      order.notes ? `Observações: ${order.notes}` : "",
-    ].filter((l) => l !== "");
-    return lines.join("\n");
-  };
+  /** Texto puro da comanda — copiar e Bluetooth usam o mesmo texto, no modo/campos escolhidos em Impressoras. */
+  const printerSettings = loadPrinterSettings(store.id);
+  const receiptText = (order: Order): string => buildReceiptText(store, order, printerSettings);
 
   /**
    * Abre a comanda do pedido NA PRÓPRIA TELA. Era aqui que a impressão
@@ -3493,7 +3978,7 @@ function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScree
    * saídas que funcionam no aparelho (janela de impressão ou copiar a
    * comanda). O pedido já está salvo no painel de qualquer jeito.
    */
-  const printOrder = (order: Order) => { setPrintCopied(false); setPrintTried(false); setPrintView(order); };
+  const printOrder = (order: Order) => { setPrintCopied(false); setPrintTried(false); setPrintBtMsg(""); setPrintView(order); };
 
   /** Mensagem completa do pedido para o WhatsApp DO CLIENTE (itens, total, status, pagamento, endereço). Fonte única: o cartão do pedido e a tela de envio usam o mesmo texto. */
   const customerWaMessage = (order: Order, kind: "pedido" | "saiu" = "pedido"): string => {
@@ -3924,51 +4409,35 @@ function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScree
               </button>
             </div>
 
-            {store.printerName ? (
-              <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">Impressora configurada nesta loja: <strong>{store.printerName}</strong>{store.autoPrint ? " · impressão automática ligada nas configurações" : ""}. A comanda está completa aqui embaixo — quem envia para a impressora é a janela de impressão do seu aparelho ou navegador.</p>
+            {printerSettings.btName ? (
+              <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">
+                Impressora Bluetooth deste aparelho: <strong>{printerSettings.btName}</strong>
+                {btPrinterConnected() ? " · emparelhada agora" : " · pareada, reconecta ao imprimir"}
+                {store.autoPrint ? " · impressão automática ligada" : ""}. Modo: {PRINTER_MODE_LABEL[printerSettings.mode].toLowerCase()}, fonte {PRINTER_FONT_LABEL[printerSettings.font].toLowerCase()} — muda em Impressoras.
+              </p>
+            ) : store.printerName ? (
+              <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">Impressora configurada nesta loja: <strong>{store.printerName}</strong>{store.autoPrint ? " · impressão automática ligada nas configurações" : ""}. A comanda está aqui embaixo — quem envia para a impressora é a janela de impressão do seu aparelho ou navegador.</p>
             ) : (
-              <p role="alert" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">Nenhuma impressora configurada nesta loja — configure o nome dela na tela Impressoras (Início do painel). Sem impressora ligada ao aparelho, use o botão “Copiar comanda” ou abra o MaiaFood no navegador do aparelho para imprimir.</p>
+              <p role="alert" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">Nenhuma impressora configurada — pareie uma em Impressoras → Escanear dispositivos. Sem impressora ligada ao aparelho, use “Copiar comanda” ou a janela de impressão do navegador.</p>
             )}
 
             <div id="comanda-print" className="mt-3 rounded-2xl border-2 border-dashed border-[#c9c9c2] bg-white p-4">
-              <p className="text-center font-display text-base font-black uppercase">{store.name}</p>
-              {store.optionalFeatures.printPhoneTaxId && <p className="text-center text-sm">{store.whatsapp ? `Tel: ${fmtPhoneBR(store.whatsapp)}` : ""}{store.taxId ? ` · CNPJ/CPF: ${store.taxId}` : ""}</p>}
-              {printView.pickupCode && <p className="text-center text-sm font-black">Senha do pedido: {printView.pickupCode}</p>}
-              <p className="mt-0.5 text-center text-sm font-bold">
-                Pedido #{printView.id} · {ORDER_STATUS.find((s) => s.key === printView.status)?.label ?? printView.status} · {new Date(printView.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}
-              </p>
-              <div className="mt-2 border-t border-[#e3ded2] pt-2 text-sm">
-                <p><strong>Cliente:</strong> {printView.customerName}{printView.customerPhone ? <> · {fmtPhoneBR(printView.customerPhone)}</> : null}</p>
-                {printView.address && <p><strong>Endereço:</strong> {printView.address}</p>}
-                {printView.customerCpf && <p><strong>CPF:</strong> {printView.customerCpf}</p>}
-                <p><strong>Tipo:</strong> {printView.orderType === "delivery" ? "Delivery" : printView.orderType === "retirada" ? "Retirada" : printView.orderType === "express" ? "Express" : "Mesa"}</p>
-              </div>
-              <ul className="mt-2 space-y-1 border-t border-[#e3ded2] pt-2 text-sm">
-                {printView.lines.map((l, i) => (
-                  <li key={i} className="flex justify-between gap-3">
-                    <span>{l.qty}x {l.itemName}{l.optionsText && <em className="block text-xs font-semibold">{l.optionsText}</em>}{l.note && <em className="block text-xs">Obs: {l.note}</em>}</span>
-                    <span className="font-semibold">{fmt(l.qty * l.unitPriceCents)}</span>
-                  </li>
-                ))}
-              </ul>
-              <div className="mt-2 space-y-0.5 border-t border-[#e3ded2] pt-2 text-sm">
-                <p className="flex justify-between"><span>Subtotal</span><span>{fmt(printView.subtotalCents)}</span></p>
-                <p className="flex justify-between"><span>Entrega</span><span>{printView.deliveryFeeCents > 0 ? fmt(printView.deliveryFeeCents) : "Grátis"}</span></p>
-                {printView.discountCents > 0 && <p className="flex justify-between"><span>Desconto</span><span>-{fmt(printView.discountCents)}</span></p>}
-                {printView.serviceFeeCents > 0 && <p className="flex justify-between"><span>Taxa de serviço</span><span>{fmt(printView.serviceFeeCents)}</span></p>}
-                {printView.surchargeCents > 0 && <p className="flex justify-between"><span>Adicional noturno</span><span>{fmt(printView.surchargeCents)}</span></p>}
-                <p className="flex justify-between font-display text-base font-black"><span>TOTAL</span><span>{fmt(printView.totalCents)}</span></p>
-                <p className="pt-1">Pagamento: <strong>{printView.paymentMethod}</strong>{printView.paid ? " · já pago" : " · a receber"}{printView.changeForCents != null && printView.changeForCents > 0 ? ` · troco para ${fmt(printView.changeForCents)}` : ""}</p>
-                {printView.courier && <p>Motoboy: <strong>{printView.courier}</strong></p>}
-                {printView.dispatchedAt && <p>Saiu para entrega: {new Date(printView.dispatchedAt).toLocaleString("pt-BR")}</p>}
-                {printView.deliveredAt && <p>Entregue: {new Date(printView.deliveredAt).toLocaleString("pt-BR")}</p>}
-                {printView.couponCode && <p>Cupom: {printView.couponCode}</p>}
-                {printView.refusalReason && <p>Motivo do cancelamento/recusa: {printView.refusalReason}</p>}
-                {printView.notes && <p>Obs: {printView.notes}</p>}
-              </div>
+              <pre className="whitespace-pre-wrap font-mono leading-snug" style={{ fontSize: PRINTER_FONT_PX[printerSettings.font] }}>{receiptText(printView)}</pre>
             </div>
 
             <div className="mt-4 flex flex-col gap-2">
+              {printerSettings.btName && (
+                <button type="button" disabled={printBtBusy} onClick={() => {
+                  setPrintBtBusy(true); setPrintBtMsg("");
+                  void printTextBluetooth(receiptText(printView), printerSettings)
+                    .then(() => setPrintBtMsg(`Comanda enviada para ${printerSettings.btName}.`))
+                    .catch((e) => setPrintBtMsg(e instanceof Error ? e.message : "A impressora Bluetooth não respondeu."))
+                    .finally(() => setPrintBtBusy(false));
+                }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f766e] px-3 py-3 font-display font-bold text-white disabled:opacity-50">
+                  <Printer size={18} /> {printBtBusy ? "Imprimindo…" : `Imprimir na Bluetooth (${printerSettings.btName})`}
+                </button>
+              )}
+              {printBtMsg && <p role="status" className="text-sm font-semibold text-[#5c6b62]">{printBtMsg}</p>}
               <button type="button" onClick={() => { setPrintTried(true); try { window.print(); } catch { /* aparelho sem janela de impressão */ } }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">
                 <Printer size={18} /> Imprimir / salvar em PDF
               </button>
