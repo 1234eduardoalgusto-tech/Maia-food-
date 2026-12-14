@@ -2474,6 +2474,24 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   saude: "Saúde do Sistema",
 };
 
+export const CONFIG_SUB_TITLES: Record<ConfigSub, string> = {
+  gerais: "Gerais", tipos: "Tipos de Pedido", opcionais: "Funcionalidades Opcionais", logo: "Logo e Design",
+  redes: "Redes Sociais e Rastreamento", usuarios: "Usuários", motoboys: "Motoboys", horarios: "Horários de Funcionamento",
+  agendamento: "Agendamento e Estimativas", descontos: "Descontos e Acréscimos", taxa: "Taxa de Entrega",
+  pagamento: "Formas de Pagamento", multicidades: "Multi Cidades", ifood: "Integração iFood", food99: "Integração 99Food",
+  entregas99: "Integração 99Entregas", api: "Integrações/API aberta", automacao: "Automação WhatsApp",
+  nota: "Emissão de Nota Fiscal", bloquear: "Bloquear Cliente", mapamesas: "Mapa de Mesas",
+};
+export const RELATORIO_TITLES: Record<string, string> = {
+  consultor: "Consultor IA", vendas: "Vendas", dre: "Receitas e Despesas (DRE)", clientes: "Meus Clientes",
+  inativos: "Clientes sem pedir há 30 dias", fidelidade: "Adição pontos fidelidade", bairros: "Bairros/cidades",
+  avaliacoes: "Avaliações", agendados: "Pedidos agendados", motoboys: "Taxas de Motoboys",
+  cupons: "Cupons e Links de Desconto", inteligencia: "Inteligência de Dados", visitantes: "Número de Visitantes",
+  fiado: "Fiado / À Receber", "itens-audit": "Itens editados ou removidos",
+  "pagamento-audit": "Alterações de Formas de Pagamento", "materia-prima": "Custo matéria prima",
+  anual: "Relatório Anual", lucratividade: "Relatório de Lucratividade",
+};
+
 /** Linha limpa de lista: ícone, nome e seta — um item por linha, igual aos prints. */
 export function ListRow({ label, desc, onClick, icon }: { label: string; desc?: string; onClick: () => void; icon?: ReactNode }) {
   return (
@@ -2986,7 +3004,6 @@ export function AtendimentoIaTab({ store, onLoja }: { store: Store; onLoja: () =
   return (
     <section className="mt-4 space-y-4">
       <div>
-        <h2 className="flex items-center gap-2 font-display text-2xl font-black"><Bot size={26} className="text-[#7c3aed]" /> Atendimento IA</h2>
         <p className="mt-1 text-sm text-[#5c6b62]">O atendimento virtual da sua loja, dentro do MaiaFood: responde o cliente com o seu cardápio, seus preços e o status real dos pedidos dele, monta o pedido pela conversa e cria o pedido de verdade no seu painel. Quando não souber — ou o cliente pedir uma pessoa — ele chama você e mostra a conversa inteira aqui.</p>
         <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">Por enquanto ele atende só dentro do MaiaFood. Responder direto no WhatsApp do cliente depende da integração oficial do WhatsApp Business, que ainda não está conectada — nada é fingido como enviado.</p>
       </div>
@@ -3120,7 +3137,6 @@ export function SaudeTab({ store, onNavigate }: { store: Store; onNavigate: (k: 
   return (
     <section className="mt-4 space-y-4">
       <div>
-        <h2 className="flex items-center gap-2 font-display text-2xl font-black"><HeartPulse size={26} className="text-[#0e7490]" /> Saúde do Sistema</h2>
         <p className="mt-1 text-sm text-[#5c6b62]">A IA de monitoramento confere sua loja por dentro: pedidos travados, item sem preço, item sem grupo, estoque errado, loja fechada com pedido andando, total que não confere e cliente esperando no Atendimento IA. O que é seguro, ela corrige sozinha e registra aqui — <strong>sem nunca apagar pedido, cliente, item ou configuração</strong>. O que precisa da sua decisão, ela só avisa e sugere o caminho.</p>
       </div>
       <div className="grid grid-cols-3 gap-2">
@@ -3265,6 +3281,10 @@ function PainelView({
   // Voltar voltar UM nível por vez, e sub-telas (Configurações, Relatórios,
   // Marketing) controladas aqui para o mesmo Voltar fechar a sub-tela antes
   // de sair da tela — sem botão Voltar duplicado dentro de cada tela.
+  const [history, setHistory] = useState<PanelScreen[]>([]);
+  const [configSub, setConfigSub] = useState<ConfigSub | null>(null);
+  const [relView, setRelView] = useState("menu");
+  const [marketingOpen, setMarketingOpen] = useState<string | null>(null);
   useEffect(() => { window.scrollTo({ top: 0 }); }, [screen, storeId]);
   const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
   // Alarme de pedido novo em qualquer tela do painel: mesma consulta da tela
@@ -3346,7 +3366,27 @@ function PainelView({
       }
     })();
   }, [panelOrders.data, store, storeId]);
-  const go = (s: PanelScreen) => setScreen(s);
+  const go = (s: PanelScreen) => {
+    if (s === screen) return;
+    if (s === "inicio") { setHistory([]); setScreen("inicio"); return; }
+    setHistory((h) => [...h.slice(-19), screen]);
+    setScreen(s);
+  };
+  const goBack = () => {
+    if (screen === "config" && configSub) { setConfigSub(null); return; }
+    if (screen === "relatorios" && relView !== "menu") { setRelView("menu"); return; }
+    if (screen === "marketing" && marketingOpen) { setMarketingOpen(null); return; }
+    const prev = history[history.length - 1];
+    setHistory((h) => h.slice(0, -1));
+    setScreen(prev && prev !== screen ? prev : "inicio");
+  };
+  const backLabel = screen === "config" && configSub ? "Voltar para Configurações"
+    : screen === "relatorios" && relView !== "menu" ? "Voltar para Relatórios"
+    : screen === "marketing" && marketingOpen ? "Voltar para Marketing"
+    : `Voltar para ${PANEL_TITLES[history[history.length - 1] ?? "inicio"]}`;
+  const screenTitle = screen === "config" && configSub ? `Configurações › ${CONFIG_SUB_TITLES[configSub]}`
+    : screen === "relatorios" && relView !== "menu" ? `Relatórios › ${RELATORIO_TITLES[relView] ?? "Relatórios"}`
+    : PANEL_TITLES[screen];
 
   const quickNav: { key: PanelScreen; label: string; icon: ReactNode }[] = [
     { key: "inicio", label: "Início", icon: <Home size={20} /> },
@@ -3355,7 +3395,6 @@ function PainelView({
     { key: "disparos", label: "Disparos", icon: <Megaphone size={20} /> },
     { key: "perfil", label: "Perfil", icon: <Users size={20} /> },
   ];
-  const isQuick = quickNav.some((q) => q.key === screen);
 
   return (
     <div className="mx-[-1rem] min-h-screen bg-white px-4 pb-28 pt-4 text-[#14201b] [--bg:#ffffff] [--border:#e7e7e0] [--dim:#5c6b62] [--ink:#ffffff] [--on-ink:#14201b] [--surface:#ffffff] [--surface-alt:#f6f6f3] [--text:#14201b]">
@@ -3365,7 +3404,7 @@ function PainelView({
           <ChevronLeft size={16} /> Ver meu cardápio
         </button>
         <label className="sr-only" htmlFor="panel-store">Trocar de loja</label>
-        <select id="panel-store" aria-label="Trocar de loja" className="rounded-xl border border-[var(--border)] bg-white px-3 py-2 font-display font-bold" value={storeId} onChange={(e) => { onSelectStore(Number(e.target.value)); setScreen("inicio"); }}>
+        <select id="panel-store" aria-label="Trocar de loja" className="rounded-xl border border-[var(--border)] bg-white px-3 py-2 font-display font-bold" value={storeId} onChange={(e) => { onSelectStore(Number(e.target.value)); setHistory([]); setConfigSub(null); setRelView("menu"); setMarketingOpen(null); setScreen("inicio"); }}>
           {stores.map((s) => (
             <option key={s.id} value={s.id}>{s.name}</option>
           ))}
@@ -3453,32 +3492,35 @@ function PainelView({
         </div>
       </nav>
 
-      {!isQuick && (
-        <div className="mt-5 flex items-center gap-3">
-          <button type="button" onClick={() => go("inicio")} className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-bold">
-            <ChevronLeft size={16} /> Voltar
+      {screen !== "inicio" && (
+        <div className="sticky top-[49px] z-30 mt-5 flex items-center gap-2 border-b border-[#e7e7e0] bg-white/95 py-2 backdrop-blur sm:gap-3">
+          <button type="button" onClick={goBack} aria-label={backLabel} title={backLabel} className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-bold shadow-sm">
+            <ChevronLeft size={18} /> Voltar
           </button>
-          <h2 className="font-display text-2xl font-black">{PANEL_TITLES[screen]}</h2>
+          <h2 className="min-w-0 flex-1 truncate font-display text-xl font-black sm:text-2xl">{screenTitle}</h2>
+          <button type="button" onClick={() => go("inicio")} className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-bold shadow-sm">
+            <Home size={16} /> Início
+          </button>
         </div>
       )}
 
       {screen === "inicio" && store && <InicioTab store={store} menu={menu.data} onNavigate={go} onLoja={onLoja} />}
       {screen === "inicio" && !store && <p className="mt-5 text-[var(--dim)]">Carregando sua loja…</p>}
-      {screen === "pedidos" && store && <OrdersTab key={store.id} store={store} onGo={go} onBack={() => go("inicio")} />}
+      {screen === "pedidos" && store && <OrdersTab key={store.id} store={store} onGo={go} />}
       {screen === "pedidos" && !store && <p className="mt-5 text-[var(--dim)]">Carregando pedidos…</p>}
-      {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} onBack={() => go("inicio")} onVerPedidos={() => go("pedidos")} />}
+      {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} onVerPedidos={() => go("pedidos")} />}
       {screen === "mesas" && <MesasTab storeId={storeId} onVerPedidos={() => go("pedidos")} onNovo={() => go("pdv")} />}
       {screen === "caixa" && store && <CaixaTab key={store.id} store={store} />}
       {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
-      {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} onBack={() => go("inicio")} onNavigate={go} />}
+      {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} onNavigate={go} />}
       {screen === "disparos" && store && <DisparosTab storeId={storeId} store={store} />}
       {screen === "cupons" && store && <CuponsTab key={store.id} storeId={storeId} store={store} />}
       {screen === "fidelidade" && store && <FidelidadeTab key={store.id} storeId={storeId} store={store} />}
-      {screen === "marketing" && store && <MarketingTab storeId={storeId} store={store} />}
-      {screen === "relatorios" && <RelatoriosTab storeId={storeId} />}
+      {screen === "marketing" && store && <MarketingTab storeId={storeId} store={store} openKey={marketingOpen} setOpenKey={setMarketingOpen} />}
+      {screen === "relatorios" && <RelatoriosTab storeId={storeId} view={relView} setView={setRelView} />}
       {screen === "contas" && <ContasTab storeId={storeId} />}
       {screen === "mensalidade" && store && <MensalidadeTab storeId={storeId} store={store} />}
-      {screen === "config" && store && <SettingsTab key={store.id} store={store} onNavigate={go} />}
+      {screen === "config" && store && <SettingsTab key={store.id} store={store} onNavigate={go} sub={configSub} setSub={setConfigSub} />}
       {screen === "config" && !store && <p className="mt-5 text-[var(--dim)]">Carregando configurações…</p>}
       {screen === "impressoras" && store && <ImpressorasTab key={store.id} store={store} />}
       {screen === "integracoes" && store && <IntegracoesTab key={store.id} store={store} />}
@@ -3494,6 +3536,16 @@ function PainelView({
       {screen === "meulink" && store && <MeuLinkTab key={store.id} store={store} stores={stores} onLoja={onLoja} />}
       {screen === "atendimento" && store && <AtendimentoIaTab key={store.id} store={store} onLoja={onLoja} />}
       {screen === "saude" && store && <SaudeTab key={store.id} store={store} onNavigate={go} />}
+      {screen !== "inicio" && (
+        <div className="mt-8 flex flex-wrap items-center gap-2 border-t border-[#e7e7e0] pt-4">
+          <button type="button" onClick={goBack} aria-label={backLabel} className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] bg-white px-4 py-2.5 text-sm font-bold shadow-sm">
+            <ChevronLeft size={18} /> Voltar
+          </button>
+          <button type="button" onClick={() => go("inicio")} className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-white px-4 py-2.5 text-sm font-bold shadow-sm">
+            <Home size={16} /> Início do painel
+          </button>
+        </div>
+      )}
       </div>
     </div>
   );
@@ -3772,7 +3824,7 @@ function ImpressorasTab({ store }: { store: Store }) {
   );
 }
 
-function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScreen) => void; onBack: () => void }) {
+function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => void }) {
   const storeId = store.id;
   const queryClient = useQueryClient();
   const [textSearch, setTextSearch] = useState("");
@@ -4308,9 +4360,6 @@ function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScree
           contadores totais continuam os mesmos por baixo. */}
       <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-sm sm:p-4">
         <div className="flex items-center gap-2">
-          <button type="button" onClick={onBack} className="inline-flex items-center gap-0.5 font-display text-base font-bold text-[var(--dim)]">
-            <ChevronLeft size={20} /> Voltar
-          </button>
           <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : store.deliveryOpen })} title={store.isOpen ? "Loja aberta — toque para fechar" : "Loja fechada — toque para abrir"} className={`rounded-lg px-3 py-1.5 font-display text-base font-black text-white disabled:opacity-50 ${store.isOpen ? "bg-emerald-500" : "bg-red-600"}`}>
             {store.isOpen ? "Aberto!" : "Fechado!"}
           </button>
@@ -5795,7 +5844,7 @@ function ItemForm({
     </div>
   );
 }
-function PauseTab({ storeId, menu, loading, onBack, onNavigate }: { storeId: number; menu: Menu | undefined; loading: boolean; onBack: () => void; onNavigate: (t: PanelScreen) => void }) {
+function PauseTab({ storeId, menu, loading, onNavigate }: { storeId: number; menu: Menu | undefined; loading: boolean; onNavigate: (t: PanelScreen) => void }) {
   const [pauseFilter, setPauseFilter] = useState("");
   const [infoId, setInfoId] = useState<number | null>(null);
   const [compItemId, setCompItemId] = useState<number | null>(null);
@@ -5875,11 +5924,7 @@ function PauseTab({ storeId, menu, loading, onBack, onNavigate }: { storeId: num
     <section className="mt-5">
       {error && <p role="alert" className="mb-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
       <div className="rounded-3xl border border-[var(--border)] bg-white p-4 shadow-sm">
-        <div className="flex items-center justify-between gap-3">
-          <button type="button" onClick={onBack} className="inline-flex items-center gap-1 font-display text-lg font-bold text-[#5c6b62]"><ChevronLeft size={22} /> Voltar</button>
-          <span className="text-[#5c6b62]" aria-hidden="true"><Menu size={24} /></span>
-        </div>
-        <h2 className="mt-2 flex items-center justify-center gap-2 text-center font-display text-2xl font-black">
+        <h2 className="flex items-center justify-center gap-2 text-center font-display text-2xl font-black">
           <button type="button" onClick={() => void refresh()} aria-label="Atualizar lista de itens" className="text-sky-600">
             <RefreshCw size={24} className={refreshing ? "animate-spin" : ""} />
           </button>
@@ -6303,9 +6348,8 @@ function OptionalFeaturesSettings({ store }: { store: Store }) {
   );
 }
 
-function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: PanelScreen) => void }) {
+function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavigate?: (s: PanelScreen) => void; sub: ConfigSub | null; setSub: (s: ConfigSub | null) => void }) {
   const queryClient = useQueryClient();
-  const [sub, setSub] = useState<ConfigSub | null>(null);
   const [name, setName] = useState(store.name);
   const [description, setDescription] = useState(store.description);
   const [segment, setSegment] = useState<StoreSegment>(store.segment);
@@ -6353,7 +6397,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar as configurações."),
   });
 
-  const items: { key: ConfigSub; label: string; icon: ReactNode }[] = [
+  const items: { key: ConfigSub; label: string; icon: ReactNode }[] = ([
     { key: "gerais", label: "Gerais", icon: <Settings size={19} /> },
     { key: "tipos", label: "Tipos de Pedido", icon: <Bike size={19} /> },
     { key: "opcionais", label: "Funcionalidades Opcionais", icon: <LayoutDashboard size={19} /> },
@@ -6375,7 +6419,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
     { key: "nota", label: "Emissão de Nota Fiscal", icon: <Calculator size={19} /> },
     { key: "bloquear", label: "Bloquear Cliente", icon: <Users size={19} /> },
     { key: "mapamesas", label: "Mapa de Mesas", icon: <LayoutDashboard size={19} /> },
-  ];
+  ] as { key: ConfigSub; label: string; icon: ReactNode }[]).map((i) => ({ ...i, label: CONFIG_SUB_TITLES[i.key] }));
   const current = items.find((i) => i.key === sub);
   const hasFields = sub !== null && ["gerais", "tipos", "horarios", "agendamento", "descontos", "taxa", "pagamento", "multicidades"].includes(sub);
   const navBtn = (target: PanelScreen, label: string) => onNavigate ? (
@@ -6385,8 +6429,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
   if (sub === null) {
     return (
       <section className="mt-5 max-w-2xl">
-        <h3 className="font-display text-2xl font-black">Configurações da Loja</h3>
-        <p className="mt-1 text-sm text-[var(--dim)]">Cada coisa no seu lugar: toque em um item e só ele abre. Link do seu cardápio no MaiaFood: <strong className="text-[var(--accent)]">{storeFullLink(store.slug)}</strong> — para copiar, compartilhar ou trocar o final, abra a tela Meu Link no Início do painel.</p>
+        <p className="text-sm text-[var(--dim)]">Cada coisa no seu lugar: toque em um item e só ele abre. Link do seu cardápio no MaiaFood: <strong className="text-[var(--accent)]">{storeFullLink(store.slug)}</strong> — para copiar, compartilhar ou trocar o final, abra a tela Meu Link no Início do painel.</p>
         <div className="mt-4 divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[var(--border)] bg-white">
           {items.map((it) => (
             <ListRow key={it.key} label={it.label} icon={it.icon} onClick={() => { setSub(it.key); setSaved(false); setError(""); }} />
@@ -6398,10 +6441,6 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
 
   return (
     <section className="mt-5 max-w-2xl">
-      <button type="button" onClick={() => setSub(null)} className="inline-flex items-center gap-1 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-bold">
-        <ChevronLeft size={16} /> Voltar para Configurações
-      </button>
-      <h3 className="mt-3 font-display text-2xl font-black">{current?.label}</h3>
       <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setSaved(false); setError(""); if (!name.trim()) { setError("Digite o nome da loja."); return; } save.mutate(); }}>
         {sub === "gerais" && (<>
           <div><label htmlFor="set-name" className={labelCls}>Nome da loja *</label><input id="set-name" {...FIELDS.updateStoreSettingsFull.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} /></div>
@@ -6515,7 +6554,7 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
   );
 }
 
-function NovoPedidoTab({ storeId, menu, loading, onBack, onVerPedidos }: { storeId: number; menu: Menu | undefined; loading: boolean; onBack?: () => void; onVerPedidos?: () => void }) {
+function NovoPedidoTab({ storeId, menu, loading, onVerPedidos }: { storeId: number; menu: Menu | undefined; loading: boolean; onVerPedidos?: () => void }) {
   const queryClient = useQueryClient();
   const tables = useQuery({ queryKey: ["tables", storeId], queryFn: () => api.listTables({ storeId }) });
   const [cart, setCart] = useState<Record<string, CartLine>>({});
@@ -6608,10 +6647,7 @@ function NovoPedidoTab({ storeId, menu, loading, onBack, onVerPedidos }: { store
   );
   return (
     <section className="mt-5">
-      <div className="flex items-center gap-3">
-        <button type="button" onClick={onBack} className="inline-flex items-center gap-1 font-display text-lg font-bold text-[var(--dim)]"><ChevronLeft size={20} /> Voltar</button>
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <h3 className="font-display text-2xl font-black">PDV – Lançar Pedido</h3>
         <button type="button" onClick={onVerPedidos} className="ml-auto rounded-xl bg-teal-500 px-4 py-2.5 font-display font-bold text-white">Ver Pedidos</button>
       </div>
@@ -6765,7 +6801,6 @@ function MesasTab({ storeId, onVerPedidos, onNovo }: { storeId: number; onVerPed
   const openTables = (comandas.data?.tables ?? []).filter((t) => t.status !== "livre" || t.openOrders > 0);
   return (<section className="mt-5">
     <div className="flex flex-wrap items-center gap-2">
-      <h3 className="font-display text-2xl font-black">Mesas / Comandas</h3>
       <button type="button" onClick={onVerPedidos} className="rounded-xl bg-teal-500 px-4 py-2 font-display font-bold text-white">Ver pedidos</button>
     </div>
     <div className="mt-3 grid gap-2">
@@ -7092,12 +7127,11 @@ function RelatorioAnual({ storeId }: { storeId: number }) {
   );
 }
 
-function RelatoriosTab({ storeId }: { storeId: number }) {
+function RelatoriosTab({ storeId, view, setView }: { storeId: number; view: string; setView: (v: string) => void }) {
   // TODAS as consultas ficam ANTES de qualquer retorno condicional: com os
   // hooks depois do `if (q.isPending) return`, o React chamava mais hooks na
   // renderização seguinte à chegada dos dados e derrubava o app inteiro
   // (tela branca ao abrir Relatórios — achado na revisão botão por botão).
-  const [view, setView] = useState<string>("menu");
   const [search, setSearch] = useState("");
   const q = useQuery({ queryKey: ["reports", storeId], queryFn: () => api.getReports({ storeId }) });
   const detailQ = useQuery({ queryKey: ["reports-detail", storeId], queryFn: () => api.getReportsDetail({ storeId }) });
@@ -7160,12 +7194,9 @@ function RelatoriosTab({ storeId }: { storeId: number }) {
     );
   }
 
-  const title = menuItems.find((i) => i.key === view)?.label ?? "Relatórios";
   return (
     <section className="mt-5">
-      <button type="button" onClick={() => setView("menu")} className="flex items-center gap-1 font-display font-bold text-[var(--dim)]"><ChevronLeft size={20} /> Voltar</button>
-      <h3 className="mt-2 text-center font-display text-xl font-black">{title}</h3>
-      <div className="mt-4">
+      <div>
         {view === "consultor" && (det ? (
           <div className="space-y-3">
             <div className={card}>
@@ -7670,10 +7701,9 @@ function birthdayParts(b: string): { day: number; month: number } | null {
   return null;
 }
 
-function MarketingTab({ storeId, store }: { storeId: number; store: Store }) {
+function MarketingTab({ storeId, store, openKey, setOpenKey }: { storeId: number; store: Store; openKey: string | null; setOpenKey: (k: string | null) => void }) {
   const qc = useQueryClient();
   const [search, setSearch] = useState("");
-  const [openKey, setOpenKey] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState("");
   const [copied, setCopied] = useState("");
@@ -8112,8 +8142,7 @@ function MarketingTab({ storeId, store }: { storeId: number; store: Store }) {
 
   return (
     <section className="mt-5">
-      <h3 className="text-center font-display text-2xl font-black">Configurações de Marketing</h3>
-      <div className="mt-3 flex gap-2">
+      <div className="flex gap-2">
         <input aria-label="Buscar Funcionalidade" className={inputCls} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar Funcionalidade" />
         <span className="flex items-center rounded-xl bg-[#1d3557] px-3 text-white"><Search size={18} /></span>
       </div>
@@ -8434,7 +8463,6 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
   const fmtDue = (d: string) => d ? new Date(`${d}T12:00:00`).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "") : "a definir";
   return (
     <section className="mt-5 max-w-3xl">
-      <h3 className="text-center font-display text-2xl font-black">Pagamento de Mensalidade</h3>
       {blocked && (
         <div role="alert" className="mt-3 rounded-2xl border border-red-300 bg-red-50 p-4 text-red-900">
           <p className="font-display text-lg font-black">Loja bloqueada por mensalidade vencida</p>
