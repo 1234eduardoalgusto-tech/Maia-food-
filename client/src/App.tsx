@@ -722,6 +722,67 @@ async function testOrderSound(): Promise<boolean> {
 }
 
 /**
+ * Pedido recém-chegado NÃO VISTO neste aparelho (correção 2026-12-13, PC do
+ * Eduardo com "Som ligado" e Recebido (0) sem tocar): a sirene olhava só
+ * counts.novo, mas com "Aceitar novos pedidos automaticamente" ligado o
+ * pedido online já NASCE "preparando" no servidor (createOnlineOrder e PDV
+ * com source online) — nunca passa por "novo", Recebido fica 0 e nada
+ * tocava. Idem iFood (chega aceito). Agora o painel lembra, por loja e
+ * neste aparelho, quais pedidos já conhecia: pedido externo (online/iFood)
+ * que aparece pela primeira vez já em "preparando" entra como não visto e
+ * a sirene toca até o lojista ver (botão "Vi o pedido"/"Ver pedidos") ou o
+ * pedido sair de "preparando" (pronto/saiu/entregue/cancelado = alguém já
+ * mexeu nele). Pedido "novo" continua tocando pelo counts.novo até
+ * aceitar/recusar, como antes — aceitar não re-dispara, porque o id já era
+ * conhecido. Pedido lançado no PDV pelo próprio lojista (balcão/mesa/
+ * telefone) não entra como não visto: ele está na frente da tela.
+ * O estado fica no localStorage: fechar e reabrir o painel não perde o
+ * alerta de quem chegou com o painel fechado. Na primeiríssima abertura
+ * (sem estado salvo), só alerta preparando externo dos últimos 30 minutos,
+ * para não sirenar por pedido antigo já em andamento.
+ */
+type OrderAlertState = { knownIds: number[]; unseenIds: number[] };
+type OrderAlertOrder = { id: number; status: string; source: string; createdAt: string };
+function orderAlertKey(storeId: number): string { return `maia-food:order-alert:${storeId}`; }
+function loadOrderAlertState(storeId: number): OrderAlertState | null {
+  try {
+    const raw = readLocalValue(orderAlertKey(storeId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<OrderAlertState>;
+    const ids = (v: unknown) => (Array.isArray(v) ? v.filter((n): n is number => typeof n === "number" && Number.isFinite(n)) : []);
+    return { knownIds: ids(parsed.knownIds), unseenIds: ids(parsed.unseenIds) };
+  } catch { return null; }
+}
+function saveOrderAlertState(storeId: number, state: OrderAlertState) {
+  writeLocalValue(orderAlertKey(storeId), JSON.stringify(state));
+}
+function isAutoAcceptedArrival(o: OrderAlertOrder): boolean {
+  return o.status === "preparando" && (o.source === "online" || o.source === "ifood");
+}
+function updateOrderAlertState(prev: OrderAlertState | null, orders: OrderAlertOrder[], nowMs: number): OrderAlertState {
+  const byId = new Map(orders.map((o) => [o.id, o]));
+  let unseen: number[];
+  if (prev === null) {
+    unseen = orders
+      .filter((o) => isAutoAcceptedArrival(o) && nowMs - Date.parse(o.createdAt) <= 30 * 60_000)
+      .map((o) => o.id);
+  } else {
+    const known = new Set(prev.knownIds);
+    unseen = [...prev.unseenIds];
+    for (const o of orders) {
+      if (!known.has(o.id) && isAutoAcceptedArrival(o) && !unseen.includes(o.id)) unseen.push(o.id);
+    }
+  }
+  // Não visto só enquanto o pedido segue em preparação nesta listagem:
+  // pronto/saiu/entregue/cancelado (ou arquivado) = já foi mexido, para.
+  unseen = unseen.filter((id) => byId.get(id)?.status === "preparando");
+  // Conhecidos: os da listagem atual primeiro (mais recentes), depois os
+  // antigos, com teto para o localStorage não crescer sem fim.
+  const knownIds = [...new Set([...orders.map((o) => o.id), ...(prev?.knownIds ?? [])])].slice(0, 500);
+  return { knownIds, unseenIds: unseen };
+}
+
+/**
  * Configurações de Impressoras (layout da referência do Eduardo): impressão
  * customizada por campos, modo avançado, impressão automática ao receber
  * pedido novo, modo de impressão, tamanho da fonte e dispositivos
@@ -3562,6 +3623,31 @@ function PainelView({
   // o pedido nem chegava ao painel para tocar. Idem foco/visibilidade.
   const panelOrders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000, refetchIntervalInBackground: true, refetchOnWindowFocus: true, staleTime: 0 });
   const waitingNew = panelOrders.data?.counts?.novo ?? (panelOrders.data?.orders ?? []).filter((o) => o.status === "novo").length;
+  // Recém-chegado já aceito automaticamente (nunca foi "novo"): toca até o
+  // lojista ver. Ver updateOrderAlertState acima.
+  const orderAlertRef = useRef<OrderAlertState | null>(null);
+  const orderAlertStoreRef = useRef<number | null>(null);
+  const [unseenArrivals, setUnseenArrivals] = useState(0);
+  useEffect(() => {
+    const orders = panelOrders.data?.orders;
+    if (!orders) return;
+    if (orderAlertStoreRef.current !== storeId) {
+      orderAlertStoreRef.current = storeId;
+      orderAlertRef.current = loadOrderAlertState(storeId);
+    }
+    const next = updateOrderAlertState(orderAlertRef.current, orders, Date.now());
+    orderAlertRef.current = next;
+    saveOrderAlertState(storeId, next);
+    setUnseenArrivals((cur) => (cur === next.unseenIds.length ? cur : next.unseenIds.length));
+  }, [panelOrders.data, storeId]);
+  const acknowledgeArrivals = () => {
+    if (orderAlertRef.current && orderAlertRef.current.unseenIds.length > 0) {
+      orderAlertRef.current = { ...orderAlertRef.current, unseenIds: [] };
+      saveOrderAlertState(storeId, orderAlertRef.current);
+    }
+    setUnseenArrivals(0);
+  };
+  const waitingAlert = waitingNew + unseenArrivals;
   const [soundOn, setSoundOnState] = useState(orderSoundOn);
   const [audioReady, setAudioReady] = useState(orderAudioReady);
   useEffect(() => {
@@ -3590,16 +3676,16 @@ function PainelView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [storeId]);
   useEffect(() => {
-    if (waitingNew > 0 && soundOn) startOrderAlarm(); else stopOrderAlarm();
+    if (waitingAlert > 0 && soundOn) startOrderAlarm(); else stopOrderAlarm();
     return () => stopOrderAlarm();
-  }, [waitingNew, soundOn, storeId, audioReady]);
+  }, [waitingAlert, soundOn, storeId, audioReady]);
   // Título da aba avisa mesmo com o painel atrás de outra aba no PC.
   useEffect(() => {
-    if (waitingNew <= 0) return;
+    if (waitingAlert <= 0) return;
     const original = document.title;
-    document.title = `(${waitingNew}) Pedido novo! — MaiaFood`;
+    document.title = `(${waitingAlert}) Pedido novo! — MaiaFood`;
     return () => { document.title = original; };
-  }, [waitingNew]);
+  }, [waitingAlert]);
   const store = menu.data?.store ?? stores.find((s) => s.id === storeId);
   // Impressão automática ao receber pedido novo (Configurações de
   // Impressoras): imprime a comanda direto na impressora deste aparelho
@@ -3617,7 +3703,9 @@ function PainelView({
       seenOrderIdsRef.current = new Set(orders.map((o) => o.id));
       return;
     }
-    const fresh = orders.filter((o) => o.status === "novo" && !seenOrderIdsRef.current!.has(o.id));
+    // Mesmo furo da sirene: aceito automaticamente nasce "preparando" e a
+    // comanda automática também não saía. Imprime recém-chegado externo.
+    const fresh = orders.filter((o) => !seenOrderIdsRef.current!.has(o.id) && (o.status === "novo" || isAutoAcceptedArrival(o)));
     for (const o of orders) seenOrderIdsRef.current.add(o.id);
     if (fresh.length === 0 || !store.autoPrint) return;
     const settings = loadPrinterSettings(storeId);
@@ -3711,19 +3799,26 @@ function PainelView({
         <MensalidadeBanner storeId={storeId} onOpen={() => go("mensalidade")} />
       )}
 
-      {waitingNew > 0 && (
+      {waitingAlert > 0 && (
         <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border-2 border-red-600 bg-red-600 p-4 text-white" role="alert">
           <Bell size={26} className="animate-bounce" />
           <p className="font-display text-lg font-black">
-            {waitingNew === 1 ? "Pedido novo esperando!" : `${waitingNew} pedidos novos esperando!`}
+            {waitingNew > 0
+              ? (waitingAlert === 1 ? "Pedido novo esperando!" : `${waitingAlert} pedidos novos esperando!`)
+              : (unseenArrivals === 1 ? "Pedido novo chegou — já aceito automaticamente!" : `${unseenArrivals} pedidos novos chegaram — já aceitos automaticamente!`)}
           </p>
           <span className="text-sm font-semibold">
             {soundOn
-              ? (audioReady ? "O som repete até você aceitar ou recusar." : "Toque em qualquer lugar da tela para ativar o som.")
+              ? (audioReady
+                ? (waitingNew > 0 ? "O som repete até você aceitar ou recusar." : "O som repete até você ver o pedido.")
+                : "Toque em qualquer lugar da tela para ativar o som.")
               : "Som silenciado neste aparelho."}
           </span>
           <span className="ml-auto flex flex-wrap gap-2">
-            <button type="button" className="rounded-xl bg-white px-4 py-2 font-display font-black text-red-700" onClick={() => go("pedidos")}>Ver pedidos</button>
+            <button type="button" className="rounded-xl bg-white px-4 py-2 font-display font-black text-red-700" onClick={() => { acknowledgeArrivals(); go("pedidos"); }}>Ver pedidos</button>
+            {unseenArrivals > 0 && (
+              <button type="button" className="rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={acknowledgeArrivals}>Vi o pedido</button>
+            )}
             {soundOn
               ? <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => setOrderSoundOn(false)}><BellOff size={17} /> Silenciar</button>
               : <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => { setOrderSoundOn(true); void unlockOrderAudio().then(() => setAudioReady(orderAudioReady())); }}><Volume2 size={17} /> Ligar som</button>}
@@ -6636,7 +6731,7 @@ function OrderSoundSettings() {
     <div className="rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3">
       <p className="flex items-center gap-2 font-display font-black text-red-800"><Bell size={19} /> Som de pedido novo — alto, repetindo</p>
       <p className="mt-1 text-sm text-red-900">
-        Quando chega pedido, toca uma sirene bem alta e repete até você aceitar ou recusar, em qualquer tela do painel.
+        Quando chega pedido, toca uma sirene bem alta e repete até você aceitar ou recusar — e, se o aceite automático estiver ligado, até você ver o pedido que já caiu aceito. Em qualquer tela do painel.
         Vale neste aparelho e usa o volume dele — deixe o volume no máximo. O navegador só libera som depois do primeiro toque na tela.
       </p>
       <div className="mt-3 flex flex-wrap items-center gap-2">
