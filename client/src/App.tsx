@@ -2527,15 +2527,17 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
   const [copyMsg, setCopyMsg] = useState("");
   const [msg, setMsg] = useState("");
   const [busca, setBusca] = useState("");
-  const [showQr, setShowQr] = useState(false);
+  const [qrTarget, setQrTarget] = useState<{ title: string; url: string } | null>(null);
   const [qrUrl, setQrUrl] = useState("");
   const link = storeFullLink(store.slug);
+  const mesaLink = `${link}?mesa=Mesa`;
+  const [copiedMesa, setCopiedMesa] = useState(false);
   useEffect(() => {
-    if (!showQr) return;
+    if (!qrTarget) return;
     let alive = true;
-    QRCode.toDataURL(link, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
+    QRCode.toDataURL(qrTarget.url, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
     return () => { alive = false; };
-  }, [showQr, link]);
+  }, [qrTarget]);
   const [showSchedule, setShowSchedule] = useState(false);
   const [schedScope, setSchedScope] = useState<"tudo" | "delivery" | "plataformas">(store.scheduledCloseScope);
   const [schedClose, setSchedClose] = useState(store.scheduledCloseAt ? store.scheduledCloseAt.slice(0, 16) : "");
@@ -2562,22 +2564,24 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
   const doneCount = checklist.filter((c) => c.done).length;
   const allDone = doneCount === checklist.length;
 
-  type ColorBtn = { key: PanelScreen; label: string; icon: ReactNode; bg: string; text?: string; badge?: string };
-  const groups: { title: string; buttons: ColorBtn[] }[] = [
-    { title: "Pedidos", buttons: [
+  type ColorBtn = { key: PanelScreen; label: string; icon: ReactNode; bg: string; text?: string; badge?: string; desktopOnly?: boolean };
+  const groups: { title: string; desktopTitle: string; buttons: ColorBtn[] }[] = [
+    { title: "Pedidos", desktopTitle: "Pedidos", buttons: [
       { key: "pedidos", label: "Pedidos", icon: <ShoppingBag size={22} />, bg: "#25b2be", badge: store.pendingOrders > 0 ? String(store.pendingOrders) : undefined },
       { key: "pdv", label: "PDV", icon: <Plus size={22} />, bg: "#dd3b3b" },
       { key: "mesas", label: "Mesas", icon: <LayoutDashboard size={22} />, bg: "#f59e0b" },
       { key: "caixa", label: "Caixa", icon: <Wallet size={22} />, bg: "#2c3e50" },
+      { key: "pedidos", label: "KDS", icon: <Monitor size={22} />, bg: "#0ea5e9", desktopOnly: true },
+      { key: "fechar", label: "Fechar", icon: <Power size={22} />, bg: "#2563eb", desktopOnly: true },
     ]},
-    { title: "Marketing", buttons: [
+    { title: "Marketing", desktopTitle: "Gestão", buttons: [
       { key: "fidelidade", label: "Fidelidade/ Cashback", icon: <Gift size={22} />, bg: "#14b8a6" },
       { key: "cupons", label: "Cupons de Desconto", icon: <Ticket size={22} />, bg: "#9333a6" },
       { key: "disparos", label: "Disparos WhatsApp", icon: <MessageCircle size={22} />, bg: "#22c55e" },
       { key: "atendimento", label: "Atendimento IA", icon: <Bot size={22} />, bg: "#7c3aed", badge: aiWaiting > 0 ? String(aiWaiting) : undefined },
       { key: "marketing", label: "Marketing - Outros", icon: <Megaphone size={22} />, bg: "#2c3e50" },
     ]},
-    { title: "Gestão", buttons: [
+    { title: "Gestão", desktopTitle: "Gestão", buttons: [
       { key: "cardapio", label: "Editar Cardápio", icon: <Pencil size={22} />, bg: "#333333" },
       { key: "pausar", label: "Pausar Itens", icon: <PauseCircle size={22} />, bg: "#333333" },
       { key: "config", label: "Configurações", icon: <Settings size={22} />, bg: "#3b9eff" },
@@ -2587,7 +2591,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       { key: "contas", label: "Contas a Pagar e Receber", icon: <Calculator size={22} />, bg: "#f59e0b" },
       { key: "fechar", label: "Fechar Temporariamente", icon: <Power size={22} />, bg: "#dd3b3b" },
     ]},
-    { title: "Suporte", buttons: [
+    { title: "Suporte", desktopTitle: "Suporte/Outros", buttons: [
       { key: "mensalidade", label: "Pagamento Mensalidade", icon: <Wallet size={22} />, bg: "#f59e0b" },
       { key: "suporte", label: "Suporte", icon: <MessageCircle size={22} />, bg: "#22c55e" },
       { key: "impressoras", label: "Impressoras", icon: <Printer size={22} />, bg: "#808080" },
@@ -2618,10 +2622,62 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
     });
   };
 
+  const stars = [1, 2, 3, 4, 5];
   return (
-    <section className="mt-4 space-y-3">
-      {/* Topo igual ao print: nome + Aberto!/Fechado!, link embaixo tocável */}
-      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+    <section className="mt-4 space-y-3 lg:relative lg:left-1/2 lg:mt-2 lg:w-[min(78rem,calc(100vw_-_2.5rem))] lg:-translate-x-1/2 lg:space-y-2">
+      {/* ===== PC/desktop compacto (celular não muda) ===== */}
+      <div className="hidden items-center gap-4 rounded-xl bg-[#22384f] px-4 py-2 text-white lg:flex">
+        <span className="font-display text-lg font-black">Maia<span className="text-[#f2a93b]">Food</span></span>
+        <span className="min-w-0 flex-1 truncate text-center font-display text-base font-black uppercase tracking-wide underline underline-offset-4">{store.name}</span>
+        <form className="flex items-center gap-2" onSubmit={(e) => e.preventDefault()}>
+          <label htmlFor="home-busca-pc" className="sr-only">Pesquise a página</label>
+          <input id="home-busca-pc" className="w-56 rounded-md border-0 bg-white px-3 py-1.5 text-sm text-[#14201b] placeholder:text-[#8a968e]" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Pesquise a página" />
+          <button type="button" onClick={() => { setBusca(""); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="rounded-md bg-white px-3 py-1.5 font-display text-sm font-bold text-[#22384f]">Início</button>
+        </form>
+      </div>
+      <div className="hidden flex-wrap items-center gap-x-5 gap-y-1.5 rounded-xl border border-[#e7e7e0] bg-white px-4 py-2.5 text-sm lg:flex">
+        <span className="flex items-center gap-2">
+          <strong className="font-display">{store.name}</strong>
+          <button type="button" onClick={() => onNavigate("mensalidade")} className={`rounded px-2 py-0.5 text-xs font-bold text-white ${store.billingBlocked ? "bg-red-600" : "bg-[#d97757]"}`}>
+            {store.billingBlocked ? "Mensalidade vencida" : `Mensalidade · ${store.tierLabel}`}
+          </button>
+          <span className={`rounded px-2 py-0.5 text-xs font-black text-white ${store.isOpen ? "bg-emerald-500" : "bg-red-600"}`}>{store.isOpen ? "Aberto!" : "Fechado!"}</span>
+        </span>
+        <button type="button" onClick={() => onNavigate("relatorios")} className="flex items-center gap-1.5" aria-label="Ver avaliações da loja">
+          {stars.map((n) => <Star key={n} size={15} className="text-[#0ea5e9]" fill={store.ratingAvg !== null && n <= Math.round(store.ratingAvg) ? "currentColor" : "none"} />)}
+          <span className="font-bold">{store.ratingAvg !== null ? store.ratingAvg.toLocaleString("pt-BR", { minimumFractionDigits: 1 }) : "—"}</span>
+          <span className="text-[#2563eb] underline underline-offset-2">(ver avaliações{store.ratingCount > 0 ? ` · ${store.ratingCount}` : ""})</span>
+        </button>
+        <span className="ml-auto flex items-center gap-2">
+          <span>Faturamento do mês: <strong>{fmt(store.monthSalesCents)}</strong> · {store.monthOrdersCount} pedidos</span>
+          <button type="button" onClick={() => onNavigate("relatorios")} className="rounded-md bg-[#0284c7] px-3 py-1.5 font-display text-sm font-bold text-white">Ver resumo mensal</button>
+        </span>
+      </div>
+      <div className="hidden space-y-1.5 rounded-xl border border-[#e7e7e0] bg-white px-4 py-3 text-sm lg:block">
+        <div className="flex items-center gap-3">
+          <span className="w-64 shrink-0">Link cardápio delivery/retirada:</span>
+          <button type="button" onClick={onLoja} className="min-w-0 flex-1 truncate text-left font-semibold text-[#2563eb] underline underline-offset-2">https://{link}</button>
+          <button type="button" onClick={() => { void doCopyLink(); }} className="shrink-0 rounded-md border border-[#d8d8d2] px-3 py-1.5 font-display font-bold">{copiedLink ? "Link copiado!" : "Copiar LINK"}</button>
+          <button type="button" onClick={() => setQrTarget({ title: "QR Code do cardápio", url: link })} className="shrink-0 rounded-md border border-[#d8d8d2] px-3 py-1.5 font-display font-bold">QR Code do cardápio</button>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="w-64 shrink-0">Link cardápio mesa:</span>
+          <span className="min-w-0 flex-1 truncate font-semibold text-[#2563eb] underline underline-offset-2">https://{mesaLink}</span>
+          <button type="button" onClick={() => { void copyTextToClipboard(mesaLink).then(setCopiedMesa); }} className="shrink-0 rounded-md border border-[#d8d8d2] px-3 py-1.5 font-display font-bold">{copiedMesa ? "Link copiado!" : "Copiar LINK"}</button>
+          <button type="button" onClick={() => setQrTarget({ title: "QR Code cardápio mesa", url: mesaLink })} className="shrink-0 rounded-md border border-[#d8d8d2] px-3 py-1.5 font-display font-bold">QR Code cardápio mesa</button>
+        </div>
+        <p className="text-xs text-[#5c6b62]">O link de mesa identifica o pedido como de mesa. Para um QR por mesa com o número dela, use Marketing - Outros → QR Code Mesa.</p>
+        <div className="flex flex-wrap items-center gap-3 border-t border-[#eeeeea] pt-2.5">
+          <span className="flex items-center gap-2"><Printer size={16} /> Impressão automática: <strong>{store.autoPrint ? "ligada" : "desligada"}</strong>
+            <button type="button" onClick={() => onNavigate("impressoras")} className="rounded-md border border-[#d8d8d2] px-2.5 py-1 font-display font-bold">Configurar</button>
+          </span>
+          <button type="button" onClick={() => onNavigate("pdv")} className="rounded-md bg-[#f2a93b] px-3 py-1.5 font-display font-black text-[#14201b]">PDV Lateral</button>
+          <span className="ml-auto text-xs text-[#5c6b62]">App lojista/garçom/motoboy: em breve na Play Store — por enquanto, maiafood.com.br no navegador do celular.</span>
+        </div>
+      </div>
+
+      {/* Topo igual ao print: nome + Aberto!/Fechado!, link embaixo tocável (celular) */}
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4 lg:hidden">
         <div className="flex items-center gap-2">
           <h2 className="min-w-0 flex-1 truncate font-display text-2xl font-black leading-tight">{store.name}</h2>
           <span className={`shrink-0 rounded-lg px-3 py-1.5 font-display text-base font-black text-white ${store.isOpen ? "bg-emerald-500" : "bg-red-600"}`}>{store.isOpen ? "Aberto!" : "Fechado!"}</span>
@@ -2636,7 +2692,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
           <button type="button" onClick={() => { void doShare(); }} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1faa55] px-3 py-3 font-display text-base font-bold text-white">
             <MessageCircle size={19} /> Compartilhar
           </button>
-          <button type="button" onClick={() => setShowQr(true)} aria-label="Ver QR Code da loja" className="flex w-12 items-center justify-center rounded-xl bg-[#1a1a1a] text-white">
+          <button type="button" onClick={() => setQrTarget({ title: "QR Code da sua loja", url: link })} aria-label="Ver QR Code da loja" className="flex w-12 items-center justify-center rounded-xl bg-[#1a1a1a] text-white">
             <QrCode size={22} />
           </button>
         </div>
@@ -2651,19 +2707,19 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       {copyMsg && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{copyMsg}</p>}
 
       {/* Fechamentos igual ao print — efeito real nos pedidos */}
-      <div className="space-y-2">
-        <button type="button" disabled={channels.isPending} onClick={() => store.isOpen ? doChannels({ isOpen: false, deliveryOpen: false, onlineOpen: false, ifoodOpen: false, clearScheduledClose: true }, "Loja fechada: tudo parado (delivery, mesa, retirada, MaiaFood e iFood).") : doChannels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true }, "Loja aberta: tudo funcionando de novo.")} className="flex w-full items-center gap-3 rounded-xl bg-[#dd3b3b] px-4 py-4 text-left font-display text-lg font-bold text-white disabled:opacity-50">
+      <div className="space-y-2 lg:grid lg:grid-cols-4 lg:gap-2 lg:space-y-0">
+        <button type="button" disabled={channels.isPending} onClick={() => store.isOpen ? doChannels({ isOpen: false, deliveryOpen: false, onlineOpen: false, ifoodOpen: false, clearScheduledClose: true }, "Loja fechada: tudo parado (delivery, mesa, retirada, MaiaFood e iFood).") : doChannels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true }, "Loja aberta: tudo funcionando de novo.")} className="flex w-full items-center gap-3 rounded-xl bg-[#dd3b3b] px-4 py-4 text-left font-display text-lg lg:px-3 lg:py-2 lg:text-sm font-bold text-white disabled:opacity-50">
           <Home size={22} className="shrink-0" /><span className="flex-1">{store.isOpen ? "Fechar Tudo" : "Abrir Tudo"}</span><ChevronRight size={22} />
         </button>
-        <button type="button" disabled={channels.isPending} onClick={() => doChannels({ ...cur, isOpen: true, deliveryOpen: !store.deliveryOpen, clearScheduledClose: store.scheduledCloseActive }, store.deliveryOpen ? "Delivery fechado — mesa e retirada continuam funcionando." : "Delivery aberto de novo.")} className="flex w-full items-center gap-3 rounded-xl bg-[#f59e0b] px-4 py-4 text-left font-display text-lg font-bold text-white disabled:opacity-50">
+        <button type="button" disabled={channels.isPending} onClick={() => doChannels({ ...cur, isOpen: true, deliveryOpen: !store.deliveryOpen, clearScheduledClose: store.scheduledCloseActive }, store.deliveryOpen ? "Delivery fechado — mesa e retirada continuam funcionando." : "Delivery aberto de novo.")} className="flex w-full items-center gap-3 rounded-xl bg-[#f59e0b] px-4 py-4 text-left font-display text-lg lg:px-3 lg:py-2 lg:text-sm font-bold text-white disabled:opacity-50">
           <Home size={22} className="shrink-0" />
           <span className="flex-1">{store.deliveryOpen ? "Fechar Delivery" : "Abrir Delivery"}<span className="block text-sm font-semibold opacity-95">(mesa e retirada continuam funcionando)</span></span>
           <ChevronRight size={22} />
         </button>
-        <button type="button" disabled={channels.isPending} onClick={() => { const open = !(store.onlineOpen && store.ifoodOpen); doChannels({ ...cur, isOpen: true, onlineOpen: open, ifoodOpen: open, clearScheduledClose: store.scheduledCloseActive }, open ? "MaiaFood e iFood abertos de novo." : "MaiaFood e iFood fechados — mesa, retirada e PDV continuam."); }} className="flex w-full items-center gap-3 rounded-xl bg-[#2c3e50] px-4 py-4 text-left font-display text-lg font-bold text-white disabled:opacity-50">
+        <button type="button" disabled={channels.isPending} onClick={() => { const open = !(store.onlineOpen && store.ifoodOpen); doChannels({ ...cur, isOpen: true, onlineOpen: open, ifoodOpen: open, clearScheduledClose: store.scheduledCloseActive }, open ? "MaiaFood e iFood abertos de novo." : "MaiaFood e iFood fechados — mesa, retirada e PDV continuam."); }} className="flex w-full items-center gap-3 rounded-xl bg-[#2c3e50] px-4 py-4 text-left font-display text-lg lg:px-3 lg:py-2 lg:text-sm font-bold text-white disabled:opacity-50">
           <Store size={22} className="shrink-0" /><span className="flex-1">{store.onlineOpen && store.ifoodOpen ? "Fechar MaiaFood + iFood" : "Abrir MaiaFood + iFood"}</span><ChevronRight size={22} />
         </button>
-        <button type="button" onClick={() => setShowSchedule((v) => !v)} aria-expanded={showSchedule} className="flex w-full items-center gap-3 rounded-xl bg-[#3b9eff] px-4 py-4 text-left font-display text-lg font-bold text-white">
+        <button type="button" onClick={() => setShowSchedule((v) => !v)} aria-expanded={showSchedule} className="flex w-full items-center gap-3 rounded-xl bg-[#3b9eff] px-4 py-4 text-left font-display text-lg lg:px-3 lg:py-2 lg:text-sm font-bold text-white">
           <Clock size={22} className="shrink-0" /><span className="flex-1">Agendar Fechamento</span><ChevronRight size={22} className={showSchedule ? "rotate-90" : ""} />
         </button>
         {store.scheduledCloseAt && (
@@ -2698,18 +2754,18 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
         )}
       </div>
 
-      {showQr && (
+      {qrTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="QR Code da loja">
           <div className="w-full max-w-xs rounded-3xl bg-white p-5 text-center text-[#14201b]">
-            <h3 className="font-display text-lg font-black">QR Code da sua loja</h3>
+            <h3 className="font-display text-lg font-black">{qrTarget.title}</h3>
             <p className="mt-1 text-sm text-[#5c6b62]">Este QR Code guarda o link da sua loja. Dentro do MaiaFood, quem abrir cai direto no seu cardápio.</p>
             {qrUrl
               ? <img src={qrUrl} alt={`QR Code do cardápio de ${store.name}`} className="mx-auto mt-3 h-56 w-56" />
               : <p className="mt-3 py-10 text-sm text-[#5c6b62]">Gerando o QR Code…</p>}
-            <p className="mt-2 break-all text-sm font-bold">{link}</p>
+            <p className="mt-2 break-all text-sm font-bold">{qrTarget.url}</p>
             <div className="mt-3 flex gap-2">
               <button type="button" onClick={() => { void doCopyLink(); }} className="flex-1 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">{copiedLink ? "Link copiado!" : "Copiar Link"}</button>
-              <button type="button" onClick={() => setShowQr(false)} className="flex-1 rounded-xl border border-[#d8d8d2] px-3 py-3 font-display font-bold">Fechar</button>
+              <button type="button" onClick={() => setQrTarget(null)} className="flex-1 rounded-xl border border-[#d8d8d2] px-3 py-3 font-display font-bold">Fechar</button>
             </div>
             {copyMsg && <p role="status" className="mt-2 text-left text-sm font-semibold text-amber-700">{copyMsg}</p>}
           </div>
@@ -2717,7 +2773,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       )}
 
       {/* Buscar Funcionalidade */}
-      <form className="flex items-stretch gap-2" onSubmit={(e) => e.preventDefault()}>
+      <form className="flex items-stretch gap-2 lg:hidden" onSubmit={(e) => e.preventDefault()}>
         <label htmlFor="home-busca" className="sr-only">Buscar Funcionalidade</label>
         <input id="home-busca" className="min-w-0 flex-1 rounded-xl border border-[#d8d8d2] bg-white px-4 py-3 text-base text-[#14201b] placeholder:text-[#8a968e]" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar Funcionalidade" />
         <button type="submit" aria-label="Buscar" className="flex w-12 items-center justify-center rounded-xl bg-[#2c3e50] text-white"><Search size={21} /></button>
@@ -2725,15 +2781,15 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
 
       {/* Grade colorida — cada grupo no seu cantinho, igual ao print */}
       {totalVisible === 0 && <p className="rounded-2xl border border-dashed border-[#d8d8d2] p-5 text-center text-[#5c6b62]">Nenhuma funcionalidade encontrada para “{busca}”. Limpe a busca para ver tudo de novo.</p>}
-      <div className="grid grid-cols-2 items-start gap-3">
+      <div className="grid grid-cols-2 items-start gap-3 lg:block lg:space-y-2.5 lg:rounded-xl lg:border lg:border-[#e7e7e0] lg:bg-white lg:px-4 lg:py-3">
         {visibleGroups.map((group) => (
-          <div key={group.title} className="rounded-2xl border border-[#e7e7e0] bg-white p-2.5">
-            <h3 className="px-1 pb-2 font-display text-lg font-black leading-tight text-[#14201b]">{group.title}</h3>
-            <div className="flex flex-col gap-2">
+          <div key={group.title + group.desktopTitle} className="rounded-2xl border border-[#e7e7e0] bg-white p-2.5 lg:flex lg:items-center lg:gap-3 lg:rounded-none lg:border-0 lg:p-0">
+            <h3 className="px-1 pb-2 font-display text-lg font-black leading-tight text-[#14201b] lg:w-36 lg:shrink-0 lg:pb-0 lg:text-sm"><span className="lg:hidden">{group.title}</span><span className="hidden lg:inline">{group.desktopTitle}</span></h3>
+            <div className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:gap-1.5">
               {group.buttons.map((b) => (
-                <button key={b.key + b.label} type="button" onClick={() => onNavigate(b.key)} style={{ backgroundColor: b.bg, color: b.text ?? "#ffffff" }} className="relative flex min-h-[64px] w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left shadow-sm">
-                  <span className="shrink-0">{b.icon}</span>
-                  <span className="min-w-0 flex-1 text-center font-display text-[15px] font-bold leading-tight">{b.label}</span>
+                <button key={b.key + b.label} type="button" onClick={() => onNavigate(b.key)} style={{ backgroundColor: b.bg, color: b.text ?? "#ffffff" }} className={`relative min-h-[64px] w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left shadow-sm lg:min-h-9 lg:w-auto lg:rounded-md lg:px-3 lg:py-1.5 ${b.desktopOnly ? "hidden lg:flex" : "flex"}`}>
+                  <span className="shrink-0 lg:scale-75">{b.icon}</span>
+                  <span className="min-w-0 flex-1 text-center font-display text-[15px] font-bold leading-tight lg:flex-none lg:text-sm">{b.label}</span>
                   {b.badge && <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-[#d92323] px-1.5 text-xs font-black text-white ring-2 ring-white">{b.badge}</span>}
                 </button>
               ))}
