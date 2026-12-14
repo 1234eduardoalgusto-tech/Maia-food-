@@ -222,6 +222,59 @@ await check("pedidos entregues/cancelados não somem da listagem nem do login", 
   return `entregues=${entregues} cancelados=${cancelados} login totalOrders=${mine.totalOrders} slug=${mine.slug}`;
 });
 
+await check("retenção 30 dias: finalizado antigo arquiva do painel, relatório mantém", async () => {
+  const dbPath = process.env.MAIA_TEST_DB_PATH;
+  if (!dbPath) return "sem MAIA_TEST_DB_PATH (rodar contra banco descartável para exercitar)";
+  const mk = async (name) => (await call("placeOrder", { storeId, customerName: name, customerPhone: "43999999999", address: "Rua Teste, 30", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] })).orderId;
+  const oldDelivered = await mk("Cliente Arquivado Entregue");
+  await call("updateOrderStatus", { orderId: oldDelivered, status: "entregue" });
+  const oldCancelled = await mk("Cliente Arquivado Cancelado");
+  await call("updateOrderStatus", { orderId: oldCancelled, status: "cancelado", refusalReason: "teste" });
+  const oldActive = await mk("Cliente Antigo Em Andamento");
+  const recentDelivered = await mk("Cliente Recente Entregue");
+  await call("updateOrderStatus", { orderId: recentDelivered, status: "entregue" });
+  const twentyDays = await mk("Cliente Vinte Dias Atras");
+  await call("updateOrderStatus", { orderId: twentyDays, status: "entregue" });
+  const before = await call("listOrders", { storeId, limit: 200 });
+  const reportBefore = await call("getReports", { storeId });
+  const topBefore = reportBefore.topItems.find((i) => i.name === "Burguer Teste")?.qty ?? 0;
+  // Envelhece 31 dias direto no banco descartável (fechamento antigo).
+  const { Database } = await import("bun:sqlite");
+  const sqlite = new Database(dbPath);
+  const oldMs = Date.now() - 31 * 24 * 60 * 60 * 1000;
+  sqlite.query("UPDATE orders SET created_at = ?, delivered_at = ? WHERE id = ?").run(oldMs, oldMs, oldDelivered);
+  sqlite.query("UPDATE orders SET created_at = ? WHERE id IN (?, ?)").run(oldMs, oldCancelled, oldActive);
+  const twentyMs = Date.now() - 20 * 24 * 60 * 60 * 1000;
+  sqlite.query("UPDATE orders SET created_at = ?, delivered_at = ? WHERE id = ?").run(twentyMs, twentyMs, twentyDays);
+  const stillThere = sqlite.query("SELECT COUNT(*) AS n FROM orders WHERE id IN (?, ?)").get(oldDelivered, oldCancelled).n;
+  sqlite.close();
+  if (stillThere !== 2) throw new Error("pedido arquivado foi apagado do banco");
+  const after = await call("listOrders", { storeId, limit: 200 });
+  const ids = new Set(after.orders.map((o) => o.id));
+  if (ids.has(oldDelivered) || ids.has(oldCancelled)) throw new Error("finalizado com 31 dias continua na listagem do painel");
+  if (!ids.has(oldActive)) throw new Error("pedido em andamento antigo sumiu do painel");
+  if (!ids.has(recentDelivered)) throw new Error("entregue recente sumiu do painel");
+  if (after.counts.entregue !== before.counts.entregue - 1 || after.counts.cancelado !== before.counts.cancelado - 1 || after.counts.total !== before.counts.total - 2) {
+    throw new Error(`contadores não arquivaram: antes=${JSON.stringify(before.counts)} depois=${JSON.stringify(after.counts)}`);
+  }
+  // Dentro dos 30 dias: busca por nº, por nome e por data acha o pedido de
+  // 20 dias atrás, com as linhas da comanda completa.
+  const byNumber = await call("listOrders", { storeId, limit: 200, search: String(twentyDays) });
+  const foundByNumber = byNumber.orders.find((o) => o.id === twentyDays);
+  if (!foundByNumber || foundByNumber.lines.length === 0 || foundByNumber.totalCents !== 3200) throw new Error(`busca por nº não achou a comanda de 20 dias: ${JSON.stringify(byNumber.orders.map((o) => o.id))}`);
+  const byName = await call("listOrders", { storeId, limit: 200, search: "Vinte Dias" });
+  if (!byName.orders.some((o) => o.id === twentyDays)) throw new Error("busca por nome não achou o pedido de 20 dias");
+  const dayStart = new Date(twentyMs); dayStart.setHours(0, 0, 0, 0);
+  const byDate = await call("listOrders", { storeId, limit: 200, dateFrom: dayStart.toISOString(), dateTo: new Date(dayStart.getTime() + 24 * 60 * 60 * 1000).toISOString() });
+  if (!byDate.orders.some((o) => o.id === twentyDays)) throw new Error("busca por data não achou o pedido de 20 dias");
+  const archivedSearch = await call("listOrders", { storeId, limit: 200, search: "Arquivado" });
+  if (archivedSearch.orders.length !== 0) throw new Error("pedido arquivado apareceu na busca");
+  const reportAfter = await call("getReports", { storeId });
+  const topAfter = reportAfter.topItems.find((i) => i.name === "Burguer Teste")?.qty ?? 0;
+  if (topAfter !== topBefore) throw new Error(`relatório perdeu o arquivado: top itens ${topBefore} -> ${topAfter}`);
+  return `arquivados #${oldDelivered}/#${oldCancelled} fora da listagem e dos contadores, ainda no banco e no relatório`;
+});
+
 await check("automação WhatsApp: salvar, token nunca volta, aviso aceito/saiu (stub)", async () => {
   const before = await call("getWhatsAppAutomation", { storeId });
   if (before.connected) throw new Error("loja nova não podia nascer conectada");

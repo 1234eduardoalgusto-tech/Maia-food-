@@ -2842,12 +2842,23 @@ function ImpressorasTab({ store }: { store: Store }) {
 function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => void }) {
   const storeId = store.id;
   const queryClient = useQueryClient();
+  const [textSearch, setTextSearch] = useState("");
+  const [dateSearch, setDateSearch] = useState("");
+  const searchFrom = dateSearch ? new Date(`${dateSearch}T00:00:00`).toISOString() : "";
+  const searchTo = dateSearch ? new Date(new Date(`${dateSearch}T00:00:00`).getTime() + 24 * 60 * 60 * 1000).toISOString() : "";
+  const searching = textSearch.trim() !== "" || dateSearch !== "";
   const orders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000 });
+  // Busca separada no servidor (nº/nome/data, dentro dos 30 dias): o quadro
+  // e os indicadores continuam com a listagem normal enquanto busca.
+  const searchOrders = useQuery({
+    queryKey: ["orders-search", storeId, textSearch.trim(), dateSearch],
+    queryFn: () => api.listOrders({ storeId, limit: 200, search: textSearch.trim(), dateFrom: searchFrom, dateTo: searchTo }),
+    enabled: searching,
+  });
   const customers = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
   const [dayFilter, setDayFilter] = useState<"hoje" | "ontem" | "agendados" | "todos">("hoje");
   const [view, setView] = useState<"quadro" | "saiu" | "entregue" | "cancelados" | "cozinha">("quadro");
   const [typeFilter, setTypeFilter] = useState<string>("todos");
-  const [textSearch, setTextSearch] = useState("");
   const [dispatchDraft, setDispatchDraft] = useState<Record<number, string>>({});
   const couriersQ = useQuery({ queryKey: ["couriers", storeId], queryFn: () => api.listCouriers({ storeId }) });
   const activeCouriers = (couriersQ.data?.couriers ?? []).filter((c) => c.active);
@@ -3113,15 +3124,16 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   const todayK = dayKeyOf(new Date());
   const yestDate = new Date(); yestDate.setDate(yestDate.getDate() - 1);
   const yestK = dayKeyOf(yestDate);
-  const q = textSearch.trim().toLowerCase();
   const base = all.filter((o) => {
     if (dayFilter === "hoje" && dayKeyOf(new Date(o.createdAt)) !== todayK) return false;
     if (dayFilter === "ontem" && dayKeyOf(new Date(o.createdAt)) !== yestK) return false;
     if (dayFilter === "agendados" && !o.scheduledAt) return false;
     if (typeFilter !== "todos" && o.orderType !== typeFilter) return false;
-    if (q && !o.customerName.toLowerCase().includes(q) && String(o.id) !== q) return false;
     return true;
   });
+  // Resultados da busca: todos os status (entregue/cancelado antigos
+  // inclusive), respeitando só o tipo de pedido escolhido.
+  const searchResults = (searchOrders.data?.orders ?? []).filter((o) => typeFilter === "todos" || o.orderType === typeFilter);
   const inStatus = (ss: Order["status"][]) => base.filter((o) => ss.includes(o.status));
   const colRecebidos = inStatus(["novo"]);
   const colAceitos = inStatus(["preparando"]);
@@ -3181,6 +3193,10 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
       `Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
       order.changeForCents != null && order.changeForCents > 0 ? `Troco para: ${fmt(order.changeForCents)}` : "",
       order.courier ? `Motoboy: ${order.courier}` : "",
+      order.dispatchedAt ? `Saiu para entrega: ${new Date(order.dispatchedAt).toLocaleString("pt-BR")}` : "",
+      order.deliveredAt ? `Entregue: ${new Date(order.deliveredAt).toLocaleString("pt-BR")}` : "",
+      order.couponCode ? `Cupom: ${order.couponCode}` : "",
+      order.refusalReason ? `Motivo do cancelamento/recusa: ${order.refusalReason}` : "",
       order.notes ? `Observações: ${order.notes}` : "",
     ].filter((l) => l !== "");
     return lines.join("\n");
@@ -3308,6 +3324,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           {!order.paid && (
             <button type="button" disabled={setPaidCourier.isPending} onClick={() => setPaidCourier.mutate({ orderId: order.id, paid: true })} className={btnGhost}>Marcar Como Pago</button>
           )}
+          <button type="button" aria-label={`Ver comanda completa do pedido ${order.id}`} onClick={() => printOrder(order)} className={btnGhost}>Ver comanda completa</button>
           <button type="button" aria-label={`Imprimir comanda do pedido ${order.id}`} onClick={() => printOrder(order)} className={btnGhost}><Printer size={16} /> Imprimir</button>
           {waCustValid ? (
             <button type="button" onClick={() => openWaSheet(order)} className={btnGhost}><MessageCircle size={16} /> WhatsApp do cliente</button>
@@ -3364,7 +3381,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     <button key={key} type="button" onClick={() => setDayFilter(key)} aria-pressed={dayFilter === key} className={`rounded-xl px-3.5 py-2 font-display text-sm font-bold ${dayFilter === key ? "bg-[#2c3e50] text-white" : "border border-[var(--border)] bg-white text-[var(--dim)]"}`}>{label}</button>
   );
   const countChip = (key: typeof view, label: string, n: number, bg: string) => (
-    <button type="button" onClick={() => { if (view === key) { setView("quadro"); } else { setDayFilter("todos"); setTypeFilter("todos"); setTextSearch(""); setView(key); } }} aria-pressed={view === key} className="rounded-xl px-3.5 py-2 font-display text-sm font-black text-white" style={{ background: bg, opacity: view === key || view === "quadro" ? 1 : 0.55 }}>{label} ({n})</button>
+    <button type="button" onClick={() => { if (view === key && !searching) { setView("quadro"); } else { setDayFilter("todos"); setTypeFilter("todos"); setTextSearch(""); setDateSearch(""); setView(key); } }} aria-pressed={view === key && !searching} className="rounded-xl px-3.5 py-2 font-display text-sm font-black text-white" style={{ background: bg, opacity: view === key || view === "quadro" ? 1 : 0.55 }}>{label} ({n})</button>
   );
 
   return (
@@ -3425,10 +3442,17 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
         {dayBtn("agendados", `Agendados (${scheduledCount})`)}
         {dayBtn("todos", "Todos os pedidos")}
       </div>
-      <div className="mt-2 grid gap-2 sm:grid-cols-2">
-        <div><label htmlFor="ord-search" className={labelCls}>Filtrar por ID / nome</label><input id="ord-search" className={inputCls} value={textSearch} onChange={(e) => setTextSearch(e.target.value)} placeholder="Nº do pedido ou nome do cliente" /></div>
+      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+        <div><label htmlFor="ord-search" className={labelCls}>Buscar por nº / nome (últimos 30 dias)</label><input id="ord-search" className={inputCls} value={textSearch} onChange={(e) => setTextSearch(e.target.value)} placeholder="Nº do pedido ou nome do cliente" /></div>
+        <div><label htmlFor="ord-date" className={labelCls}>Buscar por data</label><input id="ord-date" type="date" className={inputCls} value={dateSearch} onChange={(e) => setDateSearch(e.target.value)} /></div>
         <div><label htmlFor="ord-type" className={labelCls}>Tipo de pedido</label><select id="ord-type" className={inputCls} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}><option value="todos">Todos os pedidos</option><option value="delivery">Delivery</option><option value="retirada">Retirada</option><option value="express">Express</option><option value="mesa">Mesa</option></select></div>
       </div>
+      {searching && (
+        <p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-semibold">
+          Buscando nos pedidos dos últimos 30 dias{dateSearch ? ` do dia ${new Date(`${dateSearch}T00:00:00`).toLocaleDateString("pt-BR")}` : ""}{textSearch.trim() ? ` por “${textSearch.trim()}”` : ""}.
+          <button type="button" onClick={() => { setTextSearch(""); setDateSearch(""); }} className="rounded-lg border border-[var(--border)] bg-white px-2.5 py-1 text-xs font-black">Limpar busca</button>
+        </p>
+      )}
       <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Contadores de pedidos">
         <span className="font-display text-sm font-black">Recebidos ({colRecebidos.length}) · Aceitos ({colAceitos.length}) · Prontos ({colProntos.length})</span>
         <span className="flex flex-wrap gap-2 sm:ml-auto">
@@ -3437,7 +3461,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           {countChip("cancelados", "Cancelados", totalCancelados, "#e05656")}
         </span>
       </div>
-      <p className="mt-1 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar para o motoboy tira do quadro e soma em Saiu; quando o motoboy confirma a entrega, sai dos pedidos em andamento e fica só em Entregues. Os contadores Saiu, Entregues e Cancelados são o total da loja, sem filtro de dia. Toque num contador para ver a lista dele; toque de novo para voltar ao quadro.</p>
+      <p className="mt-1 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar para o motoboy tira do quadro e soma em Saiu; quando o motoboy confirma a entrega, sai dos pedidos em andamento e fica só em Entregues. Os contadores Saiu, Entregues e Cancelados são o total da loja, sem filtro de dia. Pedido finalizado fica nesta tela por 30 dias; depois sai da listagem (arquivado, sem apagar os relatórios). Toque num contador para ver a lista dele; toque de novo para voltar ao quadro.</p>
 
       </>)}
 
@@ -3450,8 +3474,8 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
         </div>
       )}
       {orders.isPending && <p className="mt-4 text-[var(--dim)]">Carregando pedidos…</p>}
-      {!orders.isPending && !orders.isError && all.length === 0 && (
-        <p className="mt-6 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido nesta loja ainda ({link}). Quando um cliente pedir por esse link — ou você lançar pelo PDV — o pedido aparece nesta tela. Se você pediu por outro link/cadastro, o pedido fica naquela outra loja.</p>
+      {!orders.isPending && !orders.isError && !searching && all.length === 0 && (
+        <p className="mt-6 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido visível nesta loja agora ({link}). Quando um cliente pedir por esse link — ou você lançar pelo PDV — o pedido aparece nesta tela; finalizados com mais de 30 dias ficam arquivados fora da listagem. Se você pediu por outro link/cadastro, o pedido fica naquela outra loja.</p>
       )}
 
       {!orders.isPending && view === "cozinha" && (
@@ -3482,7 +3506,19 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           </div>
         </div>
       )}
-      {!orders.isPending && view === "quadro" && (
+      {searching && view !== "cozinha" && (
+        <div className="mt-4">
+          <h4 className="font-display text-lg font-black">Resultados da busca ({searchResults.length})</h4>
+          <p className="mt-1 text-sm text-[var(--dim)]">Pedidos dos últimos 30 dias, de qualquer status. Toque em “Ver comanda completa” no pedido para abrir todos os detalhes.</p>
+          {searchOrders.isPending && <p className="mt-3 text-[var(--dim)]">Buscando pedidos…</p>}
+          {searchOrders.isError && <p role="alert" className="mt-3 font-semibold text-red-600">Não consegui buscar agora — confira a internet e tente de novo.</p>}
+          {!searchOrders.isPending && !searchOrders.isError && searchResults.length === 0 && (
+            <p className="mt-3 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido encontrado nessa busca nos últimos 30 dias. Pedido finalizado há mais de 30 dias sai do painel (arquivado) e não aparece aqui.</p>
+          )}
+          <div className="mt-3 space-y-3">{searchResults.map((o) => renderCard(o))}</div>
+        </div>
+      )}
+      {!orders.isPending && !searching && view === "quadro" && (
         <div className="mt-4 grid items-start gap-4 lg:grid-cols-3">
           {columns.map((col) => (
             <section key={col.key} aria-label={`Coluna ${col.title}`} className="rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-2.5">
@@ -3495,7 +3531,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           ))}
         </div>
       )}
-      {!orders.isPending && view !== "quadro" && view !== "cozinha" && (
+      {!orders.isPending && !searching && view !== "quadro" && view !== "cozinha" && (
         <div className="mt-4">
           <h4 className="font-display text-lg font-black">{viewTitle} ({viewList.length})</h4>
           {viewList.length === 0 && <p className="mt-3 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido aqui neste filtro.</p>}
@@ -3541,7 +3577,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               {store.optionalFeatures.printPhoneTaxId && <p className="text-center text-sm">{store.whatsapp ? `Tel: ${fmtPhoneBR(store.whatsapp)}` : ""}{store.taxId ? ` · CNPJ/CPF: ${store.taxId}` : ""}</p>}
               {printView.pickupCode && <p className="text-center text-sm font-black">Senha do pedido: {printView.pickupCode}</p>}
               <p className="mt-0.5 text-center text-sm font-bold">
-                Pedido #{printView.id} · {ORDER_STATUS.find((s) => s.key === printView.status)?.label ?? printView.status} · {new Date(printView.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}
+                Pedido #{printView.id} · {ORDER_STATUS.find((s) => s.key === printView.status)?.label ?? printView.status} · {new Date(printView.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" })}
               </p>
               <div className="mt-2 border-t border-[#e3ded2] pt-2 text-sm">
                 <p><strong>Cliente:</strong> {printView.customerName}{printView.customerPhone ? <> · {fmtPhoneBR(printView.customerPhone)}</> : null}</p>
@@ -3566,6 +3602,10 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
                 <p className="flex justify-between font-display text-base font-black"><span>TOTAL</span><span>{fmt(printView.totalCents)}</span></p>
                 <p className="pt-1">Pagamento: <strong>{printView.paymentMethod}</strong>{printView.paid ? " · já pago" : " · a receber"}{printView.changeForCents != null && printView.changeForCents > 0 ? ` · troco para ${fmt(printView.changeForCents)}` : ""}</p>
                 {printView.courier && <p>Motoboy: <strong>{printView.courier}</strong></p>}
+                {printView.dispatchedAt && <p>Saiu para entrega: {new Date(printView.dispatchedAt).toLocaleString("pt-BR")}</p>}
+                {printView.deliveredAt && <p>Entregue: {new Date(printView.deliveredAt).toLocaleString("pt-BR")}</p>}
+                {printView.couponCode && <p>Cupom: {printView.couponCode}</p>}
+                {printView.refusalReason && <p>Motivo do cancelamento/recusa: {printView.refusalReason}</p>}
                 {printView.notes && <p>Obs: {printView.notes}</p>}
               </div>
             </div>

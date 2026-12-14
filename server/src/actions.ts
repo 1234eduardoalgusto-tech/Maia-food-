@@ -839,6 +839,29 @@ const itemShape = z.object({
   sortOrder: z.number(),
 });
 
+/**
+ * Retenção do painel de Pedidos (regra do Eduardo, 2026-12-13): depois do
+ * fechamento do dia/caixa, o pedido finalizado fica especificado no painel
+ * por 30 dias; passado esse prazo ele some da listagem e dos contadores
+ * (arquivado). Nada é apagado: relatórios, caixa, mensalidade e demais
+ * consultas financeiras continuam lendo o histórico completo. Pedido ainda
+ * em andamento nunca some — só arquiva 30 dias depois de finalizado
+ * (entregue conta da entrega; cancelado/recusado, da criação, pois não há
+ * carimbo próprio de cancelamento).
+ */
+export const ORDER_PANEL_RETENTION_DAYS = 30;
+const FINAL_ORDER_STATUSES = new Set(["entregue", "cancelado", "recusado"]);
+
+export function isOrderVisibleInPanel(
+  order: { status: string; createdAt: Date; deliveredAt: Date | null },
+  now = new Date(),
+): boolean {
+  if (!FINAL_ORDER_STATUSES.has(order.status)) return true;
+  const finishedAt = order.status === "entregue" ? (order.deliveredAt ?? order.createdAt) : order.createdAt;
+  const cutoff = now.getTime() - ORDER_PANEL_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+  return finishedAt.getTime() >= cutoff;
+}
+
 const orderShape = z.object({
   id: z.number(),
   customerName: z.string(),
@@ -2171,13 +2194,24 @@ export const Actions = {
     },
   }),
   listOrders: defineAction({
-    description: "Lista os pedidos de uma loja, mais recentes primeiro, com as linhas de cada pedido.",
-    request: z.object({ storeId: z.number().int().positive(), limit: z.number().int().positive().max(200).default(100) }),
+    description: "Lista os pedidos de uma loja no painel, mais recentes primeiro, com as linhas de cada pedido. Pedido finalizado há mais de 30 dias fica arquivado: some desta listagem e dos contadores, sem ser apagado (relatórios e financeiro mantêm o histórico completo).",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      limit: z.number().int().positive().max(200).default(100),
+      // Busca do painel dentro da retenção de 30 dias: nº do pedido ou nome
+      // do cliente, e/ou um dia (intervalo [dateFrom, dateTo) em ISO, montado
+      // pelo aparelho no fuso do lojista). Busca roda no servidor ANTES do
+      // limite, para achar pedido de 20 dias atrás mesmo em loja movimentada.
+      search: z.string().trim().max(80).default(""),
+      dateFrom: z.string().trim().max(40).default(""),
+      dateTo: z.string().trim().max(40).default(""),
+    }),
     response: z.object({
       orders: z.array(orderShape),
-      // Contadores por status de TODOS os pedidos da loja, calculados no
-      // servidor sem o limite da listagem: Saiu/Entregues/Cancelados do
-      // painel nunca dependem de quantos pedidos couberam na página.
+      // Contadores por status dos pedidos VISÍVEIS no painel (retenção de
+      // 30 dias para finalizados), calculados no servidor sem o limite da
+      // listagem: Saiu/Entregues/Cancelados nunca dependem de quantos
+      // pedidos couberam na página, e arquivado não conta.
       counts: z.object({
         novo: z.number(), preparando: z.number(), pronto: z.number(),
         saiu: z.number(), entregue: z.number(), cancelado: z.number(),
@@ -2187,18 +2221,41 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
-      const rows = await db
-        .select()
+      // Primeiro só as colunas da retenção, de todos os pedidos da loja:
+      // o filtro de 30 dias roda ANTES do limite, para arquivado não
+      // ocupar lugar na página nem entrar nos contadores.
+      const statusRows = await db
+        .select({
+          id: schema.orders.id,
+          status: schema.orders.status,
+          customerName: schema.orders.customerName,
+          createdAt: schema.orders.createdAt,
+          deliveredAt: schema.orders.deliveredAt,
+        })
         .from(schema.orders)
         .where(eq(schema.orders.storeId, args.storeId))
-        .orderBy(desc(schema.orders.id))
-        .limit(args.limit);
-      const statusRows = await db
-        .select({ status: schema.orders.status })
-        .from(schema.orders)
-        .where(eq(schema.orders.storeId, args.storeId));
-      const counts = { novo: 0, preparando: 0, pronto: 0, saiu: 0, entregue: 0, cancelado: 0, recusado: 0, total: statusRows.length };
-      for (const r of statusRows) if (r.status in counts) counts[r.status as keyof typeof counts]++;
+        .orderBy(desc(schema.orders.id));
+      const now = new Date();
+      const visibleRows = statusRows.filter((r) => isOrderVisibleInPanel(r, now));
+      const counts = { novo: 0, preparando: 0, pronto: 0, saiu: 0, entregue: 0, cancelado: 0, recusado: 0, total: visibleRows.length };
+      for (const r of visibleRows) if (r.status in counts) counts[r.status as keyof typeof counts]++;
+      const q = args.search.trim().toLowerCase().replace(/^#/, "");
+      const fromMs = args.dateFrom ? Date.parse(args.dateFrom) : NaN;
+      const toMs = args.dateTo ? Date.parse(args.dateTo) : NaN;
+      const searchedRows = visibleRows.filter((r) => {
+        if (q && !r.customerName.toLowerCase().includes(q) && !String(r.id).includes(q)) return false;
+        if (!Number.isNaN(fromMs) && r.createdAt.getTime() < fromMs) return false;
+        if (!Number.isNaN(toMs) && r.createdAt.getTime() >= toMs) return false;
+        return true;
+      });
+      const pageIds = searchedRows.slice(0, args.limit).map((r) => r.id);
+      const rows = pageIds.length > 0
+        ? await db
+            .select()
+            .from(schema.orders)
+            .where(inArray(schema.orders.id, pageIds))
+            .orderBy(desc(schema.orders.id))
+        : [];
       const allLines = rows.length > 0
         ? await db.select().from(schema.orderItems).where(inArray(schema.orderItems.orderId, rows.map((o) => o.id))).orderBy(asc(schema.orderItems.id))
         : [];
