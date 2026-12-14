@@ -945,6 +945,52 @@ await check("pausar itens: item pausado não vende, complemento pausado some e r
   return "complemento/adicional pausado recusa cliente+PDV, isolamento ok, reativar e item pausado/reativado ok";
 });
 
+await check("relatórios: menu detalhado, visitantes, auditoria item/pagamento, DRE, fiado, bairros", async () => {
+  const loja = await call("createStore", { name: "Loja Relatórios Teste", email: `rel-${stamp}@exemplo.com`, taxId: "99900011122", whatsapp: `43933${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Rel" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Item Relatório", priceCents: 2000, costCents: 500 });
+  await call("saveItem", { id: item.id, storeId: loja.id, categoryId: cat.id, name: "Item Relatório Novo", priceCents: 2500, costCents: 500 });
+  const trash = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Item Saiu", priceCents: 1000 });
+  await call("trashItem", { id: trash.id, storeId: loja.id });
+  // visitas: mesmo aparelho em 30 min conta uma vez; outro aparelho conta
+  const v1 = await call("trackMenuVisit", { storeId: loja.id, deviceKey: "aparelho-a", source: "cardapio" });
+  const v2 = await call("trackMenuVisit", { storeId: loja.id, deviceKey: "aparelho-a", source: "cardapio" });
+  const v3 = await call("trackMenuVisit", { storeId: loja.id, deviceKey: "aparelho-b", source: "cardapio" });
+  if (!v1.counted || v2.counted || !v3.counted) throw new Error(`visitas dedupe: ${JSON.stringify([v1, v2, v3])}`);
+  // cliente + pedido delivery com bairro no endereço + fiado + agendado + cupom
+  await call("saveCustomer", { storeId: loja.id, name: "Cliente Rel", phone: "43977776666", neighborhood: "Centro" });
+  const custs = await call("listCustomers", { storeId: loja.id });
+  await call("adjustCustomerBalance", { id: custs.customers[0].id, pointsDelta: 30, cashbackDeltaCents: 0 });
+  await call("saveCoupon", { storeId: loja.id, code: "REL10", discountType: "percent", discountValue: 1000, active: true });
+  await call("placeOrder", { storeId: loja.id, customerName: "Cliente Rel", customerPhone: "43977776666", address: "Rua A, 10 — Centro", paymentMethod: "Pix", couponCode: "REL10", lines: [{ itemId: item.id, qty: 2 }] });
+  await call("createManualOrder", { storeId: loja.id, customerName: "Fiado Rel", customerPhone: "43977775555", paymentMethod: "Fiado", orderType: "delivery", address: "Rua B, 20", neighborhood: "Jardim", street: "Rua B", streetNumber: "20", scheduledAt: "amanhã 19h", lines: [{ itemId: item.id, qty: 1 }] });
+  const now = new Date();
+  const due = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-15`;
+  await call("saveBill", { storeId: loja.id, kind: "pagar", description: "Aluguel", category: "Estrutura", amountCents: 100000, dueDate: due, paid: true });
+  await call("saveBill", { storeId: loja.id, kind: "receber", description: "Evento", amountCents: 50000, dueDate: due, paid: false });
+  const raw = await call("saveRawMaterial", { storeId: loja.id, name: "Insumo Rel", unit: "un", costCents: 200, stockMilli: 5000, minStockMilli: 1000 });
+  await call("saveItemRecipe", { itemId: item.id, storeId: loja.id, ingredients: [{ rawMaterialId: raw.id, quantityMilli: 1000 }] });
+  // alteração de formas de pagamento (auditoria sem chave PIX)
+  const menu = await call("getMenu", { storeId: loja.id });
+  const st = menu.store;
+  await call("updateStoreSettingsFull", { storeId: loja.id, name: st.name, description: st.description, whatsapp: st.whatsapp, email: st.email, taxId: st.taxId, address: st.address, hours: st.hours, deliveryFeeCents: st.deliveryFeeCents, minOrderCents: st.minOrderCents, isOpen: true, pixKey: "chave-teste@exemplo.com", paymentMethods: "Pix,Dinheiro,Fiado", prepTimeMin: st.prepTimeMin, deliveryTimeMin: st.deliveryTimeMin, deliveryRadiusKm: st.deliveryRadiusKm, neighborhoodFees: st.neighborhoodFees, autoPrint: st.autoPrint, printerName: st.printerName, openingHoursJson: st.openingHoursJson, scheduledPause: st.scheduledPause, loyaltyEnabled: st.loyaltyEnabled, cashbackPercent: st.cashbackPercent });
+  const d = await call("getReportsDetail", { storeId: loja.id });
+  if (d.visitors.today !== 2 || d.visitors.uniqueToday !== 2 || d.visitors.last7Days.length !== 7) throw new Error(`visitantes: ${JSON.stringify(d.visitors)}`);
+  if (!d.itemAudit.some((a) => a.action === "criado") || !d.itemAudit.some((a) => a.action === "editado" && /preço/.test(a.detail)) || !d.itemAudit.some((a) => a.action.includes("lixeira"))) throw new Error(`auditoria item: ${JSON.stringify(d.itemAudit)}`);
+  if (!d.paymentAudit.some((a) => /formas de pagamento/.test(a.action)) || !d.paymentAudit.some((a) => /chave PIX alterada/.test(a.action)) || JSON.stringify(d.paymentAudit).includes("chave-teste")) throw new Error(`auditoria pagamento: ${JSON.stringify(d.paymentAudit)}`);
+  if (d.dre.orders !== 2 || d.dre.expensesPaidCents !== 100000 || d.dre.receivablesOpenCents !== 50000 || d.dre.resultCents !== d.dre.revenueCents - 100000 - d.dre.mensalidadePaidCents) throw new Error(`DRE: ${JSON.stringify(d.dre)}`);
+  if (!d.customers.some((c) => c.name === "Cliente Rel" && c.points === 30 && c.daysSinceLastOrder === 0)) throw new Error(`clientes: ${JSON.stringify(d.customers)}`);
+  if (d.inactiveCustomers.some((c) => c.name === "Cliente Rel")) throw new Error("cliente que pediu hoje não pode estar inativo");
+  if (!d.loyalty.additions.some((a) => a.pointsDelta === 30)) throw new Error(`adições fidelidade: ${JSON.stringify(d.loyalty)}`);
+  if (!d.neighborhoods.some((n) => n.name === "Centro" && n.orders === 1)) throw new Error(`bairros: ${JSON.stringify(d.neighborhoods)}`);
+  if (!d.scheduledOrders.some((o) => o.customerName === "Fiado Rel")) throw new Error(`agendados: ${JSON.stringify(d.scheduledOrders)}`);
+  if (!d.couponsReport.some((c) => c.code === "REL10" && c.ordersWithCoupon === 1 && c.discountCents > 0)) throw new Error(`cupons: ${JSON.stringify(d.couponsReport)}`);
+  if (d.fiado.orders.length !== 1 || d.fiado.ordersTotalCents <= 0 || d.fiado.receivablesOpenCents !== 50000) throw new Error(`fiado: ${JSON.stringify(d.fiado)}`);
+  if (!d.rawMaterialsReport.materials.some((m) => m.name === "Insumo Rel" && m.consumedMilli === 3000 && m.consumedCostCents === 600)) throw new Error(`matéria-prima: ${JSON.stringify(d.rawMaterialsReport)}`);
+  if (!d.intelligence.insights.length || d.intelligence.onlineOrders30d !== 1) throw new Error(`inteligência: ${JSON.stringify(d.intelligence)}`);
+  return "visitantes 2 (dedupe), auditoria item/pagamento sem PIX, DRE, cliente/fidelidade, bairro Centro, agendado, cupom, fiado, matéria-prima 600 ok";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

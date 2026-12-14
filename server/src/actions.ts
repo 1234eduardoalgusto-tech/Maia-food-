@@ -1153,6 +1153,12 @@ export async function auditLog(db: Db, action: string, detail: string) {
   await db.insert(schema.adminAudit).values({ action, detail }).catch(() => undefined);
 }
 
+/** Auditoria da loja p/ Relatórios (itens editados/removidos, formas de
+ *  pagamento). Nunca grava segredo: chave PIX entra só como "alterada". */
+export async function storeAuditLog(db: Db, storeId: number, kind: "item" | "pagamento", action: string, detail: string) {
+  await db.insert(schema.storeAudit).values({ storeId, kind, action, detail: detail.slice(0, 300) }).catch(() => undefined);
+}
+
 /* -------- Sessão durável do aparelho (fechar o app NÃO desloga) --------
    O aparelho guarda um token da sessão em vários lugares (localStorage, cookie
    e IndexedDB); o servidor guarda só o hash dele. A procura da sessão é PELO
@@ -2608,6 +2614,11 @@ export const Actions = {
         await registerStorePhoto(db, args.storeId, args.imageKey3, args.name, "item");
         await registerStorePhoto(db, args.storeId, args.imageKey4, args.name, "item");
         await registerStorePhoto(db, args.storeId, args.imageKey5, args.name, "item");
+        const changes: string[] = [];
+        if (old && old.name !== args.name) changes.push(`nome: ${old.name} → ${args.name}`);
+        if (old && old.priceCents !== args.priceCents) changes.push(`preço: ${fmtBRLServer(old.priceCents)} → ${fmtBRLServer(args.priceCents)}`);
+        if (old && (old.costCents ?? null) !== (args.costCents ?? null)) changes.push(`custo: ${old.costCents == null ? "—" : fmtBRLServer(old.costCents)} → ${args.costCents == null ? "—" : fmtBRLServer(args.costCents)}`);
+        await storeAuditLog(db, args.storeId, "item", "editado", `${args.name}${changes.length ? ` (${changes.join("; ")})` : ""}`);
         ctx.invalidateQueries();
         return { id: args.id };
       }
@@ -2626,6 +2637,7 @@ export const Actions = {
       await registerStorePhoto(db, args.storeId, args.imageKey3, args.name, "item");
       await registerStorePhoto(db, args.storeId, args.imageKey4, args.name, "item");
       await registerStorePhoto(db, args.storeId, args.imageKey5, args.name, "item");
+      await storeAuditLog(db, args.storeId, "item", "criado", `${args.name} — ${fmtBRLServer(args.priceCents)}`);
       ctx.invalidateQueries();
       return { id: row.id };
     },
@@ -2662,6 +2674,7 @@ export const Actions = {
       }
       await db.delete(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, args.id));
       await db.delete(schema.items).where(eq(schema.items.id, args.id));
+      if (old) await storeAuditLog(db, old.storeId, "item", "removido", old.name);
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -2673,8 +2686,10 @@ export const Actions = {
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
-      if (args.storeId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id)); if (it && it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja."); }
+      const [itAvail] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+      if (args.storeId && itAvail && itAvail.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
       await db.update(schema.items).set({ available: args.available }).where(eq(schema.items.id, args.id));
+      if (itAvail) await storeAuditLog(db, itAvail.storeId, "item", args.available ? "reativado" : "pausado", itAvail.name);
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -2726,6 +2741,7 @@ export const Actions = {
       const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
       if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
       await db.update(schema.items).set({ deleted: true }).where(eq(schema.items.id, args.id));
+      await storeAuditLog(db, args.storeId, "item", "excluído (lixeira)", it.name);
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -2740,6 +2756,7 @@ export const Actions = {
       const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
       if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
       await db.update(schema.items).set({ deleted: false }).where(eq(schema.items.id, args.id));
+      await storeAuditLog(db, args.storeId, "item", "restaurado da lixeira", it.name);
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -2757,6 +2774,7 @@ export const Actions = {
       await registerStorePhoto(db, it.storeId, it.imageKey, it.name, "item");
       await db.delete(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, args.id));
       await db.delete(schema.items).where(eq(schema.items.id, args.id));
+      await storeAuditLog(db, args.storeId, "item", "apagado definitivamente", it.name);
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -2784,6 +2802,7 @@ export const Actions = {
       for (const ing of ings) {
         await db.insert(schema.itemIngredients).values({ storeId: args.storeId, itemId: row.id, rawMaterialId: ing.rawMaterialId, quantityMilli: ing.quantityMilli });
       }
+      await storeAuditLog(db, args.storeId, "item", "duplicado", `${it.name} → ${row.name}`);
       ctx.invalidateQueries();
       return { id: row.id };
     },
@@ -3943,6 +3962,12 @@ export const Actions = {
         openingHoursJson: args.openingHoursJson, scheduledPause: args.scheduledPause, loyaltyEnabled: args.loyaltyEnabled, cashbackPercent: args.cashbackPercent,
         acceptsDelivery: nextAcceptsDelivery, acceptsPickup: nextAcceptsPickup,
       }).where(eq(schema.stores.id, args.storeId));
+      if ((currentStore.paymentMethods ?? "") !== args.paymentMethods) {
+        await storeAuditLog(db, args.storeId, "pagamento", "formas de pagamento alteradas", `${currentStore.paymentMethods || "—"} → ${args.paymentMethods || "—"}`);
+      }
+      if ((currentStore.pixKey ?? "") !== args.pixKey) {
+        await storeAuditLog(db, args.storeId, "pagamento", "chave PIX alterada", args.pixKey ? "nova chave PIX cadastrada (valor não registrado)" : "chave PIX removida");
+      }
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -5760,6 +5785,268 @@ export const Actions = {
       await db.update(schema.aiChats).set({ needsHuman: false, handoffReason: "", updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  trackMenuVisit: defineAction({
+    description: "Registra uma visita ao cardápio público da loja (link do cliente), para o relatório Número de Visitantes. deviceKey identifica o aparelho sem dado pessoal; visitas repetidas do mesmo aparelho em menos de 30 minutos contam uma vez.",
+    request: z.object({ storeId: z.number().int().positive(), deviceKey: z.string().trim().max(80).default(""), source: z.string().trim().max(30).default("cardapio") }),
+    response: z.object({ ok: z.literal(true), counted: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; counted: boolean }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      if (args.deviceKey) {
+        const recent = await db.select().from(schema.storeVisits).where(eq(schema.storeVisits.storeId, args.storeId)).orderBy(desc(schema.storeVisits.id)).limit(50);
+        const cutoff = Date.now() - 30 * 60 * 1000;
+        if (recent.some((v) => v.deviceKey === args.deviceKey && v.createdAt.getTime() >= cutoff)) return { ok: true, counted: false };
+      }
+      await db.insert(schema.storeVisits).values({ storeId: args.storeId, deviceKey: args.deviceKey, source: args.source || "cardapio" });
+      return { ok: true, counted: true };
+    },
+  }),
+
+  getReportsDetail: defineAction({
+    description: "Relatórios detalhados da loja (menu Relatórios): DRE do mês, clientes e inativos há 30 dias, adições de pontos de fidelidade, bairros, pedidos agendados, cupons, inteligência de dados, visitantes do cardápio, fiado/à receber, auditoria de itens e de formas de pagamento e custo de matéria-prima — tudo dos dados reais da loja.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      dre: z.object({
+        monthLabel: z.string(), revenueCents: z.number(), orders: z.number(), discountsCents: z.number(), deliveryFeesCents: z.number(),
+        prevRevenueCents: z.number(), prevOrders: z.number(),
+        expensesPaidCents: z.number(), expensesOpenCents: z.number(), receivablesOpenCents: z.number(), mensalidadePaidCents: z.number(),
+        resultCents: z.number(),
+        expenseCategories: z.array(z.object({ category: z.string(), totalCents: z.number(), count: z.number() })),
+      }),
+      customers: z.array(z.object({ id: z.number(), name: z.string(), phone: z.string(), neighborhood: z.string(), points: z.number(), cashbackCents: z.number(), totalOrders: z.number(), totalSpentCents: z.number(), lastOrderAt: z.string().nullable(), daysSinceLastOrder: z.number().nullable() })),
+      inactiveCustomers: z.array(z.object({ id: z.number(), name: z.string(), phone: z.string(), totalOrders: z.number(), totalSpentCents: z.number(), lastOrderAt: z.string().nullable(), daysSinceLastOrder: z.number().nullable() })),
+      loyalty: z.object({
+        totalPointsBalance: z.number(), totalCashbackCents: z.number(),
+        addedPoints: z.number(), redeemedPoints: z.number(), adjustedPoints: z.number(),
+        additions: z.array(z.object({ id: z.number(), customerName: z.string(), phone: z.string(), pointsDelta: z.number(), kind: z.string(), reason: z.string(), createdAt: z.string() })),
+      }),
+      neighborhoods: z.array(z.object({ name: z.string(), orders: z.number(), totalCents: z.number() })),
+      scheduledOrders: z.array(z.object({ id: z.number(), customerName: z.string(), customerPhone: z.string(), scheduledAt: z.string(), status: z.string(), totalCents: z.number(), orderType: z.string() })),
+      couponsReport: z.array(z.object({ id: z.number(), code: z.string(), active: z.boolean(), usedCount: z.number(), ordersWithCoupon: z.number(), discountCents: z.number(), revenueCents: z.number() })),
+      intelligence: z.object({
+        peakHour: z.number().nullable(), peakHourOrders: z.number(),
+        bestWeekday: z.string(), bestWeekdayOrders: z.number(),
+        repeatCustomers: z.number(), totalCustomersWithOrders: z.number(), repeatRatePercent: z.number(),
+        cancelledOrders: z.number(), totalOrdersAll: z.number(), cancelRatePercent: z.number(),
+        avgPrepMinutes: z.number().nullable(), avgDeliveryMinutes: z.number().nullable(),
+        conversionPercent: z.number().nullable(), onlineOrders30d: z.number(),
+        insights: z.array(z.string()),
+      }),
+      visitors: z.object({
+        today: z.number(), last7: z.number(), last30: z.number(), total: z.number(),
+        uniqueToday: z.number(), unique30: z.number(),
+        last7Days: z.array(z.object({ label: z.string(), visits: z.number() })),
+      }),
+      fiado: z.object({
+        orders: z.array(z.object({ id: z.number(), customerName: z.string(), customerPhone: z.string(), paymentMethod: z.string(), totalCents: z.number(), status: z.string(), createdAt: z.string() })),
+        ordersTotalCents: z.number(),
+        receivables: z.array(z.object({ id: z.number(), description: z.string(), amountCents: z.number(), dueDate: z.string(), paid: z.boolean() })),
+        receivablesOpenCents: z.number(),
+      }),
+      itemAudit: z.array(z.object({ id: z.number(), action: z.string(), detail: z.string(), createdAt: z.string() })),
+      paymentAudit: z.array(z.object({ id: z.number(), action: z.string(), detail: z.string(), createdAt: z.string() })),
+      rawMaterialsReport: z.object({
+        materials: z.array(z.object({ id: z.number(), name: z.string(), unit: z.string(), costCents: z.number(), stockMilli: z.number().nullable(), minStockMilli: z.number(), lowStock: z.boolean(), stockValueCents: z.number(), usedInItems: z.number(), consumedMilli: z.number(), consumedCostCents: z.number() })),
+        stockValueCents: z.number(), consumedCostCents: z.number(),
+      }),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const now = new Date();
+      const orders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      const valid = orders.filter((o) => o.status !== "cancelado" && o.status !== "recusado");
+      const customers = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
+      const bills = await db.select().from(schema.bills).where(eq(schema.bills.storeId, args.storeId));
+      const invoices = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
+      const coupons = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, args.storeId));
+      const loyaltyRows = await db.select().from(schema.loyaltyHistory).where(eq(schema.loyaltyHistory.storeId, args.storeId)).orderBy(desc(schema.loyaltyHistory.id));
+      const visits = await db.select().from(schema.storeVisits).where(eq(schema.storeVisits.storeId, args.storeId));
+      const auditRows = await db.select().from(schema.storeAudit).where(eq(schema.storeAudit.storeId, args.storeId)).orderBy(desc(schema.storeAudit.id)).limit(200);
+      const materials = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
+      const ingredients = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.storeId, args.storeId));
+      const lines = await db.select().from(schema.orderItems);
+      const digits = (v: string) => (v ?? "").replace(/\D/g, "");
+      const monthKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+      const thisMonth = monthKey(now);
+      const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+      const prevMonth = monthKey(prevDate);
+      const monthOrders = valid.filter((o) => monthKey(o.createdAt) === thisMonth);
+      const prevOrders = valid.filter((o) => monthKey(o.createdAt) === prevMonth);
+      const liveBills = bills.filter((b) => !b.deleted);
+      const monthBills = liveBills.filter((b) => (b.dueDate ?? "").startsWith(thisMonth));
+      const expensesPaidCents = monthBills.filter((b) => b.kind === "pagar" && b.paid).reduce((s, b) => s + b.amountCents, 0);
+      const expensesOpenCents = monthBills.filter((b) => b.kind === "pagar" && !b.paid).reduce((s, b) => s + b.amountCents, 0);
+      const receivablesOpenCents = liveBills.filter((b) => b.kind === "receber" && !b.paid).reduce((s, b) => s + b.amountCents, 0);
+      const mensalidadePaidCents = invoices.filter((i) => i.status === "pago" && i.paidAt && monthKey(i.paidAt) === thisMonth).reduce((s, i) => s + i.amountCents, 0);
+      const revenueCents = monthOrders.reduce((s, o) => s + o.totalCents, 0);
+      const catMap = new Map<string, { totalCents: number; count: number }>();
+      for (const b of monthBills.filter((x) => x.kind === "pagar")) {
+        const k = b.category?.trim() || "Sem categoria";
+        const cur = catMap.get(k) ?? { totalCents: 0, count: 0 };
+        cur.totalCents += b.amountCents; cur.count++; catMap.set(k, cur);
+      }
+      // Último pedido por telefone (histórico completo, não só 30 dias do painel).
+      const lastByPhone = new Map<string, Date>();
+      const ordersByPhone = new Map<string, number>();
+      for (const o of valid) {
+        const ph = digits(o.customerPhone);
+        if (!ph) continue;
+        ordersByPhone.set(ph, (ordersByPhone.get(ph) ?? 0) + 1);
+        const cur = lastByPhone.get(ph);
+        if (!cur || o.createdAt > cur) lastByPhone.set(ph, o.createdAt);
+      }
+      const customerOut = customers.map((c) => {
+        const last = lastByPhone.get(digits(c.phone)) ?? null;
+        return {
+          id: c.id, name: c.name, phone: c.phone, neighborhood: c.neighborhood ?? "",
+          points: c.points, cashbackCents: c.cashbackCents,
+          totalOrders: Math.max(c.totalOrders, ordersByPhone.get(digits(c.phone)) ?? 0),
+          totalSpentCents: c.totalSpentCents,
+          lastOrderAt: last ? last.toISOString() : null,
+          daysSinceLastOrder: last ? Math.floor((now.getTime() - last.getTime()) / 86400000) : null,
+        };
+      }).sort((a, b) => b.totalSpentCents - a.totalSpentCents);
+      const inactiveCustomers = customerOut
+        .filter((c) => c.daysSinceLastOrder === null || c.daysSinceLastOrder >= 30)
+        .map(({ id, name, phone, totalOrders, totalSpentCents, lastOrderAt, daysSinceLastOrder }) => ({ id, name, phone, totalOrders, totalSpentCents, lastOrderAt, daysSinceLastOrder }))
+        .sort((a, b) => (b.daysSinceLastOrder ?? 9999) - (a.daysSinceLastOrder ?? 9999));
+      const custNameById = new Map(customers.map((c) => [c.id, c.name]));
+      const additions = loyaltyRows.filter((r) => r.pointsDelta > 0).slice(0, 50).map((r) => ({
+        id: r.id, customerName: (r.customerId ? custNameById.get(r.customerId) : undefined) ?? "Cliente",
+        phone: r.phone, pointsDelta: r.pointsDelta, kind: r.kind, reason: r.reason, createdAt: r.createdAt.toISOString(),
+      }));
+      // Bairros: do endereço do pedido ("rua, nº — bairro — compl.") ou do cadastro do cliente.
+      const hoodByPhone = new Map(customers.map((c) => [digits(c.phone), (c.neighborhood ?? "").trim()]));
+      const hoodMap = new Map<string, { orders: number; totalCents: number }>();
+      for (const o of valid.filter((x) => x.orderType === "delivery" || x.orderType === "express")) {
+        const parts = (o.address ?? "").split("—").map((x) => x.trim()).filter(Boolean);
+        const hood = (parts.length > 1 ? parts[1]! : "") || hoodByPhone.get(digits(o.customerPhone)) || "Não informado";
+        const cur = hoodMap.get(hood) ?? { orders: 0, totalCents: 0 };
+        cur.orders++; cur.totalCents += o.totalCents; hoodMap.set(hood, cur);
+      }
+      const scheduledOrders = orders
+        .filter((o) => (o.scheduledAt ?? "").trim() && o.status !== "cancelado" && o.status !== "recusado" && o.status !== "entregue")
+        .sort((a, b) => b.id - a.id).slice(0, 50)
+        .map((o) => ({ id: o.id, customerName: o.customerName, customerPhone: o.customerPhone, scheduledAt: o.scheduledAt, status: o.status, totalCents: o.totalCents, orderType: o.orderType }));
+      const couponsReport = coupons.map((c) => {
+        const used = valid.filter((o) => (o.couponCode ?? "").toUpperCase() === c.code.toUpperCase());
+        return { id: c.id, code: c.code, active: c.active, usedCount: c.usedCount, ordersWithCoupon: used.length, discountCents: used.reduce((s, o) => s + (o.discountCents ?? 0), 0), revenueCents: used.reduce((s, o) => s + o.totalCents, 0) };
+      }).sort((a, b) => b.ordersWithCoupon - a.ordersWithCoupon);
+      // Inteligência de dados (regras sobre os dados reais, sem inventar).
+      const hourMap = new Map<number, number>();
+      const weekdayLabels = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"];
+      const weekdayMap = new Map<number, number>();
+      for (const o of valid) {
+        hourMap.set(o.createdAt.getHours(), (hourMap.get(o.createdAt.getHours()) ?? 0) + 1);
+        weekdayMap.set(o.createdAt.getDay(), (weekdayMap.get(o.createdAt.getDay()) ?? 0) + 1);
+      }
+      const peak = [...hourMap.entries()].sort((a, b) => b[1] - a[1])[0];
+      const bestDay = [...weekdayMap.entries()].sort((a, b) => b[1] - a[1])[0];
+      const repeatCustomers = [...ordersByPhone.values()].filter((n) => n >= 2).length;
+      const cancelledOrders = orders.filter((o) => o.status === "cancelado" || o.status === "recusado").length;
+      const prepMins = valid.filter((o) => o.readyAt).map((o) => (o.readyAt!.getTime() - o.createdAt.getTime()) / 60000).filter((m) => m >= 0 && m < 600);
+      const deliveryMins = valid.filter((o) => o.deliveredAt && o.dispatchedAt).map((o) => (o.deliveredAt!.getTime() - o.dispatchedAt!.getTime()) / 60000).filter((m) => m >= 0 && m < 600);
+      const avg = (xs: number[]) => (xs.length ? Math.round(xs.reduce((s, x) => s + x, 0) / xs.length) : null);
+      const start30 = new Date(now); start30.setDate(start30.getDate() - 29); start30.setHours(0, 0, 0, 0);
+      const visits30 = visits.filter((v) => v.createdAt >= start30);
+      const onlineOrders30d = valid.filter((o) => o.source === "online" && o.createdAt >= start30).length;
+      const insights: string[] = [];
+      if (peak) insights.push(`Horário de pico: ${peak[0]}h, com ${peak[1]} pedido(s) nesse horário. Reforce a equipe e o estoque antes dele.`);
+      if (bestDay) insights.push(`Dia mais forte: ${weekdayLabels[bestDay[0]]}, com ${bestDay[1]} pedido(s).`);
+      if (inactiveCustomers.length) insights.push(`${inactiveCustomers.length} cliente(s) sem pedir há 30 dias ou mais — vale um disparo WhatsApp com cupom para reativar.`);
+      const topHood = [...hoodMap.entries()].filter(([n]) => n !== "Não informado").sort((a, b) => b[1].orders - a[1].orders)[0];
+      if (topHood) insights.push(`Bairro que mais pede: ${topHood[0]} (${topHood[1].orders} pedido(s)).`);
+      if (visits30.length && onlineOrders30d) insights.push(`Nos últimos 30 dias, ${visits30.length} visita(s) ao cardápio viraram ${onlineOrders30d} pedido(s) online.`);
+      if (!insights.length) insights.push("Ainda há poucos dados: conforme os pedidos e visitas chegam, as dicas aparecem aqui.");
+      const todayStart = new Date(now); todayStart.setHours(0, 0, 0, 0);
+      const start7 = new Date(todayStart); start7.setDate(start7.getDate() - 6);
+      const last7Days = Array.from({ length: 7 }, (_, i) => {
+        const d = new Date(start7); d.setDate(d.getDate() + i);
+        const next = new Date(d); next.setDate(next.getDate() + 1);
+        return { label: d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit" }), visits: visits.filter((v) => v.createdAt >= d && v.createdAt < next).length };
+      });
+      const fiadoOrders = valid
+        .filter((o) => /fiado|a receber|à receber/i.test(o.paymentMethod) && !o.paid)
+        .sort((a, b) => b.id - a.id).slice(0, 50)
+        .map((o) => ({ id: o.id, customerName: o.customerName, customerPhone: o.customerPhone, paymentMethod: o.paymentMethod, totalCents: o.totalCents, status: o.status, createdAt: o.createdAt.toISOString() }));
+      const receivables = liveBills.filter((b) => b.kind === "receber").sort((a, b) => b.id - a.id).slice(0, 50)
+        .map((b) => ({ id: b.id, description: b.description, amountCents: b.amountCents, dueDate: b.dueDate, paid: b.paid }));
+      // Matéria-prima: valor em estoque + consumo estimado pelas fichas técnicas
+      // dos itens vendidos (pedidos válidos).
+      const validIds = new Set(valid.map((o) => o.id));
+      const qtyByItem = new Map<number, number>();
+      for (const l of lines) if (l.itemId && validIds.has(l.orderId)) qtyByItem.set(l.itemId, (qtyByItem.get(l.itemId) ?? 0) + l.qty);
+      const materialsOut = materials.map((m) => {
+        const ings = ingredients.filter((i) => i.rawMaterialId === m.id);
+        const consumedMilli = ings.reduce((s, i) => s + i.quantityMilli * (qtyByItem.get(i.itemId) ?? 0), 0);
+        return {
+          id: m.id, name: m.name, unit: m.unit, costCents: m.costCents,
+          stockMilli: m.stockMilli ?? null, minStockMilli: m.minStockMilli ?? 0,
+          lowStock: m.stockMilli !== null && m.stockMilli !== undefined && m.stockMilli <= (m.minStockMilli ?? 0),
+          stockValueCents: m.stockMilli ? Math.round((m.stockMilli / 1000) * m.costCents) : 0,
+          usedInItems: new Set(ings.map((i) => i.itemId)).size,
+          consumedMilli, consumedCostCents: Math.round((consumedMilli / 1000) * m.costCents),
+        };
+      }).sort((a, b) => b.consumedCostCents - a.consumedCostCents);
+      return {
+        dre: {
+          monthLabel: now.toLocaleDateString("pt-BR", { month: "long", year: "numeric" }),
+          revenueCents, orders: monthOrders.length,
+          discountsCents: monthOrders.reduce((s, o) => s + (o.discountCents ?? 0), 0),
+          deliveryFeesCents: monthOrders.reduce((s, o) => s + (o.deliveryFeeCents ?? 0), 0),
+          prevRevenueCents: prevOrders.reduce((s, o) => s + o.totalCents, 0), prevOrders: prevOrders.length,
+          expensesPaidCents, expensesOpenCents, receivablesOpenCents, mensalidadePaidCents,
+          resultCents: revenueCents - expensesPaidCents - mensalidadePaidCents,
+          expenseCategories: [...catMap.entries()].map(([category, v]) => ({ category, ...v })).sort((a, b) => b.totalCents - a.totalCents),
+        },
+        customers: customerOut.slice(0, 100),
+        inactiveCustomers: inactiveCustomers.slice(0, 100),
+        loyalty: {
+          totalPointsBalance: customers.reduce((s, c) => s + c.points, 0),
+          totalCashbackCents: customers.reduce((s, c) => s + c.cashbackCents, 0),
+          addedPoints: loyaltyRows.filter((r) => r.pointsDelta > 0 && r.kind === "ganho").reduce((s, r) => s + r.pointsDelta, 0),
+          redeemedPoints: Math.abs(loyaltyRows.filter((r) => r.pointsDelta < 0 && r.kind === "troca").reduce((s, r) => s + r.pointsDelta, 0)),
+          adjustedPoints: loyaltyRows.filter((r) => r.kind === "ajuste").reduce((s, r) => s + r.pointsDelta, 0),
+          additions,
+        },
+        neighborhoods: [...hoodMap.entries()].map(([name, v]) => ({ name, ...v })).sort((a, b) => b.orders - a.orders).slice(0, 30),
+        scheduledOrders,
+        couponsReport,
+        intelligence: {
+          peakHour: peak ? peak[0] : null, peakHourOrders: peak ? peak[1] : 0,
+          bestWeekday: bestDay ? weekdayLabels[bestDay[0]]! : "—", bestWeekdayOrders: bestDay ? bestDay[1] : 0,
+          repeatCustomers, totalCustomersWithOrders: ordersByPhone.size,
+          repeatRatePercent: ordersByPhone.size ? Math.round((repeatCustomers / ordersByPhone.size) * 100) : 0,
+          cancelledOrders, totalOrdersAll: orders.length,
+          cancelRatePercent: orders.length ? Math.round((cancelledOrders / orders.length) * 100) : 0,
+          avgPrepMinutes: avg(prepMins), avgDeliveryMinutes: avg(deliveryMins),
+          conversionPercent: visits30.length ? Math.min(100, Math.round((onlineOrders30d / visits30.length) * 100)) : null,
+          onlineOrders30d, insights,
+        },
+        visitors: {
+          today: visits.filter((v) => v.createdAt >= todayStart).length,
+          last7: visits.filter((v) => v.createdAt >= start7).length,
+          last30: visits30.length, total: visits.length,
+          uniqueToday: new Set(visits.filter((v) => v.createdAt >= todayStart && v.deviceKey).map((v) => v.deviceKey)).size,
+          unique30: new Set(visits30.filter((v) => v.deviceKey).map((v) => v.deviceKey)).size,
+          last7Days,
+        },
+        fiado: {
+          orders: fiadoOrders, ordersTotalCents: fiadoOrders.reduce((s, o) => s + o.totalCents, 0),
+          receivables, receivablesOpenCents,
+        },
+        itemAudit: auditRows.filter((r) => r.kind === "item").slice(0, 50).map((r) => ({ id: r.id, action: r.action, detail: r.detail, createdAt: r.createdAt.toISOString() })),
+        paymentAudit: auditRows.filter((r) => r.kind === "pagamento").slice(0, 50).map((r) => ({ id: r.id, action: r.action, detail: r.detail, createdAt: r.createdAt.toISOString() })),
+        rawMaterialsReport: {
+          materials: materialsOut,
+          stockValueCents: materialsOut.reduce((s, m) => s + m.stockValueCents, 0),
+          consumedCostCents: materialsOut.reduce((s, m) => s + m.consumedCostCents, 0),
+        },
+      };
     },
   }),
 

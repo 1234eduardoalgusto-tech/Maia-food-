@@ -58,7 +58,11 @@ UtensilsCrossed,
 Info,
 Wrench,
 Clapperboard,
-ListChecks
+ListChecks,
+CalendarDays,
+Eye,
+FileText,
+Sparkles
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -1404,6 +1408,19 @@ function saveLastOrder(storeId: number, orderId: number, phone: string) {
 
 function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: () => void }) {
   const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
+  // Número de Visitantes: registra a abertura do cardápio pelo cliente
+  // (aparelho identificado por chave local, sem dado pessoal; o servidor
+  // ignora repetição do mesmo aparelho em menos de 30 minutos).
+  useEffect(() => {
+    try {
+      let deviceKey = window.localStorage.getItem("maia-food:device-key") ?? "";
+      if (!deviceKey) {
+        deviceKey = Math.random().toString(36).slice(2) + Date.now().toString(36);
+        window.localStorage.setItem("maia-food:device-key", deviceKey);
+      }
+      void api.trackMenuVisit({ storeId, deviceKey, source: "cardapio" }).catch(() => undefined);
+    } catch { /* sem armazenamento: visita não registrada, cardápio segue normal */ }
+  }, [storeId]);
   const queryClient = useQueryClient();
   const [cart, setCart] = useState<Record<string, CartLine>>({});
   const [cartOpen, setCartOpen] = useState(false);
@@ -6409,73 +6426,322 @@ function RelatoriosTab({ storeId }: { storeId: number }) {
   // hooks depois do `if (q.isPending) return`, o React chamava mais hooks na
   // renderização seguinte à chegada dos dados e derrubava o app inteiro
   // (tela branca ao abrir Relatórios — achado na revisão botão por botão).
+  const [view, setView] = useState<string>("menu");
+  const [search, setSearch] = useState("");
   const q = useQuery({ queryKey: ["reports", storeId], queryFn: () => api.getReports({ storeId }) });
+  const detailQ = useQuery({ queryKey: ["reports-detail", storeId], queryFn: () => api.getReportsDetail({ storeId }) });
   const courierQ = useQuery({ queryKey: ["courier-report", storeId], queryFn: () => api.getCourierReport({ storeId }) });
-  const billsQ = useQuery({ queryKey: ["bills", storeId, false], queryFn: () => api.listBills({ storeId, includeDeleted: false }) });
-  const custQ = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
-  const coupQ = useQuery({ queryKey: ["coupons", storeId], queryFn: () => api.listCoupons({ storeId }) });
   const reviewsQ = useQuery({ queryKey: ["store-reviews", storeId], queryFn: () => api.listStoreReviews({ storeId }) });
   if (q.isPending) return <p className="mt-5 text-[var(--dim)]">Calculando relatórios…</p>;
   if (!q.data) return <p className="mt-5 text-[var(--dim)]">Sem dados para relatórios ainda.</p>;
   const d = q.data; const maxDay = Math.max(1, ...d.last7.map((x) => x.totalCents));
-  return (<section className="mt-5"><div className="grid gap-3 sm:grid-cols-4"><div className="rounded-2xl bg-[var(--ink)] p-4 text-[var(--on-ink)]"><p className="font-display text-2xl font-black">{fmt(d.todayCents)}</p><p className="text-sm opacity-80">Hoje · {d.todayCount} pedidos</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{fmt(d.weekCents)}</p><p className="text-sm text-[var(--dim)]">Últimos 7 dias · {d.weekCount} pedidos</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{fmt(d.avgTicketCents)}</p><p className="text-sm text-[var(--dim)]">Ticket médio (7 dias)</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black flex items-center gap-2"><BarChart3 size={20} /> Vendas</p><p className="text-sm text-[var(--dim)]">Calculado dos pedidos reais da loja</p></div></div>
-  <h3 className="mt-6 font-display text-lg font-black">Últimos 7 dias</h3><div className="mt-2 space-y-2">{d.last7.map((day) => (<div key={day.label} className="flex items-center gap-3 text-sm"><span className="w-24 shrink-0 font-semibold capitalize">{day.label}</span><span className="h-5 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"><span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${Math.round((day.totalCents / maxDay) * 100)}%` }} /></span><span className="w-28 text-right font-bold">{fmt(day.totalCents)} · {day.count}</span></div>))}</div>
-  <div className="mt-6 grid gap-4 md:grid-cols-3"><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Por pagamento</h4><ul className="mt-2 space-y-1 text-sm">{d.byPayment.map((r) => (<li key={r.method} className="flex justify-between"><span>{r.method} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.byPayment.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Por origem</h4><ul className="mt-2 space-y-1 text-sm">{d.bySource.map((r) => (<li key={r.source} className="flex justify-between"><span className="capitalize">{r.source} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.bySource.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Itens mais vendidos</h4><ul className="mt-2 space-y-1 text-sm">{d.topItems.map((r) => (<li key={r.name} className="flex justify-between gap-2"><span className="truncate">{r.qty}x {r.name}</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.topItems.length === 0 && <li className="text-[var(--dim)]">Sem itens vendidos ainda.</li>}</ul></div></div>
-  <RelatorioAnual storeId={storeId} />
-  <h3 className="mt-6 font-display text-lg font-black">Relatório de Lucratividade</h3>
-  <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-    <p className="text-sm text-[var(--dim)]">Usa o <strong>Custo do item</strong> cadastrado no formulário de cada item. Receita {fmt(d.profitabilityTotals.revenueCents)} · Custo {fmt(d.profitabilityTotals.costCents)} · <strong>Lucro {fmt(d.profitabilityTotals.profitCents)}</strong>{d.profitabilityTotals.itemsWithoutCost > 0 ? ` · ${d.profitabilityTotals.itemsWithoutCost} item(ns) vendidos sem custo cadastrado (lucro pode estar maior que o real)` : ""}</p>
-    <ul className="mt-3 space-y-1.5 text-sm">{d.profitability.map((r) => (<li key={r.name} className="flex flex-wrap justify-between gap-2 border-b border-[var(--border)] pb-1.5 last:border-0"><span className="font-semibold">{r.qty}x {r.name}</span><span>Receita {fmt(r.revenueCents)} · Custo {fmt(r.costCents)} · <strong className={r.profitCents >= 0 ? "text-emerald-700" : "text-red-600"}>Lucro {fmt(r.profitCents)} ({r.marginPercent}%)</strong></span></li>))}{d.profitability.length === 0 && <li className="text-[var(--dim)]">Sem vendas ainda — cadastre o custo em Cardápio → Editar item e o lucro aparece aqui.</li>}</ul>
-  </div>
-  <h3 className="mt-6 font-display text-lg font-black">Avaliações dos clientes</h3>
-  <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-    {reviewsQ.data && reviewsQ.data.ratingCount > 0 ? (
-      <>
-        <p className="flex items-center gap-2 font-display text-2xl font-black"><Star size={24} className="text-amber-500" fill="currentColor" /> {reviewsQ.data.ratingAvg?.toLocaleString("pt-BR", { minimumFractionDigits: 1 })} <span className="text-sm font-bold text-[var(--dim)]">· {reviewsQ.data.ratingCount} {reviewsQ.data.ratingCount === 1 ? "avaliação" : "avaliações"}</span></p>
-        <ul className="mt-3 space-y-2">
-          {reviewsQ.data.reviews.map((r) => (
-            <li key={r.id} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm">
-              <span className="font-bold">{"★".repeat(r.stars)}{"☆".repeat(5 - r.stars)}</span> <strong>{r.customerName}</strong> · pedido #{r.orderId} · {new Date(r.createdAt).toLocaleDateString("pt-BR")}
-              {r.comment && <span className="block text-[var(--dim)]">“{r.comment}”</span>}
-            </li>
+  const det = detailQ.data;
+  const menuItems: { key: string; label: string; icon: ReactNode }[] = [
+    { key: "consultor", label: "Consultor IA", icon: <Bot size={22} /> },
+    { key: "vendas", label: "Vendas", icon: <TrendingUp size={22} /> },
+    { key: "dre", label: "Receitas e Despesas (DRE)", icon: <FileText size={22} /> },
+    { key: "clientes", label: "Meus Clientes", icon: <Users size={22} /> },
+    { key: "inativos", label: "Clientes sem pedir há 30 dias", icon: <Clock size={22} /> },
+    { key: "fidelidade", label: "Adição pontos fidelidade", icon: <Gift size={22} /> },
+    { key: "bairros", label: "Bairros/cidades", icon: <MapPin size={22} /> },
+    { key: "avaliacoes", label: "Avaliações", icon: <Star size={22} /> },
+    { key: "agendados", label: "Pedidos agendados", icon: <CalendarDays size={22} /> },
+    { key: "motoboys", label: "Taxas de Motoboys", icon: <Bike size={22} /> },
+    { key: "cupons", label: "Cupons e Links de Desconto", icon: <Ticket size={22} /> },
+    { key: "inteligencia", label: "Inteligência de Dados", icon: <Sparkles size={22} /> },
+    { key: "visitantes", label: "Número de Visitantes", icon: <Eye size={22} /> },
+    { key: "fiado", label: "Fiado / À Receber", icon: <Wallet size={22} /> },
+    { key: "itens-audit", label: "Itens editados ou removidos", icon: <Pencil size={22} /> },
+    { key: "pagamento-audit", label: "Alterações de Formas de Pagamento", icon: <Calculator size={22} /> },
+    { key: "materia-prima", label: "Custo matéria prima", icon: <ListChecks size={22} /> },
+    { key: "anual", label: "Relatório Anual", icon: <BarChart3 size={22} /> },
+    { key: "lucratividade", label: "Relatório de Lucratividade", icon: <Calculator size={22} /> },
+  ];
+  const norm = (v: string) => v.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const filtered = menuItems.filter((i) => norm(i.label).includes(norm(search.trim())));
+  const card = "rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4";
+  const row = "flex flex-wrap justify-between gap-2 border-b border-[var(--border)] py-2 text-sm last:border-0";
+  const empty = (text: string) => <p className="text-sm text-[var(--dim)]">{text}</p>;
+  const stat = (value: string, label: string) => (
+    <div className={card}><p className="font-display text-2xl font-black">{value}</p><p className="text-sm text-[var(--dim)]">{label}</p></div>
+  );
+  const detailLoading = detailQ.isPending ? <p className="text-sm text-[var(--dim)]">Calculando…</p> : detailQ.isError ? <p role="alert" className="text-sm font-semibold text-red-600">Não foi possível carregar este relatório. Volte e tente de novo.</p> : null;
+
+  if (view === "menu") {
+    return (
+      <section className="mt-5">
+        <div className="flex gap-2">
+          <label className="sr-only" htmlFor="rel-busca">Buscar Funcionalidade</label>
+          <input id="rel-busca" className={inputCls + " flex-1"} placeholder="Buscar Funcionalidade" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#17365d] text-white" aria-hidden="true"><Search size={20} /></span>
+        </div>
+        <div className="mt-4 space-y-2.5">
+          {filtered.map((i) => (
+            <button key={i.key} type="button" onClick={() => setView(i.key)} className="flex w-full items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-4 text-left shadow-sm">
+              <span className="shrink-0">{i.icon}</span>
+              <span className="flex-1 text-center font-display text-base font-bold sm:text-lg">{i.label}</span>
+              <ChevronRight size={20} className="shrink-0 text-[var(--dim)]" />
+            </button>
           ))}
-        </ul>
-      </>
-    ) : (
-      <p className="text-sm text-[var(--dim)]">Nenhuma avaliação ainda. Quando um pedido é entregue, o cliente avalia com estrelas na tela de acompanhamento — a nota média e os comentários aparecem aqui e no seu cardápio.</p>
-    )}
-  </div>
-  <h3 className="mt-6 font-display text-lg font-black">Entregas por motoboy</h3>
-  <div className="mt-2 grid gap-3 sm:grid-cols-2">
-    {(courierQ.data?.couriers ?? []).map((c) => (
-      <div key={c.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <p className="flex flex-wrap items-center gap-2 font-display font-black">{c.name}<span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Desativado"}</span>{c.pendingCount > 0 && <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-800">{c.pendingCount} em entrega agora</span>}</p>
-        <ul className="mt-2 space-y-1 text-sm">
-          <li className="flex justify-between"><span>Entregas hoje</span><strong>{c.todayDeliveries}</strong></li>
-          <li className="flex justify-between"><span>Entregas no mês</span><strong>{c.monthDeliveries}</strong></li>
-          <li className="flex justify-between"><span>Valor entregue no mês</span><strong>{fmt(c.monthTotalCents)}</strong></li>
-          <li className="flex justify-between"><span>Taxa por entrega (cadastro)</span><strong>{c.feeCents > 0 ? fmt(c.feeCents) : "—"}</strong></li>
-          <li className="flex justify-between"><span>Taxas a pagar no mês</span><strong>{fmt(c.monthFeesCents)}</strong></li>
-        </ul>
+          {filtered.length === 0 && empty("Nenhum relatório com esse nome. Limpe a busca para ver todos.")}
+        </div>
+      </section>
+    );
+  }
+
+  const title = menuItems.find((i) => i.key === view)?.label ?? "Relatórios";
+  return (
+    <section className="mt-5">
+      <button type="button" onClick={() => setView("menu")} className="flex items-center gap-1 font-display font-bold text-[var(--dim)]"><ChevronLeft size={20} /> Voltar</button>
+      <h3 className="mt-2 text-center font-display text-xl font-black">{title}</h3>
+      <div className="mt-4">
+        {view === "consultor" && (det ? (
+          <div className="space-y-3">
+            <div className={card}>
+              <p className="flex items-center gap-2 font-display font-black"><Bot size={20} /> Dicas para a sua loja</p>
+              <p className="mt-1 text-sm text-[var(--dim)]">Geradas dos números reais da loja (pedidos, clientes, bairros e visitas). A conversa com o Consultor IA fica na tela Consultor IA do painel.</p>
+              <ul className="mt-3 space-y-2 text-sm">{det.intelligence.insights.map((t) => <li key={t} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2">{t}</li>)}</ul>
+            </div>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {stat(fmt(d.weekCents), `Vendas nos últimos 7 dias · ${d.weekCount} pedidos`)}
+              {stat(String(det.inactiveCustomers.length), "Clientes sem pedir há 30 dias")}
+              {stat(String(det.visitors.last30), "Visitas ao cardápio em 30 dias")}
+            </div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "vendas" && (
+          <div>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <div className="rounded-2xl bg-[var(--ink)] p-4 text-[var(--on-ink)]"><p className="font-display text-2xl font-black">{fmt(d.todayCents)}</p><p className="text-sm opacity-80">Hoje · {d.todayCount} pedidos</p></div>
+              {stat(fmt(d.weekCents), `Últimos 7 dias · ${d.weekCount} pedidos`)}
+              {stat(fmt(d.avgTicketCents), "Ticket médio (7 dias)")}
+              <div className={card}><p className="font-display text-2xl font-black flex items-center gap-2"><BarChart3 size={20} /> Vendas</p><p className="text-sm text-[var(--dim)]">Calculado dos pedidos reais da loja</p></div>
+            </div>
+            <h4 className="mt-6 font-display text-lg font-black">Últimos 7 dias</h4>
+            <div className="mt-2 space-y-2">{d.last7.map((day) => (<div key={day.label} className="flex items-center gap-3 text-sm"><span className="w-24 shrink-0 font-semibold capitalize">{day.label}</span><span className="h-5 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"><span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${Math.round((day.totalCents / maxDay) * 100)}%` }} /></span><span className="w-28 text-right font-bold">{fmt(day.totalCents)} · {day.count}</span></div>))}</div>
+            <div className="mt-6 grid gap-4 md:grid-cols-3">
+              <div className={card}><h4 className="font-display font-black">Por pagamento</h4><ul className="mt-2 space-y-1 text-sm">{d.byPayment.map((r) => (<li key={r.method} className="flex justify-between"><span>{r.method} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.byPayment.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div>
+              <div className={card}><h4 className="font-display font-black">Por origem</h4><ul className="mt-2 space-y-1 text-sm">{d.bySource.map((r) => (<li key={r.source} className="flex justify-between"><span className="capitalize">{r.source} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.bySource.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div>
+              <div className={card}><h4 className="font-display font-black">Itens mais vendidos</h4><ul className="mt-2 space-y-1 text-sm">{d.topItems.map((r) => (<li key={r.name} className="flex justify-between gap-2"><span className="truncate">{r.qty}x {r.name}</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.topItems.length === 0 && <li className="text-[var(--dim)]">Sem itens vendidos ainda.</li>}</ul></div>
+            </div>
+          </div>
+        )}
+
+        {view === "dre" && (det ? (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">Mês atual: <strong className="capitalize">{det.dre.monthLabel}</strong> · pedidos cancelados/recusados fora. Despesas vêm das Contas a Pagar com vencimento no mês.</p>
+            <div className="mt-2">
+              <p className={row}><span>Receita de vendas ({det.dre.orders} pedidos)</span><strong>{fmt(det.dre.revenueCents)}</strong></p>
+              <p className={row}><span className="text-[var(--dim)]">Mês anterior ({det.dre.prevOrders} pedidos)</span><span>{fmt(det.dre.prevRevenueCents)}</span></p>
+              <p className={row}><span>Descontos dados</span><span>{fmt(det.dre.discountsCents)}</span></p>
+              <p className={row}><span>Taxas de entrega recebidas</span><span>{fmt(det.dre.deliveryFeesCents)}</span></p>
+              <p className={row}><span>Despesas pagas no mês</span><strong className="text-red-600">− {fmt(det.dre.expensesPaidCents)}</strong></p>
+              <p className={row}><span>Mensalidade MaiaFood paga no mês</span><strong className="text-red-600">− {fmt(det.dre.mensalidadePaidCents)}</strong></p>
+              <p className={row}><span className="font-display font-black">Resultado do mês</span><strong className={`font-display text-lg ${det.dre.resultCents >= 0 ? "text-emerald-700" : "text-red-600"}`}>{fmt(det.dre.resultCents)}</strong></p>
+              <p className={row}><span>Despesas ainda em aberto no mês</span><span>{fmt(det.dre.expensesOpenCents)}</span></p>
+              <p className={row}><span>À receber em aberto</span><span>{fmt(det.dre.receivablesOpenCents)}</span></p>
+            </div>
+            <h4 className="mt-4 font-display font-black">Despesas do mês por categoria</h4>
+            {det.dre.expenseCategories.length ? det.dre.expenseCategories.map((c) => <p key={c.category} className={row}><span>{c.category} ({c.count})</span><strong>{fmt(c.totalCents)}</strong></p>) : empty("Nenhuma despesa lançada com vencimento neste mês. Lance em Contas a Pagar e Receber.")}
+          </div>
+        ) : detailLoading)}
+
+        {view === "clientes" && (det ? (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">{det.customers.length} cliente(s) cadastrado(s), ordenados por quanto já gastaram.</p>
+            <div className="mt-2">{det.customers.length ? det.customers.map((c) => (
+              <p key={c.id} className={row}><span><strong>{c.name}</strong>{c.phone ? ` · ${c.phone}` : ""}{c.neighborhood ? ` · ${c.neighborhood}` : ""}<span className="block text-[var(--dim)]">{c.totalOrders} pedido(s) · {c.points} pontos · cashback {fmt(c.cashbackCents)}{c.daysSinceLastOrder !== null ? ` · último pedido há ${c.daysSinceLastOrder} dia(s)` : " · ainda não pediu"}</span></span><strong>{fmt(c.totalSpentCents)}</strong></p>
+            )) : empty("Nenhum cliente cadastrado ainda. Clientes entram pelo PDV, pelo pedido online e pela tela Fidelidade / Cashback.")}</div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "inativos" && (det ? (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">Clientes cujo último pedido foi há 30 dias ou mais (ou que nunca pediram). Use Disparos WhatsApp com um cupom para reativar.</p>
+            <div className="mt-2">{det.inactiveCustomers.length ? det.inactiveCustomers.map((c) => (
+              <p key={c.id} className={row}><span><strong>{c.name}</strong>{c.phone ? ` · ${c.phone}` : ""}<span className="block text-[var(--dim)]">{c.totalOrders} pedido(s) · já gastou {fmt(c.totalSpentCents)}</span></span><strong>{c.daysSinceLastOrder === null ? "nunca pediu" : `${c.daysSinceLastOrder} dias`}</strong></p>
+            )) : empty("Nenhum cliente parado há 30 dias. Todo mundo pediu recentemente.")}</div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "fidelidade" && (det ? (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-3">
+              {stat(String(det.loyalty.totalPointsBalance), "Pontos em saldo dos clientes")}
+              {stat(fmt(det.loyalty.totalCashbackCents), "Cashback em saldo")}
+              {stat(String(det.loyalty.addedPoints), `Pontos ganhos em pedidos · ${det.loyalty.redeemedPoints} trocados · ${det.loyalty.adjustedPoints} de ajuste manual`)}
+            </div>
+            <div className={card}>
+              <h4 className="font-display font-black">Últimas adições de pontos</h4>
+              <div className="mt-2">{det.loyalty.additions.length ? det.loyalty.additions.map((a) => (
+                <p key={a.id} className={row}><span><strong>{a.customerName}</strong>{a.phone ? ` · ${a.phone}` : ""}<span className="block text-[var(--dim)]">{a.reason || a.kind} · {new Date(a.createdAt).toLocaleDateString("pt-BR")}</span></span><strong className="text-emerald-700">+{a.pointsDelta} pontos</strong></p>
+              )) : empty("Nenhum ponto adicionado ainda. Pontos entram quando um pedido de cliente cadastrado é entregue, ou por ajuste manual em Fidelidade / Cashback.")}</div>
+            </div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "bairros" && (det ? (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">Pedidos de entrega por bairro (do endereço do pedido ou do cadastro do cliente).</p>
+            <div className="mt-2">{det.neighborhoods.length ? det.neighborhoods.map((n) => (
+              <p key={n.name} className={row}><span><strong>{n.name}</strong> · {n.orders} pedido(s)</span><strong>{fmt(n.totalCents)}</strong></p>
+            )) : empty("Nenhum pedido de entrega ainda para montar o mapa de bairros.")}</div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "avaliacoes" && (
+          <div className={card}>
+            {reviewsQ.data && reviewsQ.data.ratingCount > 0 ? (
+              <>
+                <p className="flex items-center gap-2 font-display text-2xl font-black"><Star size={24} className="text-amber-500" fill="currentColor" /> {reviewsQ.data.ratingAvg?.toLocaleString("pt-BR", { minimumFractionDigits: 1 })} <span className="text-sm font-bold text-[var(--dim)]">· {reviewsQ.data.ratingCount} {reviewsQ.data.ratingCount === 1 ? "avaliação" : "avaliações"}</span></p>
+                <ul className="mt-3 space-y-2">
+                  {reviewsQ.data.reviews.map((r) => (
+                    <li key={r.id} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm">
+                      <span className="font-bold">{"★".repeat(r.stars)}{"☆".repeat(5 - r.stars)}</span> <strong>{r.customerName}</strong> · pedido #{r.orderId} · {new Date(r.createdAt).toLocaleDateString("pt-BR")}
+                      {r.comment && <span className="block text-[var(--dim)]">“{r.comment}”</span>}
+                    </li>
+                  ))}
+                </ul>
+              </>
+            ) : empty("Nenhuma avaliação ainda. Quando um pedido é entregue, o cliente avalia com estrelas na tela de acompanhamento — a nota média e os comentários aparecem aqui e no seu cardápio.")}
+          </div>
+        )}
+
+        {view === "agendados" && (det ? (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">Pedidos com agendamento ainda em aberto. Eles também aparecem em Pedidos → Agendados.</p>
+            <div className="mt-2">{det.scheduledOrders.length ? det.scheduledOrders.map((o) => (
+              <p key={o.id} className={row}><span><strong>#{o.id} {o.customerName}</strong>{o.customerPhone ? ` · ${o.customerPhone}` : ""}<span className="block text-[var(--dim)]">Agendado: {o.scheduledAt} · {o.orderType} · {o.status}</span></span><strong>{fmt(o.totalCents)}</strong></p>
+            )) : empty("Nenhum pedido agendado em aberto no momento.")}</div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "motoboys" && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {(courierQ.data?.couriers ?? []).map((c) => (
+              <div key={c.id} className={card}>
+                <p className="flex flex-wrap items-center gap-2 font-display font-black">{c.name}<span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Desativado"}</span>{c.pendingCount > 0 && <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-black text-amber-800">{c.pendingCount} em entrega agora</span>}</p>
+                <ul className="mt-2 space-y-1 text-sm">
+                  <li className="flex justify-between"><span>Entregas hoje</span><strong>{c.todayDeliveries}</strong></li>
+                  <li className="flex justify-between"><span>Entregas no mês</span><strong>{c.monthDeliveries}</strong></li>
+                  <li className="flex justify-between"><span>Valor entregue no mês</span><strong>{fmt(c.monthTotalCents)}</strong></li>
+                  <li className="flex justify-between"><span>Taxa por entrega (cadastro)</span><strong>{c.feeCents > 0 ? fmt(c.feeCents) : "—"}</strong></li>
+                  <li className="flex justify-between"><span>Taxas a pagar no mês</span><strong>{fmt(c.monthFeesCents)}</strong></li>
+                </ul>
+              </div>
+            ))}
+            {(courierQ.data?.couriers ?? []).length === 0 && empty("Nenhum motoboy cadastrado ainda. Cadastre em Configurações > Motoboys — as entregas despachadas para cada motoboy aparecem aqui.")}
+          </div>
+        )}
+
+        {view === "cupons" && (det ? (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">Uso real de cada cupom nos pedidos da loja. Criar e editar cupons fica em Cupons de Desconto.</p>
+            <div className="mt-2">{det.couponsReport.length ? det.couponsReport.map((c) => (
+              <p key={c.id} className={row}><span><strong>{c.code}</strong> <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Inativo"}</span><span className="block text-[var(--dim)]">{c.ordersWithCoupon} pedido(s) com o cupom · desconto dado {fmt(c.discountCents)}</span></span><strong>{fmt(c.revenueCents)}</strong></p>
+            )) : empty("Nenhum cupom cadastrado ainda.")}</div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "inteligencia" && (det ? (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-3">
+              {stat(det.intelligence.peakHour !== null ? `${det.intelligence.peakHour}h` : "—", `Horário de pico · ${det.intelligence.peakHourOrders} pedidos`)}
+              {stat(det.intelligence.bestWeekday, `Dia mais forte · ${det.intelligence.bestWeekdayOrders} pedidos`)}
+              {stat(`${det.intelligence.repeatRatePercent}%`, `Clientes que voltam (${det.intelligence.repeatCustomers} de ${det.intelligence.totalCustomersWithOrders})`)}
+              {stat(`${det.intelligence.cancelRatePercent}%`, `Pedidos cancelados/recusados (${det.intelligence.cancelledOrders} de ${det.intelligence.totalOrdersAll})`)}
+              {stat(det.intelligence.avgPrepMinutes !== null ? `${det.intelligence.avgPrepMinutes} min` : "—", "Tempo médio de preparo")}
+              {stat(det.intelligence.avgDeliveryMinutes !== null ? `${det.intelligence.avgDeliveryMinutes} min` : "—", "Tempo médio de entrega (saiu → entregue)")}
+              {stat(det.intelligence.conversionPercent !== null ? `${det.intelligence.conversionPercent}%` : "—", `Visitas que viram pedido online (30 dias) · ${det.intelligence.onlineOrders30d} pedidos`)}
+            </div>
+            <div className={card}>
+              <h4 className="font-display font-black">Leitura dos dados</h4>
+              <ul className="mt-2 space-y-2 text-sm">{det.intelligence.insights.map((t) => <li key={t} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2">{t}</li>)}</ul>
+            </div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "visitantes" && (det ? (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-4">
+              {stat(String(det.visitors.today), `Visitas hoje · ${det.visitors.uniqueToday} aparelho(s)`)}
+              {stat(String(det.visitors.last7), "Visitas nos últimos 7 dias")}
+              {stat(String(det.visitors.last30), `Visitas em 30 dias · ${det.visitors.unique30} aparelho(s)`)}
+              {stat(String(det.visitors.total), "Visitas desde o começo da contagem")}
+            </div>
+            <div className={card}>
+              <h4 className="font-display font-black">Últimos 7 dias</h4>
+              <div className="mt-2 space-y-2">{det.visitors.last7Days.map((day) => (
+                <div key={day.label} className="flex items-center gap-3 text-sm"><span className="w-24 shrink-0 font-semibold capitalize">{day.label}</span><span className="h-5 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"><span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${Math.round((day.visits / Math.max(1, ...det.visitors.last7Days.map((x) => x.visits))) * 100)}%` }} /></span><span className="w-16 text-right font-bold">{day.visits}</span></div>
+              ))}</div>
+              <p className="mt-3 text-sm text-[var(--dim)]">Conta cada abertura do link do cardápio pelo cliente (o mesmo aparelho conta de novo só depois de 30 minutos). A contagem começou quando este relatório entrou no ar.</p>
+            </div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "fiado" && (det ? (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {stat(fmt(det.fiado.ordersTotalCents), `Pedidos fiado/à receber em aberto (${det.fiado.orders.length})`)}
+              {stat(fmt(det.fiado.receivablesOpenCents), "Contas à receber em aberto")}
+            </div>
+            <div className={card}>
+              <h4 className="font-display font-black">Pedidos fiado em aberto</h4>
+              <div className="mt-2">{det.fiado.orders.length ? det.fiado.orders.map((o) => (
+                <p key={o.id} className={row}><span><strong>#{o.id} {o.customerName}</strong>{o.customerPhone ? ` · ${o.customerPhone}` : ""}<span className="block text-[var(--dim)]">{o.paymentMethod} · {o.status} · {new Date(o.createdAt).toLocaleDateString("pt-BR")}</span></span><strong>{fmt(o.totalCents)}</strong></p>
+              )) : empty("Nenhum pedido fiado em aberto.")}</div>
+              <h4 className="mt-4 font-display font-black">Contas à receber</h4>
+              <div className="mt-2">{det.fiado.receivables.length ? det.fiado.receivables.map((b) => (
+                <p key={b.id} className={row}><span>{b.description}{b.dueDate ? ` · vence ${b.dueDate}` : ""}</span><strong className={b.paid ? "text-emerald-700" : ""}>{fmt(b.amountCents)}{b.paid ? " · recebido" : ""}</strong></p>
+              )) : empty("Nenhuma conta à receber lançada. Lance em Contas a Pagar e Receber.")}</div>
+            </div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "itens-audit" && (det ? (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">Histórico de itens criados, editados, pausados, excluídos e restaurados no cardápio (a partir da entrada deste relatório).</p>
+            <div className="mt-2">{det.itemAudit.length ? det.itemAudit.map((a) => (
+              <p key={a.id} className={row}><span><strong className="capitalize">{a.action}</strong> — {a.detail}</span><span className="text-[var(--dim)]">{new Date(a.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span></p>
+            )) : empty("Nenhuma alteração de item registrada ainda. Edite um item em Editar Cardápio e ela aparece aqui.")}</div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "pagamento-audit" && (det ? (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">Histórico de alterações nas formas de pagamento aceitas e na chave PIX da loja (o valor da chave nunca é registrado).</p>
+            <div className="mt-2">{det.paymentAudit.length ? det.paymentAudit.map((a) => (
+              <p key={a.id} className={row}><span><strong className="capitalize">{a.action}</strong> — {a.detail}</span><span className="text-[var(--dim)]">{new Date(a.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span></p>
+            )) : empty("Nenhuma alteração de forma de pagamento registrada ainda. Mude em Configurações e ela aparece aqui.")}</div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "materia-prima" && (det ? (
+          <div className="space-y-3">
+            <div className="grid gap-3 sm:grid-cols-2">
+              {stat(fmt(det.rawMaterialsReport.stockValueCents), "Valor parado em estoque de insumos")}
+              {stat(fmt(det.rawMaterialsReport.consumedCostCents), "Custo consumido nas vendas (ficha técnica)")}
+            </div>
+            <div className={card}>
+              <div>{det.rawMaterialsReport.materials.length ? det.rawMaterialsReport.materials.map((m) => (
+                <p key={m.id} className={row}><span><strong>{m.name}</strong> · {fmt(m.costCents)}/{m.unit}{m.lowStock ? <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-800">estoque baixo</span> : null}<span className="block text-[var(--dim)]">Estoque: {m.stockMilli === null ? "sem controle" : `${(m.stockMilli / 1000).toLocaleString("pt-BR")} ${m.unit}`} · entra em {m.usedInItems} item(ns) · consumido {(m.consumedMilli / 1000).toLocaleString("pt-BR")} {m.unit}</span></span><strong>{fmt(m.consumedCostCents)}</strong></p>
+              )) : empty("Nenhum insumo cadastrado. Cadastre em Editar Cardápio → Matéria Prima e monte a ficha técnica dos itens.")}</div>
+            </div>
+          </div>
+        ) : detailLoading)}
+
+        {view === "anual" && <RelatorioAnual storeId={storeId} />}
+
+        {view === "lucratividade" && (
+          <div className={card}>
+            <p className="text-sm text-[var(--dim)]">Usa o <strong>Custo do item</strong> cadastrado no formulário de cada item. Receita {fmt(d.profitabilityTotals.revenueCents)} · Custo {fmt(d.profitabilityTotals.costCents)} · <strong>Lucro {fmt(d.profitabilityTotals.profitCents)}</strong>{d.profitabilityTotals.itemsWithoutCost > 0 ? ` · ${d.profitabilityTotals.itemsWithoutCost} item(ns) vendidos sem custo cadastrado (lucro pode estar maior que o real)` : ""}</p>
+            <ul className="mt-3 space-y-1.5 text-sm">{d.profitability.map((r) => (<li key={r.name} className="flex flex-wrap justify-between gap-2 border-b border-[var(--border)] pb-1.5 last:border-0"><span className="font-semibold">{r.qty}x {r.name}</span><span>Receita {fmt(r.revenueCents)} · Custo {fmt(r.costCents)} · <strong className={r.profitCents >= 0 ? "text-emerald-700" : "text-red-600"}>Lucro {fmt(r.profitCents)} ({r.marginPercent}%)</strong></span></li>))}{d.profitability.length === 0 && <li className="text-[var(--dim)]">Sem vendas ainda — cadastre o custo em Cardápio → Editar item e o lucro aparece aqui.</li>}</ul>
+          </div>
+        )}
       </div>
-    ))}
-    {(courierQ.data?.couriers ?? []).length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum motoboy cadastrado ainda. Cadastre em Configurações &gt; Motoboys — as entregas despachadas para cada motoboy aparecem aqui.</p>}
-  </div>
-  <h3 className="mt-6 font-display text-lg font-black">Todos os relatórios</h3>
-  <div className="mt-2 grid gap-2 sm:grid-cols-3 text-sm">
-    {["Consultor IA (próximo módulo)", "Vendas (acima)", "Receitas e Despesas — DRE (abaixo)", "Meus Clientes (tela Fidelidade / Cashback)", "Clientes sem pedir há 30 dias (abaixo)", "Adição de pontos fidelidade (tela Fidelidade / Cashback)", "Bairros e cidades (dos endereços dos pedidos)", "Avaliações (próximo módulo)", "Pedidos agendados (tela Pedidos → Agendados)", "Taxas de Motoboys (acima)", "Cupons e Links de Desconto (abaixo)", "Inteligência de Dados (próximo módulo)", "Número de Visitantes (próximo módulo)", "Fiado / À Receber (tela Contas)", "Itens editados ou removidos (Cardápio → Excluídos)", "Alterações de Formas de Pagamento (próximo módulo)", "Custo de matéria-prima (próximo módulo)"].map((r) => (<span key={r} className="rounded-xl bg-[var(--surface)] border border-[var(--border)] px-3 py-2.5 font-semibold">{r}</span>))}
-  </div>
-  <div className="mt-4 grid gap-4 md:grid-cols-3">
-    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">DRE resumido (contas da loja)</h4>
-      <p className="mt-2 text-sm">Receitas a receber: <strong>{fmt((billsQ.data?.bills ?? []).filter((b) => b.kind === "receber").reduce((s, b) => s + b.amountCents, 0))}</strong></p>
-      <p className="text-sm">Despesas a pagar: <strong>{fmt((billsQ.data?.bills ?? []).filter((b) => b.kind === "pagar").reduce((s, b) => s + b.amountCents, 0))}</strong></p>
-      <p className="text-sm text-[var(--dim)]">Detalhes e lançamentos na tela Contas a Pagar e Receber.</p></div>
-    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Clientes sem pedir</h4>
-      <ul className="mt-2 space-y-1 text-sm">{(custQ.data?.customers ?? []).filter((c) => c.totalOrders === 0).slice(0, 6).map((c) => (<li key={c.id}>{c.name} — nenhum pedido ainda</li>))}{(custQ.data?.customers ?? []).filter((c) => c.totalOrders === 0).length === 0 && <li className="text-[var(--dim)]">Todos os clientes cadastrados já pediram. (A contagem exata de 30 dias usa o histórico de pedidos por telefone.)</li>}</ul></div>
-    <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Cupons e links de desconto</h4>
-      <ul className="mt-2 space-y-1 text-sm">{(coupQ.data?.coupons ?? []).map((c) => (<li key={c.id} className="flex justify-between"><span>{c.code}</span><strong>{c.usedCount} usos</strong></li>))}{(coupQ.data?.coupons ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhum cupom cadastrado.</li>}</ul></div>
-  </div>
-</section>);
+    </section>
+  );
 }
 
 function CuponsTab({ storeId, store }: { storeId: number; store?: Store }) {

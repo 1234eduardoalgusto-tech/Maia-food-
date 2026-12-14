@@ -517,3 +517,25 @@ export const orderReviews = sqliteTable("order_reviews", {
   comment: text("comment").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
+
+// Relatórios: visitas ao cardápio público da loja (Número de Visitantes).
+// Uma linha por abertura do link do cliente; deviceKey identifica o aparelho
+// sem guardar dado pessoal, para contar visitantes únicos.
+export const storeVisits = sqliteTable("store_visits", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  deviceKey: text("device_key").notNull().default(""),
+  source: text("source").notNull().default("cardapio"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Relatórios: auditoria da loja — itens editados/removidos e alterações de
+// formas de pagamento. Detail é texto legível, sem segredos (nunca a chave PIX).
+export const storeAudit = sqliteTable("store_audit", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  kind: text("kind", { enum: ["item", "pagamento"] }).notNull().default("item"),
+  action: text("action").notNull(),
+  detail: text("detail").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
