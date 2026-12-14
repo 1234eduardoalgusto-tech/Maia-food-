@@ -8368,6 +8368,113 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
   );
 }
 
+/* --------------------- Sugestões e Atualizações ---------------------- */
+
+function fmtDataBR(iso: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : iso;
+}
+
+const SUGESTAO_STATUS: Record<string, { label: string; cls: string }> = {
+  nova: { label: "Enviada", cls: "bg-sky-100 text-sky-800" },
+  lida: { label: "Lida pela equipe", cls: "bg-amber-100 text-amber-800" },
+  respondida: { label: "Respondida", cls: "bg-emerald-100 text-emerald-800" },
+  arquivada: { label: "Arquivada", cls: "bg-[var(--surface-alt)] text-[var(--dim)]" },
+};
+
+function SugestoesAtualizacoes({ storeId, newsGroupUrl }: { storeId: number; newsGroupUrl: string }) {
+  const qc = useQueryClient();
+  const [view, setView] = useState<"atualizacoes" | "sugestoes">("atualizacoes");
+  const updates = useQuery({ queryKey: ["platform-updates"], queryFn: () => api.listPlatformUpdates({}) });
+  const mine = useQuery({ queryKey: ["my-suggestions", storeId], queryFn: () => api.listMySuggestions({ storeId }), enabled: view === "sugestoes" });
+  const [category, setCategory] = useState("Sugestão");
+  const [message, setMessage] = useState("");
+  const [err, setErr] = useState("");
+  const [sent, setSent] = useState(false);
+  const send = useMutation({
+    mutationFn: async () => api.sendSuggestion({ storeId, category, message: message.trim() }),
+    onSuccess: () => { setMessage(""); setErr(""); setSent(true); qc.invalidateQueries({ queryKey: ["my-suggestions", storeId] }); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível enviar a sugestão."),
+  });
+  const groupBtn = newsGroupUrl
+    ? <a href={newsGroupUrl} target="_blank" rel="noreferrer" className="flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3.5 text-lg font-bold text-white"><MessageCircle size={22} /> Grupo de Novidades WhatsApp</a>
+    : <p className="rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-center text-sm text-[var(--dim)]">Grupo de Novidades WhatsApp: link ainda não configurado pelo dono do Maia Food.</p>;
+  if (view === "sugestoes") {
+    return (
+      <div>
+        <h3 className="text-center font-display text-2xl font-black">Sugestões</h3>
+        <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="flex flex-col gap-2">
+            <button type="button" onClick={() => setView("atualizacoes")} className="rounded-xl bg-[#1e9bf0] px-4 py-3.5 text-lg font-bold text-white">Ver Atualizações</button>
+            {groupBtn}
+          </div>
+          <form className="mt-4 grid gap-3" onSubmit={(e) => { e.preventDefault(); if (message.trim().length < 3) { setErr("Escreva a sugestão antes de enviar."); return; } setSent(false); send.mutate(); }}>
+            <p className="font-display text-lg font-black">Enviar uma sugestão</p>
+            <div>
+              <label htmlFor="sug-cat" className={labelCls}>Tipo</label>
+              <select id="sug-cat" className={inputCls} value={category} onChange={(e) => setCategory(e.target.value)}>
+                <option>Sugestão</option><option>Melhoria</option><option>Nova função</option><option>Problema</option><option>Outro</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="sug-msg" className={labelCls}>Sua sugestão</label>
+              <textarea id="sug-msg" className={inputCls} rows={4} value={message} onChange={(e) => setMessage(e.target.value)} placeholder="O que você quer que o Maia Food faça ou melhore?" />
+            </div>
+            <button type="submit" disabled={send.isPending} className="rounded-xl bg-[#1e3a5f] px-4 py-3.5 text-lg font-bold text-white">{send.isPending ? "Enviando…" : "Enviar sugestão"}</button>
+            {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}
+            {sent && <p role="status" className="text-sm font-semibold text-emerald-600">Sugestão enviada! A resposta da equipe aparece aqui embaixo.</p>}
+          </form>
+        </div>
+        <div className="mt-3 space-y-3">
+          <p className="font-display text-lg font-black">Minhas sugestões</p>
+          {mine.isLoading && <p className="text-sm text-[var(--dim)]">Carregando…</p>}
+          {(mine.data?.suggestions ?? []).map((sg) => {
+            const st = SUGESTAO_STATUS[sg.status] ?? SUGESTAO_STATUS.nova!;
+            return (
+              <article key={sg.id} className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-sm text-[var(--dim)]">{new Date(sg.createdAt).toLocaleDateString("pt-BR")} · {sg.category}</p>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-black ${st.cls}`}>{st.label}</span>
+                </div>
+                <p className="mt-2 whitespace-pre-line">{sg.message}</p>
+                {sg.ownerReply && (
+                  <div className="mt-3 rounded-2xl bg-emerald-50 p-3">
+                    <p className="text-xs font-black uppercase tracking-wide text-emerald-700">Resposta do Maia Food{sg.repliedAt ? ` · ${new Date(sg.repliedAt).toLocaleDateString("pt-BR")}` : ""}</p>
+                    <p className="mt-1 whitespace-pre-line text-sm">{sg.ownerReply}</p>
+                  </div>
+                )}
+              </article>
+            );
+          })}
+          {!mine.isLoading && (mine.data?.suggestions ?? []).length === 0 && <p className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--dim)]">Você ainda não enviou nenhuma sugestão. Escreva acima — a equipe lê e responde por aqui.</p>}
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div>
+      <h3 className="text-center font-display text-2xl font-black">Atualizações</h3>
+      <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <div className="flex flex-col gap-2">
+          <button type="button" onClick={() => setView("sugestoes")} className="rounded-xl bg-[#1e9bf0] px-4 py-3.5 text-lg font-bold text-white">Ver Sugestões</button>
+          {groupBtn}
+        </div>
+      </div>
+      <div className="mt-3 space-y-3">
+        {updates.isLoading && <p className="text-sm text-[var(--dim)]">Carregando novidades…</p>}
+        {(updates.data?.updates ?? []).map((u) => (
+          <article key={u.id} className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+            <p className="text-base">{fmtDataBR(u.publishedDate)}</p>
+            <p className="mt-1 font-display text-lg font-black uppercase leading-snug">{u.title}</p>
+            {u.body && <p className="mt-2 whitespace-pre-line leading-relaxed">{u.body}</p>}
+          </article>
+        ))}
+        {!updates.isLoading && (updates.data?.updates ?? []).length === 0 && <p className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm text-[var(--dim)]">Nenhuma novidade publicada ainda. Quando o Maia Food lançar algo novo, aparece aqui com a data.</p>}
+      </div>
+    </div>
+  );
+}
+
 function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only?: "suporte" | "parceiros" | "indicacoes" | "treinamento" | "sugestoes" }) {
   const platform = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
   const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners({}) });
@@ -8389,7 +8496,6 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
   const refMonths = Array.from({ length: 12 }, (_, i) => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; const label = d.toLocaleDateString("pt-BR", { month: "long", year: "numeric" }); return { key, label: label.charAt(0).toUpperCase() + label.slice(1) }; });
   const supportWa = (s.support_whatsapp ?? "").replace(/\D/g, "");
   const waBtn = (num: string, text: string, label: string) => num ? <a href={`https://wa.me/${waIntlPhone(num)}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer" className={btnPrimary}>{label}</a> : <p className="text-sm text-[var(--dim)]">{label}: contato ainda não configurado pelo dono do Maia Food.</p>;
-  const roadmap = ["Upsell com sugestão de produtos no checkout", "Impressão customizada avançada por campo", "PIX automatizado com reconhecimento de pagamento", "Busca de motoboys na cidade", "Roteirização de pedidos para motoboys com login do entregador e melhor rota", "PDV lateral ao lado do WhatsApp/navegador", "Conexão real com iFood e 99Food (requer credenciais de parceiro)"];
   return (
     <section className="mt-5 space-y-8 max-w-3xl">
       <div hidden={only != null && only !== "suporte"}>
@@ -8572,12 +8678,7 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
         </div>
       </div>
       <div hidden={only != null && only !== "sugestoes"}>
-        <h3 className="font-display text-xl font-black">Sugestões e Atualizações</h3>
-        <div className="mt-2 space-y-2">
-          <article className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm"><p className="font-display font-bold">Gestão do lojista completa no painel</p><p className="mt-1 text-[var(--dim)]">PDV com busca de cliente, caixa detalhado, contas a pagar/receber, marketing, indique e ganhe e parceiros — tudo dentro do painel da loja.</p></article>
-          <article className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm"><p className="font-display font-bold">No roadmap do Maia Food</p><ul className="mt-1 list-disc pl-5 text-[var(--dim)]">{roadmap.map((r) => <li key={r}>{r}</li>)}</ul></article>
-          {s.news_group_url ? <a href={s.news_group_url} target="_blank" rel="noreferrer" className={btnPrimary}>Grupo de novidades no WhatsApp</a> : <p className="text-sm text-[var(--dim)]">Grupo de novidades: link a configurar pelo dono. Sugestões podem ser enviadas pelo WhatsApp da tela Suporte.</p>}
-        </div>
+        <SugestoesAtualizacoes storeId={storeId} newsGroupUrl={s.news_group_url ?? ""} />
       </div>
       <div hidden={only != null && only !== "parceiros"}>
         <h3 className="font-display text-xl font-black">Parceiros</h3>
@@ -8644,6 +8745,25 @@ function PlatformAdmin() {
     onSuccess: () => { setPName(""); setPDesc(""); qc.invalidateQueries({ queryKey: ["partners"] }); },
   });
   const delPartner = useMutation({ mutationFn: async (id: number) => api.deletePartner({ id, adminToken: readOwnerToken() }), onSuccess: () => qc.invalidateQueries({ queryKey: ["partners"] }) });
+  const updatesQ = useQuery({ queryKey: ["platform-updates-owner"], queryFn: () => api.listPlatformUpdates({ adminToken: readOwnerToken() }) });
+  const [updId, setUpdId] = useState<number | null>(null);
+  const [updTitle, setUpdTitle] = useState(""); const [updBody, setUpdBody] = useState("");
+  const [updDate, setUpdDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [updActive, setUpdActive] = useState(true); const [updErr, setUpdErr] = useState(""); const [updMsg, setUpdMsg] = useState("");
+  const saveUpd = useMutation({
+    mutationFn: async () => api.savePlatformUpdate({ id: updId, title: updTitle.trim(), body: updBody.trim(), publishedDate: updDate, active: updActive, adminToken: readOwnerToken() }),
+    onSuccess: () => { setUpdId(null); setUpdTitle(""); setUpdBody(""); setUpdActive(true); setUpdErr(""); setUpdMsg("Novidade salva — os lojistas veem na tela Atualizações do painel."); qc.invalidateQueries({ queryKey: ["platform-updates-owner"] }); qc.invalidateQueries({ queryKey: ["platform-updates"] }); },
+    onError: (e) => setUpdErr(e instanceof Error ? e.message : "Erro ao salvar a novidade."),
+  });
+  const delUpd = useMutation({ mutationFn: async (id: number) => api.deletePlatformUpdate({ id, adminToken: readOwnerToken() }), onSuccess: () => { qc.invalidateQueries({ queryKey: ["platform-updates-owner"] }); qc.invalidateQueries({ queryKey: ["platform-updates"] }); } });
+  const suggestionsQ = useQuery({ queryKey: ["suggestions-owner"], queryFn: () => api.listSuggestionsOwner({ adminToken: readOwnerToken() }) });
+  const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
+  const [sugMsg, setSugMsg] = useState("");
+  const replySug = useMutation({
+    mutationFn: async (v: { id: number; reply: string; status: "lida" | "arquivada" | null }) => api.replySuggestion({ id: v.id, reply: v.reply, status: v.status, adminToken: readOwnerToken() }),
+    onSuccess: (_d, v) => { setReplyDrafts((prev) => ({ ...prev, [v.id]: "" })); setSugMsg(v.reply ? "Resposta enviada — o lojista vê na tela Sugestões dele." : "Status atualizado."); qc.invalidateQueries({ queryKey: ["suggestions-owner"] }); },
+    onError: (e) => setSugMsg(e instanceof Error ? e.message : "Erro ao responder."),
+  });
   return (
     <div className="mt-8 space-y-6">
       <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
@@ -8680,6 +8800,70 @@ function PlatformAdmin() {
           {pErr && <p role="alert" className="text-sm font-semibold text-red-600 sm:col-span-2">{pErr}</p>}
         </form>
         <ul className="mt-3 space-y-1.5 text-sm">{(partnersQ.data?.partners ?? []).map((pt) => (<li key={pt.id} className="flex items-center justify-between gap-2 rounded-xl bg-[var(--surface-alt)] px-3 py-2"><span><strong>{pt.name}</strong> · {pt.category}</span><button type="button" aria-label={`Excluir parceiro ${pt.name}`} onClick={() => delPartner.mutate(pt.id)} className="text-[var(--dim)]"><Trash2 size={16} /></button></li>))}</ul>
+      </section>
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-black">Atualizações (novidades para os lojistas)</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">O que você publicar aqui aparece na tela Atualizações do painel de cada loja, com a data que você escolher. Desative para esconder sem excluir.</p>
+        <form className="mt-3 grid gap-3" onSubmit={(e) => { e.preventDefault(); if (!updTitle.trim()) { setUpdErr("Digite o título da novidade."); return; } setUpdMsg(""); saveUpd.mutate(); }}>
+          <div><label htmlFor="upd-title" className={labelCls}>Título da novidade</label><input id="upd-title" {...FIELDS.savePlatformUpdate.title} className={inputCls} value={updTitle} onChange={(e) => setUpdTitle(e.target.value)} placeholder="Ex.: Nova tela de caixa" /></div>
+          <div><label htmlFor="upd-body" className={labelCls}>Texto (uma linha por item, se quiser)</label><textarea id="upd-body" className={inputCls} rows={4} value={updBody} onChange={(e) => setUpdBody(e.target.value)} placeholder={"✅ O que mudou;\n✅ Como o lojista usa;"} /></div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div><label htmlFor="upd-date" className={labelCls}>Data exibida</label><input id="upd-date" type="date" className={inputCls} value={updDate} onChange={(e) => setUpdDate(e.target.value)} /></div>
+            <label className="flex items-end gap-2 pb-2 font-semibold"><input type="checkbox" checked={updActive} onChange={(e) => setUpdActive(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Visível para os lojistas</label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={saveUpd.isPending} className={btnPrimary}>{updId ? "Salvar alterações" : "Publicar novidade"}</button>
+            {updId && <button type="button" onClick={() => { setUpdId(null); setUpdTitle(""); setUpdBody(""); setUpdActive(true); }} className={btnGhost}>Cancelar edição</button>}
+          </div>
+          {updErr && <p role="alert" className="text-sm font-semibold text-red-600">{updErr}</p>}
+          {updMsg && <p role="status" className="text-sm font-semibold text-emerald-600">{updMsg}</p>}
+        </form>
+        <ul className="mt-4 space-y-2">
+          {(updatesQ.data?.updates ?? []).map((u) => (
+            <li key={u.id} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 text-sm">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <p><span className="text-[var(--dim)]">{fmtDataBR(u.publishedDate)}</span> · <strong>{u.title}</strong>{!u.active && <span className="ml-2 rounded-full bg-[var(--surface)] px-2 py-0.5 text-xs font-black text-[var(--dim)]">oculta</span>}</p>
+                <span className="flex gap-2">
+                  <button type="button" className="font-bold text-sky-700" onClick={() => { setUpdId(u.id); setUpdTitle(u.title); setUpdBody(u.body); setUpdDate(u.publishedDate); setUpdActive(u.active); setUpdMsg(""); }}>Editar</button>
+                  <button type="button" aria-label={`Excluir novidade ${u.title}`} onClick={() => delUpd.mutate(u.id)} className="text-[var(--dim)]"><Trash2 size={16} /></button>
+                </span>
+              </div>
+              {u.body && <p className="mt-1 whitespace-pre-line text-[var(--dim)]">{u.body}</p>}
+            </li>
+          ))}
+          {!updatesQ.isLoading && (updatesQ.data?.updates ?? []).length === 0 && <li className="text-sm text-[var(--dim)]">Nenhuma novidade publicada ainda.</li>}
+        </ul>
+      </section>
+      <section className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+        <h2 className="font-display text-xl font-black">Sugestões dos lojistas{(suggestionsQ.data?.newCount ?? 0) > 0 ? ` (${suggestionsQ.data!.newCount} nova${suggestionsQ.data!.newCount === 1 ? "" : "s"})` : ""}</h2>
+        <p className="mt-1 text-sm text-[var(--dim)]">Sugestões enviadas pelas lojas na tela Sugestões. Responda aqui — a resposta aparece para o lojista na mesma tela.</p>
+        {sugMsg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{sugMsg}</p>}
+        <ul className="mt-3 space-y-3">
+          {(suggestionsQ.data?.suggestions ?? []).map((sg) => {
+            const st = SUGESTAO_STATUS[sg.status] ?? SUGESTAO_STATUS.nova!;
+            return (
+              <li key={sg.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p><strong>{sg.storeName}</strong> · {sg.category} · <span className="text-[var(--dim)]">{new Date(sg.createdAt).toLocaleDateString("pt-BR")}</span></p>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-black ${st.cls}`}>{st.label}</span>
+                </div>
+                <p className="mt-2 whitespace-pre-line">{sg.message}</p>
+                {sg.ownerReply && <p className="mt-2 rounded-xl bg-emerald-50 p-2.5"><span className="font-black text-emerald-700">Sua resposta:</span> <span className="whitespace-pre-line">{sg.ownerReply}</span></p>}
+                <div className="mt-3 grid gap-2">
+                  <label htmlFor={`sug-reply-${sg.id}`} className={labelCls}>Responder para {sg.storeName}</label>
+                  <textarea id={`sug-reply-${sg.id}`} className={inputCls} rows={2} value={replyDrafts[sg.id] ?? ""} onChange={(e) => setReplyDrafts((prev) => ({ ...prev, [sg.id]: e.target.value }))} placeholder="Escreva a resposta…" />
+                  <div className="flex flex-wrap gap-2">
+                    <button type="button" disabled={replySug.isPending || !(replyDrafts[sg.id] ?? "").trim()} onClick={() => replySug.mutate({ id: sg.id, reply: (replyDrafts[sg.id] ?? "").trim(), status: null })} className={btnPrimary}>Enviar resposta</button>
+                    {sg.status === "nova" && <button type="button" disabled={replySug.isPending} onClick={() => replySug.mutate({ id: sg.id, reply: "", status: "lida" })} className={btnGhost}>Marcar como lida</button>}
+                    {sg.status !== "arquivada" && <button type="button" disabled={replySug.isPending} onClick={() => replySug.mutate({ id: sg.id, reply: "", status: "arquivada" })} className={btnGhost}>Arquivar</button>}
+                    {sg.storeWhatsapp && <a href={`https://wa.me/${waIntlPhone(sg.storeWhatsapp)}?text=${encodeURIComponent(`Olá! Sobre a sugestão que você enviou no Maia Food:`)}`} target="_blank" rel="noreferrer" className={btnGhost}>Chamar no WhatsApp</a>}
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+          {!suggestionsQ.isLoading && (suggestionsQ.data?.suggestions ?? []).length === 0 && <li className="text-sm text-[var(--dim)]">Nenhuma sugestão de lojista ainda.</li>}
+        </ul>
       </section>
     </div>
   );

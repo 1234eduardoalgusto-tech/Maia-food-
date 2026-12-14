@@ -5433,6 +5433,132 @@ export const Actions = {
 
 
 
+  listPlatformUpdates: defineAction({
+    description: "Lista as atualizações/novidades datadas publicadas pelo dono do Maia Food para os lojistas (tela Atualizações). Sem sessão do dono, só as ativas; com sessão do dono, todas (para editar).",
+    request: z.object({ adminToken: z.string().max(300).default("") }),
+    response: z.object({ updates: z.array(z.object({ id: z.number(), title: z.string(), body: z.string(), publishedDate: z.string(), active: z.boolean() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const isOwner = await isOwnerTokenValid(args.adminToken);
+      const rows = await db.select().from(schema.platformUpdates).orderBy(desc(schema.platformUpdates.publishedDate), desc(schema.platformUpdates.id));
+      return { updates: rows.filter((r) => isOwner || r.active).map((r) => ({ id: r.id, title: r.title, body: r.body, publishedDate: r.publishedDate, active: r.active })) };
+    },
+  }),
+
+  savePlatformUpdate: defineAction({
+    description: "Dono publica/edita uma atualização datada para os lojistas (título, texto, data exibida e ativa/inativa). Só o dono da plataforma.",
+    request: z.object({
+      id: z.number().int().positive().nullable().default(null),
+      title: z.string().trim().min(1, "Digite o título da novidade.").max(160),
+      body: z.string().trim().max(4000).default(""),
+      publishedDate: z.string().trim().max(10).default(""),
+      active: z.boolean().default(true),
+      adminToken: z.string().max(300).default(""),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
+      const publishedDate = args.publishedDate || new Date().toISOString().slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(publishedDate) || Number.isNaN(Date.parse(`${publishedDate}T12:00:00`))) throw new Error("Data da novidade inválida — use o calendário para escolher o dia.");
+      const db = ctx.db<typeof schema>();
+      if (args.id) {
+        const [existing] = await db.select().from(schema.platformUpdates).where(eq(schema.platformUpdates.id, args.id));
+        if (!existing) throw new Error("Novidade não encontrada.");
+        await db.update(schema.platformUpdates).set({ title: args.title, body: args.body, publishedDate, active: args.active, updatedAt: new Date() }).where(eq(schema.platformUpdates.id, args.id));
+        ctx.invalidateQueries(); return { id: args.id };
+      }
+      const [row] = await db.insert(schema.platformUpdates).values({ title: args.title, body: args.body, publishedDate, active: args.active }).returning();
+      if (!row) throw new Error("Não foi possível publicar a novidade.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deletePlatformUpdate: defineAction({
+    description: "Exclui uma atualização/novidade publicada. Só o dono da plataforma.",
+    request: z.object({ id: z.number().int().positive(), adminToken: z.string().max(300).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.platformUpdates).where(eq(schema.platformUpdates.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  sendSuggestion: defineAction({
+    description: "Lojista envia uma sugestão para o dono do Maia Food (tela Sugestões). Fica registrada com a loja, categoria e data; a resposta do dono aparece na mesma tela.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      category: z.string().trim().min(1).max(40).default("Sugestão"),
+      message: z.string().trim().min(3, "Escreva a sugestão antes de enviar.").max(2000),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [row] = await db.insert(schema.storeSuggestions).values({ storeId: args.storeId, category: args.category, message: args.message }).returning();
+      if (!row) throw new Error("Não foi possível enviar a sugestão.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  listMySuggestions: defineAction({
+    description: "Sugestões enviadas por esta loja, com status e a resposta do dono do Maia Food quando houver.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ suggestions: z.array(z.object({ id: z.number(), category: z.string(), message: z.string(), status: z.string(), ownerReply: z.string(), repliedAt: z.string(), createdAt: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.storeSuggestions).where(eq(schema.storeSuggestions.storeId, args.storeId)).orderBy(desc(schema.storeSuggestions.id));
+      return { suggestions: rows.map((r) => ({ id: r.id, category: r.category, message: r.message, status: r.status, ownerReply: r.ownerReply, repliedAt: r.repliedAt, createdAt: r.createdAt.toISOString() })) };
+    },
+  }),
+
+  listSuggestionsOwner: defineAction({
+    description: "Todas as sugestões dos lojistas para o dono do Maia Food ler e responder (Painel do dono), com nome/WhatsApp da loja e contagem de novas. Só o dono da plataforma.",
+    request: z.object({ adminToken: z.string().max(300).default("") }),
+    response: z.object({
+      newCount: z.number(),
+      suggestions: z.array(z.object({ id: z.number(), storeId: z.number(), storeName: z.string(), storeWhatsapp: z.string(), category: z.string(), message: z.string(), status: z.string(), ownerReply: z.string(), repliedAt: z.string(), createdAt: z.string() })),
+    }),
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select().from(schema.storeSuggestions).orderBy(desc(schema.storeSuggestions.id));
+      const stores = await db.select().from(schema.stores);
+      const byId = new Map(stores.map((st) => [st.id, st]));
+      return {
+        newCount: rows.filter((r) => r.status === "nova").length,
+        suggestions: rows.map((r) => ({ id: r.id, storeId: r.storeId, storeName: byId.get(r.storeId)?.name ?? `Loja #${r.storeId}`, storeWhatsapp: byId.get(r.storeId)?.whatsapp ?? "", category: r.category, message: r.message, status: r.status, ownerReply: r.ownerReply, repliedAt: r.repliedAt, createdAt: r.createdAt.toISOString() })),
+      };
+    },
+  }),
+
+  replySuggestion: defineAction({
+    description: "Dono responde uma sugestão de lojista (a resposta aparece na tela Sugestões da loja) ou muda o status (lida/arquivada). Só o dono da plataforma.",
+    request: z.object({
+      id: z.number().int().positive(),
+      reply: z.string().trim().max(2000).default(""),
+      status: z.enum(["nova", "lida", "respondida", "arquivada"]).nullable().default(null),
+      adminToken: z.string().max(300).default(""),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.storeSuggestions).where(eq(schema.storeSuggestions.id, args.id));
+      if (!existing) throw new Error("Sugestão não encontrada.");
+      if (!args.reply && !args.status) throw new Error("Escreva a resposta ou escolha um status.");
+      const patch: { ownerReply?: string; repliedAt?: string; status: "nova" | "lida" | "respondida" | "arquivada"; updatedAt: Date } = {
+        status: args.reply ? "respondida" : (args.status ?? existing.status),
+        updatedAt: new Date(),
+      };
+      if (args.reply) { patch.ownerReply = args.reply; patch.repliedAt = new Date().toISOString(); }
+      await db.update(schema.storeSuggestions).set(patch).where(eq(schema.storeSuggestions.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
   setOrderPaidCourier: defineAction({
     description: "Marca um pedido como pago e/ou atribui o motoboy responsável pela entrega.",
     request: z.object({ orderId: z.number().int().positive(), paid: z.boolean().nullable().default(null), courier: z.string().trim().max(60).nullable().default(null) }),

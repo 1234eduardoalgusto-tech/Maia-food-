@@ -580,3 +580,30 @@ export const abandonedCarts = sqliteTable("abandoned_carts", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
+
+// Sugestões e Atualizações: novidades datadas publicadas pelo dono da
+// plataforma para todos os lojistas (tela Atualizações do painel da loja).
+export const platformUpdates = sqliteTable("platform_updates", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  title: text("title").notNull(),
+  body: text("body").notNull().default(""),
+  // Data exibida no cartão (AAAA-MM-DD), escolhida pelo dono ao publicar.
+  publishedDate: text("published_date").notNull().default(""),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Sugestões enviadas pelo lojista (tela Sugestões): o dono lê e responde no
+// Painel do dono; a resposta aparece para a loja que enviou.
+export const storeSuggestions = sqliteTable("store_suggestions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  category: text("category").notNull().default("Sugestão"),
+  message: text("message").notNull(),
+  status: text("status", { enum: ["nova", "lida", "respondida", "arquivada"] }).notNull().default("nova"),
+  ownerReply: text("owner_reply").notNull().default(""),
+  repliedAt: text("replied_at").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});

@@ -218,6 +218,13 @@
       "when": 1797120000000,
       "tag": "0031_marketing",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "6",
+      "when": 1797130000000,
+      "tag": "0032_sugestoes_e_atualizacoes",
+      "breakpoints": true
     }
   ]
 }

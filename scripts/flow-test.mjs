@@ -1171,6 +1171,50 @@ await check("suporte/mensalidade: dono configura financeiro, horários, FAQ e bu
   return "financeiro/comercial/suporte, horários 1/2, FAQ, bug e grupos configuráveis pelo dono; PIX oculto; salvar sem dono recusa";
 });
 
+await check("sugestões/atualizações: dono publica novidade datada, lojista sugere e dono responde", async () => {
+  const semDonoUpd = await callExpectError("savePlatformUpdate", { title: "Novidade pirata", body: "x", publishedDate: "2026-12-13", active: true });
+  if (!/dono|senha/i.test(semDonoUpd)) throw new Error(`publicar sem dono: ${semDonoUpd}`);
+  const badDate = await callExpectError("savePlatformUpdate", { adminToken, title: "Data errada", publishedDate: "13/12/2026" });
+  if (!/data/i.test(badDate)) throw new Error(`data inválida: ${badDate}`);
+  const upd = await call("savePlatformUpdate", { adminToken, title: `Novidade teste ${stamp}`, body: "✅ Item um;\n✅ Item dois;", publishedDate: "2026-12-13", active: true });
+  const oculta = await call("savePlatformUpdate", { adminToken, title: `Oculta teste ${stamp}`, body: "não mostrar", publishedDate: "2026-12-14", active: false });
+  const pub = await call("listPlatformUpdates", {});
+  const mine = pub.updates.find((u) => u.id === upd.id);
+  if (!mine || mine.publishedDate !== "2026-12-13" || !/Item um/.test(mine.body)) throw new Error(`novidade pública: ${JSON.stringify(mine)}`);
+  if (pub.updates.some((u) => u.id === oculta.id)) throw new Error("novidade oculta vazou para o lojista");
+  const ownerList = await call("listPlatformUpdates", { adminToken });
+  if (!ownerList.updates.some((u) => u.id === oculta.id && !u.active)) throw new Error("dono não vê a novidade oculta para editar");
+  await call("savePlatformUpdate", { adminToken, id: upd.id, title: `Novidade teste ${stamp} editada`, body: "texto novo", publishedDate: "2026-12-12", active: true });
+  const pub2 = await call("listPlatformUpdates", {});
+  if (!/editada/.test(pub2.updates.find((u) => u.id === upd.id)?.title ?? "")) throw new Error("edição da novidade não refletiu");
+
+  const loja = await call("createStore", { name: "Loja Sugestão Teste", email: `sg-${stamp}@exemplo.com`, taxId: "99900077788", whatsapp: `43988${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const outra = await call("createStore", { name: "Loja Sugestão Outra", email: `sg2-${stamp}@exemplo.com`, taxId: "99900088899", whatsapp: `43999${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const sug = await call("sendSuggestion", { storeId: loja.id, category: "Nova função", message: `Quero relatório por motoboy ${stamp}` });
+  const vazia = await callExpectError("sendSuggestion", { storeId: loja.id, category: "Sugestão", message: "  " });
+  if (!vazia) throw new Error("sugestão vazia aceita");
+  const minhas = await call("listMySuggestions", { storeId: loja.id });
+  if (!minhas.suggestions.some((x) => x.id === sug.id && x.status === "nova")) throw new Error(`minhas: ${JSON.stringify(minhas)}`);
+  const daOutra = await call("listMySuggestions", { storeId: outra.id });
+  if (daOutra.suggestions.some((x) => x.id === sug.id)) throw new Error("sugestão vazou para outra loja");
+  const semDonoList = await callExpectError("listSuggestionsOwner", {});
+  if (!/dono|senha/i.test(semDonoList)) throw new Error(`listar sem dono: ${semDonoList}`);
+  const ownerSugs = await call("listSuggestionsOwner", { adminToken });
+  const seen = ownerSugs.suggestions.find((x) => x.id === sug.id);
+  if (!seen || seen.storeName !== "Loja Sugestão Teste" || ownerSugs.newCount < 1) throw new Error(`dono vê: ${JSON.stringify(seen)} novas=${ownerSugs.newCount}`);
+  const semDonoReply = await callExpectError("replySuggestion", { id: sug.id, reply: "resposta pirata" });
+  if (!/dono|senha/i.test(semDonoReply)) throw new Error(`responder sem dono: ${semDonoReply}`);
+  await call("replySuggestion", { adminToken, id: sug.id, reply: "Boa ideia, entra na próxima atualização!" });
+  const depois = await call("listMySuggestions", { storeId: loja.id });
+  const answered = depois.suggestions.find((x) => x.id === sug.id);
+  if (!answered || answered.status !== "respondida" || !/Boa ideia/.test(answered.ownerReply) || !answered.repliedAt) throw new Error(`resposta p/ loja: ${JSON.stringify(answered)}`);
+  await call("deletePlatformUpdate", { adminToken, id: upd.id });
+  await call("deletePlatformUpdate", { adminToken, id: oculta.id });
+  const pub3 = await call("listPlatformUpdates", {});
+  if (pub3.updates.some((u) => u.id === upd.id)) throw new Error("novidade excluída continua visível");
+  return "novidade datada publica/edita/oculta/exclui só pelo dono; sugestão isolada por loja; dono lista e responde; loja vê a resposta";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {
