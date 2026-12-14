@@ -45,6 +45,9 @@ ExternalLink,
 MessageCircle,
 HeartPulse,
 Power,
+Bell,
+BellOff,
+Volume2,
 TrendingUp,
 Phone
 } from "lucide-react";
@@ -543,6 +546,92 @@ function readLocalValue(key: string): string {
 function writeLocalValue(key: string, value: string) {
   try { if (value) window.localStorage.setItem(key, value); else window.localStorage.removeItem(key); } catch { /* armazenamento indisponível neste aparelho */ }
 }
+/**
+ * Som de pedido novo — ALTO e repetindo até aceitar/recusar (pedido do
+ * Eduardo: "um toque mais escandaloso"). O toque antigo era um apito único
+ * e baixinho (ganho 0,12) só na tela de Pedidos: numa cozinha barulhenta
+ * ninguém ouvia. Agora é uma sirene de dois tons em volume máximo do
+ * aparelho, repetindo a cada ~1,6s enquanto houver pedido "novo" esperando,
+ * em qualquer tela do painel, e para sozinha quando o pedido é aceito ou
+ * recusado. Silenciar/testar fica em Configurações > Funcionalidades
+ * Opcionais e no aviso do painel; a preferência é deste aparelho (o som
+ * toca no aparelho do lojista), guardada em localStorage.
+ *
+ * Bloqueio de áudio do navegador: som só sai depois do primeiro toque na
+ * página. O contexto de áudio é criado/destravado no primeiro toque/tecla
+ * em qualquer lugar do painel; se um pedido chegar antes disso, o aviso
+ * vermelho pede um toque para ativar o som — nunca finge que tocou.
+ */
+const ORDER_SOUND_KEY = "maia-food:order-sound";
+const ORDER_SOUND_EVENT = "maia-food:order-sound-changed";
+function orderSoundOn(): boolean {
+  return readLocalValue(ORDER_SOUND_KEY) !== "off";
+}
+function setOrderSoundOn(on: boolean) {
+  writeLocalValue(ORDER_SOUND_KEY, on ? "on" : "off");
+  try { window.dispatchEvent(new Event(ORDER_SOUND_EVENT)); } catch { /* sem evento: a tela atual já sabe */ }
+  if (!on) stopOrderAlarm();
+}
+let orderAudioCtx: AudioContext | null = null;
+let orderAlarmTimer: number | null = null;
+function ensureOrderAudio(): AudioContext | null {
+  try {
+    if (!orderAudioCtx) {
+      const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!AC) return null;
+      orderAudioCtx = new AC();
+    }
+    if (orderAudioCtx.state === "suspended") void orderAudioCtx.resume();
+    return orderAudioCtx;
+  } catch { return null; }
+}
+function orderAudioReady(): boolean {
+  return !!orderAudioCtx && orderAudioCtx.state === "running";
+}
+/** Uma rajada da sirene: dois tons alternados, onda quadrada, volume alto. */
+function playOrderAlarmBurst() {
+  const ac = ensureOrderAudio();
+  if (!ac || ac.state !== "running") return;
+  try {
+    const comp = ac.createDynamicsCompressor();
+    comp.threshold.value = -12; comp.ratio.value = 12;
+    comp.connect(ac.destination);
+    const master = ac.createGain();
+    master.gain.value = 0.95;
+    master.connect(comp);
+    const tones: [number, number][] = [[1568, 0], [1046, 0.18], [1568, 0.36], [1046, 0.54], [1568, 0.72]];
+    for (const [freq, at] of tones) {
+      const osc = ac.createOscillator();
+      const g = ac.createGain();
+      osc.type = "square";
+      osc.frequency.value = freq;
+      const t0 = ac.currentTime + at;
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.exponentialRampToValueAtTime(0.9, t0 + 0.02);
+      g.gain.setValueAtTime(0.9, t0 + 0.13);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.17);
+      osc.connect(g); g.connect(master);
+      osc.start(t0); osc.stop(t0 + 0.2);
+    }
+    try { navigator.vibrate?.([220, 90, 220, 90, 320]); } catch { /* vibração opcional */ }
+  } catch { /* som é opcional: o aviso visual continua */ }
+}
+function startOrderAlarm() {
+  if (orderAlarmTimer !== null) return;
+  playOrderAlarmBurst();
+  orderAlarmTimer = window.setInterval(playOrderAlarmBurst, 1600);
+}
+function stopOrderAlarm() {
+  if (orderAlarmTimer !== null) { window.clearInterval(orderAlarmTimer); orderAlarmTimer = null; }
+  try { navigator.vibrate?.(0); } catch { /* nada a parar */ }
+}
+/** Testar o som (botão nas configurações): destrava o áudio e toca uma rajada. */
+function testOrderSound() {
+  ensureOrderAudio();
+  playOrderAlarmBurst();
+  window.setTimeout(playOrderAlarmBurst, 450);
+}
+
 function readCookieValue(name: string): string {
   try {
     const prefix = `${name}=`;
@@ -2695,6 +2784,29 @@ function PainelView({
   const [screen, setScreen] = useState<PanelScreen>("inicio");
   useEffect(() => { window.scrollTo({ top: 0 }); }, [screen, storeId]);
   const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
+  // Alarme de pedido novo em qualquer tela do painel: mesma consulta da tela
+  // de Pedidos (cache compartilhado), repetindo alto enquanto houver pedido
+  // "novo" esperando — para sozinho ao aceitar/recusar. O primeiro toque em
+  // qualquer lugar destrava o áudio do navegador.
+  const panelOrders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000 });
+  const waitingNew = (panelOrders.data?.orders ?? []).filter((o) => o.status === "novo").length;
+  const [soundOn, setSoundOnState] = useState(orderSoundOn);
+  const [audioReady, setAudioReady] = useState(orderAudioReady);
+  useEffect(() => {
+    const sync = () => setSoundOnState(orderSoundOn());
+    window.addEventListener(ORDER_SOUND_EVENT, sync);
+    return () => window.removeEventListener(ORDER_SOUND_EVENT, sync);
+  }, []);
+  useEffect(() => {
+    const unlock = () => { ensureOrderAudio(); setAudioReady(orderAudioReady()); };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => { window.removeEventListener("pointerdown", unlock); window.removeEventListener("keydown", unlock); };
+  }, []);
+  useEffect(() => {
+    if (waitingNew > 0 && soundOn) startOrderAlarm(); else stopOrderAlarm();
+    return () => stopOrderAlarm();
+  }, [waitingNew, soundOn, storeId, audioReady]);
   const store = menu.data?.store ?? stores.find((s) => s.id === storeId);
   const go = (s: PanelScreen) => setScreen(s);
 
@@ -2740,6 +2852,26 @@ function PainelView({
 
       {screen !== "mensalidade" && (
         <MensalidadeBanner storeId={storeId} onOpen={() => go("mensalidade")} />
+      )}
+
+      {waitingNew > 0 && (
+        <div className="mt-4 flex flex-wrap items-center gap-2 rounded-2xl border-2 border-red-600 bg-red-600 p-4 text-white" role="alert">
+          <Bell size={26} className="animate-bounce" />
+          <p className="font-display text-lg font-black">
+            {waitingNew === 1 ? "Pedido novo esperando!" : `${waitingNew} pedidos novos esperando!`}
+          </p>
+          <span className="text-sm font-semibold">
+            {soundOn
+              ? (audioReady ? "O som repete até você aceitar ou recusar." : "Toque em qualquer lugar da tela para ativar o som.")
+              : "Som silenciado neste aparelho."}
+          </span>
+          <span className="ml-auto flex flex-wrap gap-2">
+            <button type="button" className="rounded-xl bg-white px-4 py-2 font-display font-black text-red-700" onClick={() => go("pedidos")}>Ver pedidos</button>
+            {soundOn
+              ? <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => setOrderSoundOn(false)}><BellOff size={17} /> Silenciar</button>
+              : <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => { setOrderSoundOn(true); ensureOrderAudio(); setAudioReady(orderAudioReady()); }}><Volume2 size={17} /> Ligar som</button>}
+          </span>
+        </div>
       )}
 
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-[#e7e7e0] bg-white pb-safe" aria-label="Navegação inferior do painel">
@@ -2863,7 +2995,12 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   const couriersQ = useQuery({ queryKey: ["couriers", storeId], queryFn: () => api.listCouriers({ storeId }) });
   const activeCouriers = (couriersQ.data?.couriers ?? []).filter((c) => c.active);
   const [refusalDraft, setRefusalDraft] = useState<Record<number, string>>({});
-  const [soundOn, setSoundOn] = useState(true);
+  const [soundOn, setSoundOnState] = useState(orderSoundOn);
+  useEffect(() => {
+    const sync = () => setSoundOnState(orderSoundOn());
+    window.addEventListener(ORDER_SOUND_EVENT, sync);
+    return () => window.removeEventListener(ORDER_SOUND_EVENT, sync);
+  }, []);
   const [newAlert, setNewAlert] = useState(false);
   const [error, setError] = useState("");
   const [showQr, setShowQr] = useState(false);
@@ -3100,23 +3237,12 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   const all = orders.data?.orders ?? [];
   const newCount = all.filter((o) => o.status === "novo").length;
   const prevNewRef = useRef<number | null>(null);
+  // O som alto repetindo é do painel inteiro (PainelView): aqui só o aviso
+  // visual de que chegou pedido novo agora.
   useEffect(() => {
-    if (prevNewRef.current !== null && newCount > prevNewRef.current) {
-      setNewAlert(true);
-      if (soundOn) {
-        try {
-          const AC = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-          const ac = new AC();
-          const osc = ac.createOscillator(); const gain = ac.createGain();
-          osc.connect(gain); gain.connect(ac.destination);
-          osc.frequency.value = 880; gain.gain.value = 0.12;
-          osc.start(); osc.stop(ac.currentTime + 0.35);
-          window.setTimeout(() => void ac.close(), 500);
-        } catch { /* som é opcional */ }
-      }
-    }
+    if (prevNewRef.current !== null && newCount > prevNewRef.current) setNewAlert(true);
     prevNewRef.current = newCount;
-  }, [newCount, soundOn]);
+  }, [newCount]);
   const scheduledCount = all.filter((o) => o.scheduledAt).length;
   const custByPhone = new Map((customers.data?.customers ?? []).map((c) => [c.phone.replace(/\D/g, ""), c]));
 
@@ -3392,7 +3518,10 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
         <span className={`rounded-full px-3 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{store.isOpen ? "Aberto" : "Fechado"}</span>
         {newCount > 0 && <span className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm font-black text-white">{newCount} novo{newCount > 1 ? "s" : ""}</span>}
         <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : store.deliveryOpen })} className={`rounded-xl px-3.5 py-2 font-display text-sm font-black text-white ${store.isOpen ? "bg-red-600" : "bg-emerald-600"}`}>{store.isOpen ? "Fechar loja" : "Abrir loja"}</button>
-        <label className="ml-auto flex items-center gap-2 text-sm font-semibold text-[var(--dim)]"><input type="checkbox" checked={soundOn} onChange={(e) => setSoundOn(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Som de pedido novo</label>
+        <span className="ml-auto flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-sm font-semibold text-[var(--dim)]"><input type="checkbox" checked={soundOn} onChange={(e) => setOrderSoundOn(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Som alto de pedido novo</label>
+          <button type="button" className={btnGhost} onClick={testOrderSound}><Volume2 size={15} /> Testar som</button>
+        </span>
       </div>
       <div className="mt-3 flex flex-wrap gap-2">
         <button type="button" onClick={() => onGo("pdv")} className={quickBtn} style={{ background: "#dd3b3b" }}><Plus size={17} /> Lançar pedido</button>
@@ -3431,7 +3560,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
         <div className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border-2 border-[var(--accent)] bg-red-50 p-3" role="alert">
           <p className="font-display font-black text-red-700">Pedido novo chegou agora!</p>
           <button type="button" className={btnGhost} onClick={() => setNewAlert(false)}>Entendi</button>
-          <span className="text-sm text-[var(--dim)]">A lista atualiza sozinha a cada poucos segundos. Notificação push fora do app ainda não está conectada — o alerta aqui dentro é visual e sonoro.</span>
+          <span className="text-sm text-[var(--dim)]">O som alto repete até aceitar ou recusar. A lista atualiza sozinha a cada poucos segundos. Notificação push fora do app ainda não está conectada.</span>
         </div>
       )}
 
@@ -4772,6 +4901,39 @@ function MotoboysSettings({ store }: { store: Store }) {
   );
 }
 
+/**
+ * Som de pedido novo nas configurações: liga/silencia neste aparelho e
+ * testa na hora. Não entra no "Salvar todas" — é preferência do aparelho
+ * que está com o painel aberto (cada aparelho da loja escolhe o seu).
+ */
+function OrderSoundSettings() {
+  const [on, setOn] = useState(orderSoundOn);
+  const [tested, setTested] = useState(false);
+  useEffect(() => {
+    const sync = () => setOn(orderSoundOn());
+    window.addEventListener(ORDER_SOUND_EVENT, sync);
+    return () => window.removeEventListener(ORDER_SOUND_EVENT, sync);
+  }, []);
+  return (
+    <div className="rounded-xl border-2 border-red-300 bg-red-50 px-4 py-3">
+      <p className="flex items-center gap-2 font-display font-black text-red-800"><Bell size={19} /> Som de pedido novo — alto, repetindo</p>
+      <p className="mt-1 text-sm text-red-900">
+        Quando chega pedido, toca uma sirene bem alta e repete até você aceitar ou recusar, em qualquer tela do painel.
+        Vale neste aparelho e usa o volume dele — deixe o volume no máximo. O navegador só libera som depois do primeiro toque na tela.
+      </p>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <label className="flex cursor-pointer items-center gap-2 font-semibold">
+          <input type="checkbox" aria-label="Som alto de pedido novo neste aparelho" checked={on} onChange={(e) => setOrderSoundOn(e.target.checked)} className="h-6 w-6 accent-[var(--accent)]" />
+          {on ? "Som ligado neste aparelho" : "Som silenciado neste aparelho"}
+        </label>
+        <button type="button" className={btnPrimary} onClick={() => { testOrderSound(); setTested(true); }}><Volume2 size={16} /> Testar som</button>
+        {on && <button type="button" className={btnGhost} onClick={() => setOrderSoundOn(false)}><BellOff size={15} /> Silenciar</button>}
+      </div>
+      {tested && <p role="status" className="mt-2 text-sm font-semibold text-red-900">Ouviu a sirene? É esse som que repete quando chega pedido. Se não ouviu, aumente o volume do aparelho e toque em Testar som de novo.</p>}
+    </div>
+  );
+}
+
 function OptionalFeaturesSettings({ store }: { store: Store }) {
   const queryClient = useQueryClient();
   const f0 = store.optionalFeatures;
@@ -4853,6 +5015,7 @@ function OptionalFeaturesSettings({ store }: { store: Store }) {
         <div><label htmlFor="opt-night-value" className={labelCls}>Valor adicional (R$)</label><input id="opt-night-value" className={inputCls} value={nightValue} onChange={(e) => setNightValue(e.target.value)} inputMode="decimal" placeholder="Ex.: 3,00" /></div>
       </div>}
       {group("Painel e operação")}
+      <OrderSoundSettings />
       {row("Aceitar novos pedidos automaticamente", "Pedido novo já cai em preparação, sem precisar aceitar.", f.autoAcceptOrders, (v) => set("autoAcceptOrders", v))}
       {row("Aceitar automaticamente pedidos iFood", "Vale quando a integração iFood estiver conectada (preferência salva).", autoAcceptIfood, setAutoAcceptIfood)}
       {row("Tempo de preparo (cronômetro)", "Mostra o tempo correndo nos pedidos em preparação.", f.prepTimer, (v) => set("prepTimer", v))}
