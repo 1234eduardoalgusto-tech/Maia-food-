@@ -2637,6 +2637,48 @@ export function SaudeGeralSection() {
   );
 }
 
+/**
+ * Aviso de mensalidade no painel (pedido do Eduardo, 2026-12-13): o lojista
+ * vê no painel que a mensalidade está para vencer dia 10, com o valor e o
+ * botão para Suporte > Pagamento Mensalidade. Dias 11-12 viram aviso de
+ * tolerância; do dia 13 em diante, o aviso de loja bloqueada. Sem fatura
+ * em aberto (paga ou faixa grátis), nenhum banner aparece.
+ */
+function MensalidadeBanner({ storeId, onOpen }: { storeId: number; onOpen: () => void }) {
+  const q = useQuery({
+    queryKey: ["mensalidade-notice", storeId],
+    queryFn: () => api.getMensalidadeNotice({ storeId }),
+    refetchInterval: 60_000,
+  });
+  const notice = q.data;
+  if (!notice || notice.phase === "nenhuma") return null;
+  const due = notice.dueDate ? new Date(`${notice.dueDate}T12:00:00`) : null;
+  const dueDay = due ? due.getDate() : 10;
+  const toleranceEndDay = due ? new Date(due.getFullYear(), due.getMonth(), due.getDate() + 2).getDate() : 12;
+  const extra = notice.openCount > 1 ? ` (${notice.openCount} faturas em aberto, ${fmt(notice.totalAmountCents)} no total)` : "";
+  // Quadradinho VERMELHO bem visível no topo do painel (especificação do
+  // Eduardo, 2026-12-13), tocável inteiro: leva para Suporte > Pagamento
+  // Mensalidade. Sem fatura em aberto, nada aparece (phase "nenhuma" acima).
+  const text = notice.phase === "bloqueado"
+    ? `⚠️ Loja bloqueada por mensalidade vencida — venceu dia ${dueDay} (${fmt(notice.amountCents)})${extra}. Toque para pagar e liberar.`
+    : notice.phase === "tolerancia"
+      ? `⚠️ Sua mensalidade venceu dia ${dueDay} (${fmt(notice.amountCents)})${extra} — tolerância até dia ${toleranceEndDay}, depois bloqueia. Toque para pagar.`
+      : `⚠️ Sua mensalidade está para vencer — vencimento dia ${dueDay} (${fmt(notice.amountCents)})${extra}. Toque para pagar.`;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      role={notice.phase === "vence" ? "status" : "alert"}
+      aria-label={`${text} Abrir Pagamento Mensalidade.`}
+      className="mt-4 flex w-full items-center gap-3 rounded-2xl border-2 border-red-700 bg-red-600 p-4 text-left text-white shadow-sm"
+    >
+      <Wallet size={24} className="shrink-0" />
+      <span className="min-w-0 flex-1 font-display font-black leading-snug">{text}</span>
+      <span className="shrink-0 rounded-xl bg-white px-3 py-2 font-display text-sm font-black text-red-700">Pagar</span>
+    </button>
+  );
+}
+
 function PainelView({
   storeId,
   stores,
@@ -2694,6 +2736,10 @@ function PainelView({
           <p className="font-display font-black">{store.approvalStatus === "aguardando" ? "Sua loja está aguardando aprovação do Maia Food" : store.approvalStatus === "recusada" ? "Sua loja foi recusada pelo Maia Food" : "Sua loja está suspensa no marketplace"}</p>
           <p className="mt-1 text-sm text-[#5c6b62]">Você já pode montar o cardápio e as configurações aqui no painel. A loja só aparece no marketplace e recebe pedidos de clientes depois de aprovada pelo administrador.{store.approvalReason ? ` Motivo: ${store.approvalReason}` : ""}</p>
         </div>
+      )}
+
+      {screen !== "mensalidade" && (
+        <MensalidadeBanner storeId={storeId} onOpen={() => go("mensalidade")} />
       )}
 
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-[#e7e7e0] bg-white pb-safe" aria-label="Navegação inferior do painel">

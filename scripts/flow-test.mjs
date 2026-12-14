@@ -592,6 +592,33 @@ await check("mensalidade: tolerância dias 11-12 aberta, 00:00 do dia 13 bloquei
   return "dia 12 aberta, dia 13 bloqueada, assinatura errada recusada, pendente não liberou, order processed desbloqueou e pedido voltou";
 });
 
+await check("mensalidade: aviso no painel — sem fatura sem banner, vence, tolerância 11-12, bloqueado dia 13, paga some", async () => {
+  const fmtDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const today = new Date();
+  const shift = (days) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
+  const loja = await call("createStore", { name: "Loja Aviso Mensalidade", email: `aviso-mens-${stamp}@exemplo.com`, taxId: "77788899900", whatsapp: `43911${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  // sem fatura (faixa grátis): nenhum banner
+  let notice = await call("getMensalidadeNotice", { storeId: loja.id });
+  if (notice.phase !== "nenhuma" || notice.invoiceId !== null || notice.openCount !== 0) throw new Error(`sem fatura tinha que ser nenhuma: ${JSON.stringify(notice)}`);
+  // fatura em aberto vencendo amanhã: aviso "vence dia X" com valor
+  const inv = await call("saveInvoice", { adminToken, id: null, storeId: loja.id, dueDate: fmtDate(shift(1)), amountCents: 6000, status: "aberto", pixCode: "" });
+  notice = await call("getMensalidadeNotice", { storeId: loja.id });
+  if (notice.phase !== "vence" || notice.invoiceId !== inv.id || notice.amountCents !== 6000 || notice.dueDate !== fmtDate(shift(1)) || notice.blocked) throw new Error(`fase vence errada: ${JSON.stringify(notice)}`);
+  // venceu ontem = hoje é dia 11 (tolerância): aviso de tolerância, sem bloquear
+  await call("saveInvoice", { adminToken, id: inv.id, storeId: loja.id, dueDate: fmtDate(shift(-1)), amountCents: 6000, status: "aberto", pixCode: "" });
+  notice = await call("getMensalidadeNotice", { storeId: loja.id });
+  if (notice.phase !== "tolerancia" || notice.blocked) throw new Error(`fase tolerancia errada: ${JSON.stringify(notice)}`);
+  // venceu há 3 dias = hoje é dia 13: bloqueado
+  await call("saveInvoice", { adminToken, id: inv.id, storeId: loja.id, dueDate: fmtDate(shift(-3)), amountCents: 6000, status: "aberto", pixCode: "" });
+  notice = await call("getMensalidadeNotice", { storeId: loja.id });
+  if (notice.phase !== "bloqueado" || !notice.blocked) throw new Error(`fase bloqueado errada: ${JSON.stringify(notice)}`);
+  // pagou: banner some e desbloqueia
+  await call("saveInvoice", { adminToken, id: inv.id, storeId: loja.id, dueDate: fmtDate(shift(-3)), amountCents: 6000, status: "pago", pixCode: "" });
+  notice = await call("getMensalidadeNotice", { storeId: loja.id });
+  if (notice.phase !== "nenhuma" || notice.blocked || notice.openCount !== 0) throw new Error(`paga tinha que sumir o banner: ${JSON.stringify(notice)}`);
+  return "nenhuma -> vence R$ 60 -> tolerancia -> bloqueado -> paga nenhuma";
+});
+
 await check("tipos de pedido: só delivery recusa retirada (cliente, PDV) e exige um ligado", async () => {
   const indicatedId = globalThis.__indicatedId;
   const menu0 = await call("getMenu", { storeId: indicatedId });

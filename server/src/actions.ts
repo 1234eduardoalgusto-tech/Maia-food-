@@ -224,6 +224,22 @@ export function invoiceDisplayStatus(inv: { dueDate: string; status: string }, n
   return "aberto";
 }
 
+/**
+ * Fase do aviso de mensalidade no painel da loja (pedido do Eduardo,
+ * 2026-12-13: o lojista tem que ver no painel que a mensalidade está para
+ * vencer dia 10, sem precisar abrir Suporte > Pagamento Mensalidade):
+ * - "vence": fatura em aberto até o fim do dia do vencimento (dia 10);
+ * - "tolerancia": dias 11 e 12, loja ainda aberta;
+ * - "bloqueado": a partir de 00:00 do dia 13 (bloqueio que já existe);
+ * - "nenhuma": sem fatura em aberto (paga ou faixa grátis) — sem banner.
+ */
+export type MensalidadeNoticePhase = "nenhuma" | "vence" | "tolerancia" | "bloqueado";
+export function mensalidadeNoticePhase(inv: { dueDate: string; status: string } | null, now: Date): MensalidadeNoticePhase {
+  if (!inv || inv.status === "pago") return "nenhuma";
+  if (isInvoiceBlockingAt(inv.dueDate, inv.status, now)) return "bloqueado";
+  return invoiceDisplayStatus(inv, now) === "atrasado" ? "tolerancia" : "vence";
+}
+
 /** PIX copia e cola estático (BR Code) para o fallback manual. */
 function crc16Ccitt(payload: string): string {
   let crc = 0xffff;
@@ -4108,6 +4124,48 @@ export const Actions = {
         invoices: rows.map((r) => invoiceShapeOut(r, now)), blocked,
         providerConfigured: provider.configured, providerLabel: provider.label, warning,
         financeWhatsapp: await platformSetting(db, "finance_whatsapp"),
+      };
+    },
+  }),
+
+  getMensalidadeNotice: defineAction({
+    description: "Aviso de mensalidade no painel da loja: garante a fatura do último mês fechado (para o aviso aparecer antes do vencimento, sem o lojista precisar abrir a tela de pagamento) e devolve a fase da fatura em aberto mais antiga — vence (até dia 10), tolerancia (dias 11-12), bloqueado (00:00 do dia 13) ou nenhuma (sem fatura em aberto, sem banner) — com valor e vencimento.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      phase: z.enum(["nenhuma", "vence", "tolerancia", "bloqueado"]),
+      invoiceId: z.number().nullable(), dueDate: z.string(),
+      amountCents: z.number(), openCount: z.number(), totalAmountCents: z.number(),
+      blocked: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const now = billingNow();
+      // Mesma garantia da tela de pagamento: a fatura do mês fechado nasce
+      // sozinha. Sem isso o banner só apareceria para quem já abriu
+      // Suporte > Pagamento Mensalidade — justamente quem não precisa do aviso.
+      const prev = shiftMonth(now.getFullYear(), now.getMonth() + 1, -1);
+      const referenceMonth = `${prev.year}-${String(prev.month).padStart(2, "0")}`;
+      try {
+        await ensureMonthlyInvoice(db, args.storeId, referenceMonth);
+      } catch {
+        // Falha ao gerar (provedor fora do ar etc.) não pode quebrar o
+        // painel: o aviso usa as faturas que já existem.
+      }
+      const { blocked } = await refreshBillingBlock(db, args.storeId, now);
+      const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
+      const open = rows
+        .filter((i) => i.status !== "pago")
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id - b.id);
+      const next = open[0] ?? null;
+      return {
+        phase: mensalidadeNoticePhase(next, now),
+        invoiceId: next?.id ?? null,
+        dueDate: next?.dueDate ?? "",
+        amountCents: next?.amountCents ?? 0,
+        openCount: open.length,
+        totalAmountCents: open.reduce((s, i) => s + i.amountCents, 0),
+        blocked,
       };
     },
   }),
