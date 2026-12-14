@@ -2163,7 +2163,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
           {store!.description && <p className="mt-1 max-w-xl text-[var(--dim)]">{store!.description}</p>}
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--dim)]">
             {store!.address && !feat?.hideAddress && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {store!.address}</span>}
-            {store!.hours && <span className="inline-flex items-center gap-1"><Clock size={14} /> {store!.hours}</span>}
+            {(store!.hours || store!.hoursLabel) && <span className="inline-flex items-center gap-1"><Clock size={14} /> {store!.hours || store!.hoursLabel}</span>}
             {acceptsDelivery && feat?.showDeliveryFee !== false && <span className="inline-flex items-center gap-1"><Bike size={14} /> Entrega {feat?.freeDelivery || store!.deliveryFeeCents === 0 ? "grátis" : fmt(store!.deliveryFeeCents)}</span>}
             {acceptsPickup && <span className="inline-flex items-center gap-1">Retirada na loja</span>}
             {!acceptsPickup && <span className="inline-flex items-center gap-1 font-semibold">Somente delivery</span>}
@@ -2192,7 +2192,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
 
       {(!store!.isOpen || !store!.onlineOpen) && store!.approvalStatus === "aprovada" && (
         <p className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-800 dark:bg-red-950 dark:text-red-200">
-          Esta loja não está recebendo pedidos pelo MaiaFood agora.{store!.isOpen && !store!.onlineOpen ? " Mesa e retirada continuam na loja." : " Volte no horário de funcionamento."}
+          Esta loja não está recebendo pedidos pelo MaiaFood agora.{store!.hoursOpen === false && store!.manualIsOpen ? ` Fora do horário de funcionamento${store!.hoursLabel ? ` (${store!.hoursLabel})` : ""}.` : store!.isOpen && !store!.onlineOpen ? " Mesa e retirada continuam na loja." : " Volte no horário de funcionamento."}
         </p>
       )}
       {store!.isOpen && store!.onlineOpen && !store!.deliveryOpen && store!.approvalStatus === "aprovada" && (
@@ -2911,6 +2911,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
           <span className={`rounded-full px-2.5 py-1 ${store.ifoodOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>iFood {store.ifoodOpen ? "aberto" : "fechado"}{store.ifoodStatus !== "conectado" ? " (não conectado)" : ""}</span>
         </div>
       </div>
+      {store.hoursOpen === false && store.manualIsOpen && <p role="status" className="rounded-xl bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">Fora do horário de funcionamento{store.hoursLabel ? ` (${store.hoursLabel})` : ""} — o cliente não pede pelo cardápio agora; abre sozinho no horário. O PDV manual continua lançando.</p>}
       {msg && <p role="alert" className="text-sm font-semibold text-red-600">{msg}</p>}
       {okMsg && !msg && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{okMsg}</p>}
       {copyMsg && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{copyMsg}</p>}
@@ -3851,7 +3852,7 @@ function ImpressorasTab({ store }: { store: Store }) {
   const save = useMutation({
     mutationFn: async () => api.updateStoreSettingsFull({
       storeId: store.id, name: store.name, description: store.description, whatsapp: store.whatsapp, email: store.email, taxId: store.taxId, address: store.address, hours: store.hours,
-      deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
+      deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.manualIsOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
       prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
       autoPrint, printerName: (settings.connection === "usb" ? settings.usbName : settings.connection === "rede" && settings.networkHost ? `Rede ${settings.networkHost}:${settings.networkPort}` : settings.btName || printerName).trim(), openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
       loyaltyEnabled: store.loyaltyEnabled, cashbackPercent: store.cashbackPercent,
@@ -6686,7 +6687,7 @@ function OptionalFeaturesSettings({ store }: { store: Store }) {
       } });
       await api.updateStoreSettingsFull({
         storeId: store.id, name: store.name, description: store.description, whatsapp: store.whatsapp, email: store.email, taxId: store.taxId, address: store.address, hours: store.hours,
-        deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
+        deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.manualIsOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
         prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
         autoPrint, printerName: store.printerName, openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
         loyaltyEnabled, cashbackPercent: store.cashbackPercent, acceptsDelivery: store.acceptsDelivery ?? true, acceptsPickup,
@@ -6764,6 +6765,87 @@ function OptionalFeaturesSettings({ store }: { store: Store }) {
   );
 }
 
+/** Editor de horários estilo iFood: interruptor por dia, vários intervalos
+ * por dia (ex.: 00:00–03:00 e 19:00–23:00) e ajustes rápidos. Intervalo
+ * com fim menor que o início (18:00–03:00) vira a madrugada no servidor.
+ * Serializa para o mesmo formato de sempre: { Segunda: "18:00–03:00", ... }. */
+const HOURS_DAYS = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
+type HourRange = { start: string; end: string };
+type DayHours = { enabled: boolean; ranges: HourRange[] };
+function parseDayHours(value: string | undefined): DayHours {
+  const v = (value ?? "").trim();
+  if (!v || /^fechad[oa]$/i.test(v)) return { enabled: false, ranges: [{ start: "18:00", end: "23:00" }] };
+  const ranges: HourRange[] = [];
+  for (const part of v.split(/[;,]/)) {
+    const m = part.trim().match(/(\d{1,2}):(\d{2})\s*(?:–|—|-|às|as|a)\s*(\d{1,2}):(\d{2})/i);
+    if (m) ranges.push({ start: `${m[1]!.padStart(2, "0")}:${m[2]}`, end: `${m[3]!.padStart(2, "0")}:${m[4]}` });
+  }
+  return { enabled: ranges.length > 0, ranges: ranges.length ? ranges : [{ start: "18:00", end: "23:00" }] };
+}
+function OpeningHoursEditor({ value, onChange }: { value: Record<string, string>; onChange: (v: Record<string, string>) => void }) {
+  const [days, setDays] = useState<Record<string, DayHours>>(() => Object.fromEntries(HOURS_DAYS.map((d) => [d, parseDayHours(value[d])])));
+  const emit = (next: Record<string, DayHours>) => {
+    setDays(next);
+    const out: Record<string, string> = {};
+    for (const d of HOURS_DAYS) {
+      const day = next[d]!;
+      out[d] = day.enabled && day.ranges.length ? day.ranges.map((r) => `${r.start}–${r.end}`).join(", ") : "Fechado";
+    }
+    onChange(out);
+  };
+  const setDay = (d: string, day: DayHours) => emit({ ...days, [d]: day });
+  const quick = (ranges: HourRange[]) => emit(Object.fromEntries(HOURS_DAYS.map((d) => [d, { enabled: true, ranges: ranges.map((r) => ({ ...r })) }])));
+  const quickBtn = "rounded-full border border-[var(--border)] bg-white px-3 py-1.5 text-sm font-bold";
+  const overnight = (r: HourRange) => r.end !== "00:00" && r.end <= r.start && !(r.start === "00:00" && r.end === "00:00");
+  return (
+    <div className="space-y-3">
+      <div className="rounded-2xl border border-[var(--border)] bg-white p-3">
+        <p className="text-sm font-bold">Ajustes rápidos <span className="font-normal text-[var(--dim)]">(aplicam em todos os dias — depois ajuste dia a dia)</span></p>
+        <div className="mt-2 flex flex-wrap gap-2">
+          <button type="button" className={quickBtn} onClick={() => quick([{ start: "00:00", end: "00:00" }])}>24 horas</button>
+          <button type="button" className={quickBtn} onClick={() => quick([{ start: "11:00", end: "14:00" }])}>Almoço 11:00–14:00</button>
+          <button type="button" className={quickBtn} onClick={() => quick([{ start: "18:00", end: "23:00" }])}>Janta 18:00–23:00</button>
+          <button type="button" className={quickBtn} onClick={() => quick([{ start: "18:00", end: "03:00" }])}>Até 3h da manhã 18:00–03:00</button>
+          <button type="button" className={quickBtn} onClick={() => { setDays(Object.fromEntries(HOURS_DAYS.map((d) => [d, { enabled: false, ranges: [{ start: "18:00", end: "23:00" }] }]))); onChange({}); }}>Limpar (abrir/fechar manual)</button>
+        </div>
+        <p className="mt-2 text-xs text-[var(--dim)]">Pode virar a madrugada num intervalo só (18:00–03:00 fecha às 3h do dia seguinte) ou quebrar em dois (00:00–03:00 e 19:00–23:00). Fora do horário, o cliente não consegue pedir pelo cardápio; o PDV manual continua.</p>
+      </div>
+      {HOURS_DAYS.map((d) => {
+        const day = days[d]!;
+        return (
+          <div key={d} className="rounded-2xl border border-[var(--border)] bg-white p-3">
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-display font-black">{d}</span>
+              <label className="flex cursor-pointer items-center gap-2 text-sm font-bold">
+                {day.enabled ? "Aberto" : "Fechado"}
+                <input type="checkbox" aria-label={`${d} aberto`} checked={day.enabled} onChange={(e) => setDay(d, { ...day, enabled: e.target.checked })} className="h-6 w-6 accent-emerald-600" />
+              </label>
+            </div>
+            {day.enabled && (
+              <div className="mt-2 space-y-2">
+                {day.ranges.map((r, i) => (
+                  <div key={i}>
+                    <div className="flex items-center gap-2">
+                      <input type="time" aria-label={`${d} intervalo ${i + 1} abre`} className={`${inputCls} flex-1`} value={r.start} onChange={(e) => setDay(d, { ...day, ranges: day.ranges.map((x, j) => j === i ? { ...x, start: e.target.value || "00:00" } : x) })} />
+                      <span className="font-bold text-[var(--dim)]">até</span>
+                      <input type="time" aria-label={`${d} intervalo ${i + 1} fecha`} className={`${inputCls} flex-1`} value={r.end} onChange={(e) => setDay(d, { ...day, ranges: day.ranges.map((x, j) => j === i ? { ...x, end: e.target.value || "00:00" } : x) })} />
+                      <button type="button" aria-label={`Excluir intervalo ${i + 1} de ${d}`} disabled={day.ranges.length <= 1} onClick={() => setDay(d, { ...day, ranges: day.ranges.filter((_, j) => j !== i) })} className="shrink-0 rounded-xl border border-[var(--border)] p-2.5 text-red-600 disabled:opacity-30"><Trash2 size={18} /></button>
+                    </div>
+                    {r.start === "00:00" && r.end === "00:00" && <p className="mt-1 text-xs font-semibold text-emerald-700">24 horas neste dia.</p>}
+                    {overnight(r) && <p className="mt-1 text-xs font-semibold text-amber-700">Vira a madrugada: fecha às {r.end} do dia seguinte.</p>}
+                    {r.start === r.end && r.start !== "00:00" && <p className="mt-1 text-xs font-semibold text-red-600">Abre e fecha na mesma hora — ajuste o intervalo (24 horas é 00:00–00:00).</p>}
+                  </div>
+                ))}
+                <button type="button" onClick={() => setDay(d, { ...day, ranges: [...day.ranges, { start: "19:00", end: "23:00" }] })} className="inline-flex items-center gap-1.5 rounded-full border border-[var(--border)] bg-white px-3 py-1.5 text-sm font-bold"><Plus size={16} /> Adicionar intervalo</button>
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavigate?: (s: PanelScreen) => void; sub: ConfigSub | null; setSub: (s: ConfigSub | null) => void }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(store.name);
@@ -6776,7 +6858,7 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
   const [hours, setHours] = useState(store.hours);
   const [fee, setFee] = useState((store.deliveryFeeCents / 100).toFixed(2).replace(".", ","));
   const [minOrder, setMinOrder] = useState((store.minOrderCents / 100).toFixed(2).replace(".", ","));
-  const [isOpen, setIsOpen] = useState(store.isOpen);
+  const [isOpen, setIsOpen] = useState(store.manualIsOpen);
   const [pixKey, setPixKey] = useState(store.pixKey);
   const [paymentMethods, setPaymentMethods] = useState(store.paymentMethods);
   const [prepTime, setPrepTime] = useState(String(store.prepTimeMin));
@@ -6790,7 +6872,6 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
   const [acceptsDelivery, setAcceptsDelivery] = useState(store.acceptsDelivery ?? true);
   const [acceptsPickup, setAcceptsPickup] = useState(store.acceptsPickup ?? true);
   const [cashbackPercent, setCashbackPercent] = useState(String(store.cashbackPercent));
-  const DAYS = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
   const initHours: Record<string, string> = (() => { try { return store.openingHoursJson ? JSON.parse(store.openingHoursJson) : {}; } catch { return {}; } })();
   const [weekHours, setWeekHours] = useState<Record<string, string>>(initHours);
   const [saved, setSaved] = useState(false);
@@ -6897,9 +6978,8 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
         </div>)}
         {sub === "motoboys" && <MotoboysSettings store={store} />}
         {sub === "horarios" && (<>
-          <div><label htmlFor="set-hours" className={labelCls}>Horário resumido (texto do cardápio)</label><input id="set-hours" {...FIELDS.updateStoreSettingsFull.hours} className={inputCls} value={hours} onChange={(e) => setHours(e.target.value)} placeholder="Ex.: Ter a Dom, das 18h às 23h" /></div>
-          <p className="text-sm text-[var(--dim)]">Horário por dia — ex.: 18:00–23:00. Deixe vazio ou escreva “Fechado” nos dias sem atendimento.</p>
-          {DAYS.map((d) => (<div key={d} className="flex items-center gap-3"><label htmlFor={`wh-${d}`} className="w-24 text-sm font-semibold">{d}</label><input id={`wh-${d}`} aria-label={`Horário de ${d}`} className={inputCls} value={weekHours[d] ?? ""} onChange={(e) => setWeekHours((prev) => ({ ...prev, [d]: e.target.value }))} placeholder="18:00–23:00 ou Fechado" /></div>))}
+          <div><label htmlFor="set-hours" className={labelCls}>Horário resumido (texto do cardápio)</label><input id="set-hours" {...FIELDS.updateStoreSettingsFull.hours} className={inputCls} value={hours} onChange={(e) => setHours(e.target.value)} placeholder="Ex.: Ter a Dom, das 18h às 3h da manhã (vazio = usa os horários abaixo)" /></div>
+          <OpeningHoursEditor value={weekHours} onChange={setWeekHours} />
           <div><label htmlFor="set-pause" className={labelCls}>Pausa programada</label><input id="set-pause" {...FIELDS.updateStoreSettingsFull.scheduledPause} className={inputCls} value={scheduledPause} onChange={(e) => setScheduledPause(e.target.value)} placeholder="Ex.: Pausar dia 25/12 o dia todo; ou 14h–15h almoço da equipe" /></div>
         </>)}
         {sub === "agendamento" && (<>
@@ -10334,7 +10414,7 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
   const saveProfile = useMutation({
     mutationFn: async () => api.updateStoreSettingsFull({
       storeId: store.id, name: name.trim(), description: description.trim(), segment, whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: store.hours,
-      deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
+      deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.manualIsOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
       prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
       autoPrint: store.autoPrint, printerName: store.printerName, openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
       loyaltyEnabled: store.loyaltyEnabled, cashbackPercent: store.cashbackPercent,

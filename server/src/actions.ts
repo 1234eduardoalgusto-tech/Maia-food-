@@ -717,24 +717,150 @@ const optionalFeaturesShape = z.object({
   nightSurchargeCents: z.number(), observationsLabel: z.string(),
 });
 
+/* -------- Horários de funcionamento (pode virar a madrugada) --------
+ * Configurações > Horários de Funcionamento guarda um texto por dia
+ * ("18:00–03:00", "Fechado" ou vazio) em opening_hours_json. Fim menor
+ * que o início = turno que vira a madrugada: sexta 18:00–03:00 mantém a
+ * loja aberta sábado 00:00–03:00 (madrugada do turno de sexta) e fecha
+ * às 03:00, mesmo que sábado esteja "Fechado". O relógio é sempre o de
+ * São Paulo (America/Sao_Paulo), não o do servidor (Railway roda em UTC).
+ * Sem nenhum dia preenchido, horário não manda em nada: vale só o
+ * interruptor manual Aberto/Fechado, como antes. Com horário preenchido,
+ * fora dele a loja fecha para o cliente (cardápio online, Atendimento IA
+ * e iFood); o PDV manual do lojista continua lançando (ele está na loja). */
+export const OPENING_DAY_NAMES = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"] as const;
+const OPENING_DAY_SHORT = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"] as const;
+
+type DayRange = { start: number; end: number };
+/** "18:00–03:00" / "18h-3h" / "18:00 às 03:00" -> minutos; null = inválido. */
+export function parseDayRange(text: string): DayRange | null {
+  const m = text.trim().toLowerCase().match(/^(\d{1,2})(?:[:h](\d{2})?)?\s*(?:–|—|-|às|as|a)\s*(\d{1,2})(?:[:h](\d{2})?)?$/);
+  if (!m) return null;
+  const start = Number(m[1]) * 60 + Number(m[2] ?? 0);
+  const end = Number(m[3]) * 60 + Number(m[4] ?? 0);
+  if (Number(m[1]) > 23 || Number(m[3]) > 24 || Number(m[2] ?? 0) > 59 || Number(m[4] ?? 0) > 59) return null;
+  if (end > 24 * 60 || (Number(m[3]) === 24 && Number(m[4] ?? 0) > 0)) return null;
+  if (start === end && start !== 0) return null; // 24 horas é 00:00–00:00
+  return { start, end };
+}
+const fmtMinutes = (min: number) => `${String(Math.floor(min / 60) % 24).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+
+/** Lê o JSON de horários: dia -> faixas (vazio = sem atendimento no dia).
+ * configured=false quando nenhum dia foi preenchido (horário não manda). */
+export function parseOpeningHours(json: string | null | undefined): { configured: boolean; byDay: DayRange[][] } {
+  const byDay: DayRange[][] = OPENING_DAY_NAMES.map(() => []);
+  let configured = false;
+  let raw: Record<string, unknown> = {};
+  try { raw = json ? JSON.parse(json) : {}; } catch { raw = {}; }
+  OPENING_DAY_NAMES.forEach((day, idx) => {
+    const value = typeof raw[day] === "string" ? (raw[day] as string).trim() : "";
+    if (!value) return;
+    configured = true;
+    if (/^fechad[oa]$/i.test(value)) return;
+    for (const part of value.split(/[;,]/)) {
+      const range = parseDayRange(part);
+      if (range) byDay[idx]!.push(range);
+    }
+  });
+  return { configured, byDay };
+}
+
+/** Valida e normaliza o que o lojista digitou; erro claro em pt-BR. */
+export function normalizeOpeningHoursJson(json: string): string {
+  let raw: Record<string, unknown> = {};
+  try { raw = json ? JSON.parse(json) : {}; } catch { throw new Error("Horários de funcionamento inválidos — confira os dias e salve de novo."); }
+  const out: Record<string, string> = {};
+  for (const day of OPENING_DAY_NAMES) {
+    const value = typeof raw[day] === "string" ? (raw[day] as string).trim() : "";
+    if (!value) continue;
+    if (/^fechad[oa]$/i.test(value)) { out[day] = "Fechado"; continue; }
+    const parts = value.split(/[;,]/).map((p) => p.trim()).filter(Boolean);
+    const ranges = parts.map((p) => parseDayRange(p));
+    if (parts.length === 0 || ranges.some((r) => r === null)) {
+      throw new Error(`Horário de ${day} inválido: use 18:00–03:00 (pode virar a madrugada, fechando às 3h da manhã) ou "Fechado".`);
+    }
+    out[day] = ranges.map((r) => `${fmtMinutes(r!.start)}–${fmtMinutes(r!.end)}`).join(", ");
+  }
+  return JSON.stringify(out);
+}
+
+/** Resumo legível para o cardápio: "Seg a Dom: 18:00–03:00". */
+export function openingHoursLabel(json: string | null | undefined): string {
+  const { configured, byDay } = parseOpeningHours(json);
+  if (!configured) return "";
+  const textOf = (idx: number) => byDay[idx]!.length ? byDay[idx]!.map((r) => `${fmtMinutes(r.start)}–${fmtMinutes(r.end)}`).join(", ") : "fechado";
+  const order = [1, 2, 3, 4, 5, 6, 0]; // Segunda..Domingo
+  const groups: { from: number; to: number; text: string }[] = [];
+  for (const idx of order) {
+    const text = textOf(idx);
+    const last = groups[groups.length - 1];
+    if (last && last.text === text) last.to = idx;
+    else groups.push({ from: idx, to: idx, text });
+  }
+  return groups.map((g) => `${g.from === g.to ? OPENING_DAY_SHORT[g.from] : `${OPENING_DAY_SHORT[g.from]} a ${OPENING_DAY_SHORT[g.to]}`}: ${g.text}`).join(" · ");
+}
+
+/** Dia da semana (0=Domingo) e minuto do dia no fuso de São Paulo. */
+export function saoPauloNowParts(now: Date): { day: number; minutes: number } {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", weekday: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(now);
+  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  const day = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(get("weekday"));
+  return { day: day < 0 ? now.getDay() : day, minutes: (Number(get("hour")) % 24) * 60 + Number(get("minute")) };
+}
+
+/** A loja está dentro do horário agora? null = sem horário configurado. */
+export function openingHoursOpenNow(json: string | null | undefined, now: Date): boolean | null {
+  const { configured, byDay } = parseOpeningHours(json);
+  if (!configured) return null;
+  const { day, minutes } = saoPauloNowParts(now);
+  // Turno de hoje: faixa normal cobre start<=agora<end; faixa que vira a
+  // madrugada (end<=start) cobre do início até a meia-noite de hoje.
+  for (const r of byDay[day]!) {
+    if (r.start === r.end) return true; // 00:00–00:00 = 24 horas
+    if (r.end > r.start ? minutes >= r.start && minutes < r.end : minutes >= r.start) return true;
+  }
+  // Madrugada do turno de ontem: ontem 18:00–03:00 cobre hoje até 03:00.
+  const yesterday = (day + 6) % 7;
+  for (const r of byDay[yesterday]!) {
+    if (r.end <= r.start && r.start !== r.end && minutes < r.end) return true;
+  }
+  return false;
+}
+
 /** Canais efetivos da loja agora, já aplicando o fechamento agendado
- * (Agendar Fechamento no topo do painel): dentro da janela, o alcance
- * escolhido fecha de verdade; fora dela, valem os interruptores manuais. */
-export function effectiveChannels(row: typeof schema.stores.$inferSelect, now = new Date()) {
-  let isOpen = row.isOpen;
+ * (Agendar Fechamento no topo do painel) e o horário de funcionamento:
+ * dentro da janela/horário, fecha de verdade; fora, valem os manuais. */
+export function effectiveChannels(row: typeof schema.stores.$inferSelect, now = billingNow()) {
+  const manualIsOpen = row.isOpen;
   let deliveryOpen = row.deliveryOpen ?? true;
   let onlineOpen = row.onlineOpen ?? true;
   let ifoodOpen = row.ifoodOpen ?? true;
   const closeAt = row.scheduledCloseAt ? new Date(row.scheduledCloseAt) : null;
   const reopenAt = row.scheduledReopenAt ? new Date(row.scheduledReopenAt) : null;
   const scheduledCloseActive = Boolean(closeAt && !Number.isNaN(closeAt.getTime()) && now >= closeAt && (!reopenAt || Number.isNaN(reopenAt.getTime()) || now < reopenAt));
+  let scheduledAllClosed = false;
   if (scheduledCloseActive) {
     const scope = row.scheduledCloseScope ?? "tudo";
-    if (scope === "tudo") { isOpen = false; deliveryOpen = false; onlineOpen = false; ifoodOpen = false; }
+    if (scope === "tudo") { scheduledAllClosed = true; deliveryOpen = false; onlineOpen = false; ifoodOpen = false; }
     else if (scope === "delivery") deliveryOpen = false;
     else { onlineOpen = false; ifoodOpen = false; }
   }
-  return { isOpen, deliveryOpen, onlineOpen, ifoodOpen, scheduledCloseActive };
+  const hoursOpen = openingHoursOpenNow(row.openingHoursJson, now);
+  const isOpen = manualIsOpen && !scheduledAllClosed && hoursOpen !== false;
+  // PDV manual: só o Fechar Tudo (manual ou agendado) trava; fora do
+  // horário o lojista presente continua lançando pedido no balcão/mesa.
+  const pdvOpen = manualIsOpen && !scheduledAllClosed;
+  return { isOpen, manualIsOpen, pdvOpen, hoursOpen, deliveryOpen, onlineOpen, ifoodOpen, scheduledCloseActive };
+}
+
+/** Mensagem de loja fechada já dizendo se é fora do horário (com o resumo). */
+export function storeClosedMessage(row: typeof schema.stores.$inferSelect): string {
+  const channels = effectiveChannels(row);
+  if (channels.hoursOpen === false && channels.manualIsOpen) {
+    const label = openingHoursLabel(row.openingHoursJson);
+    return `A loja está fechada no momento — fora do horário de funcionamento${label ? ` (${label})` : ""}.`;
+  }
+  return "A loja está fechada no momento.";
 }
 
 const storeShape = z.object({
@@ -750,9 +876,12 @@ const storeShape = z.object({
   taxId: z.string(),
   address: z.string(),
   hours: z.string(),
+  hoursLabel: z.string(),
   deliveryFeeCents: z.number(),
   minOrderCents: z.number(),
   isOpen: z.boolean(),
+  manualIsOpen: z.boolean(),
+  hoursOpen: z.boolean().nullable(),
   plan: z.enum(["gratis", "essencial", "profissional", "sob_consulta", "basico", "completo"]),
   monthlyFeeCents: z.number(),
   subscriptionStatus: z.enum(["ativa", "pendente", "suspensa", "bloqueada"]),
@@ -976,9 +1105,12 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     taxId: row.taxId ?? "",
     address: row.address,
     hours: row.hours,
+    hoursLabel: openingHoursLabel(row.openingHoursJson),
     deliveryFeeCents: row.deliveryFeeCents,
     minOrderCents: row.minOrderCents,
     isOpen: channels.isOpen,
+    manualIsOpen: channels.manualIsOpen,
+    hoursOpen: channels.hoursOpen,
     plan: normalizedPlan as "gratis" | "essencial" | "profissional" | "sob_consulta",
     monthlyFeeCents: row.monthlyFeeCents,
     subscriptionStatus: billingBlocked && row.subscriptionStatus !== "suspensa" ? "bloqueada" as const : row.subscriptionStatus,
@@ -1533,7 +1665,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   if (orderType === "retirada" && !accepted.retirada) throw new Error("Esta loja trabalha só com entrega (delivery) — não tem retirada na loja. Informe o endereço de entrega.");
   if (orderType === "delivery" && !input.address.trim()) throw new Error("Informe o endereço de entrega para fechar o pedido.");
   const channels = effectiveChannels(store);
-  if (!channels.isOpen) throw new Error("A loja está fechada no momento.");
+  if (!channels.isOpen) throw new Error(storeClosedMessage(store));
   if (!channels.onlineOpen) throw new Error("A loja fechou o MaiaFood no momento — mesa e retirada continuam na loja.");
   if (orderType === "delivery" && !channels.deliveryOpen) throw new Error("O delivery está fechado no momento — mesa e retirada continuam funcionando.");
   let subtotal = 0;
@@ -2365,7 +2497,7 @@ export const Actions = {
       const store = await requireStore(db, args.storeId);
       if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Esta loja não está recebendo pedidos de clientes no momento (suspensa ou recusada pelo Maia Food).");
       await assertStoreCanReceiveOrders(db, store);
-      if (!effectiveChannels(store).isOpen) throw new Error("A loja está fechada no momento.");
+      if (!effectiveChannels(store).isOpen) throw new Error(storeClosedMessage(store));
       const result = await createOnlineOrder(db, store, args);
       ctx.invalidateQueries();
       return result;
@@ -3925,7 +4057,8 @@ export const Actions = {
       if ((args.orderType === "delivery" || args.orderType === "express") && !acceptedTypes.delivery) throw new Error("Esta loja não trabalha com entrega — desligue o Delivery em Configurações > Tipos de Pedido ou escolha Retirada/Mesa.");
       if (args.orderType === "retirada" && !acceptedTypes.retirada) throw new Error("Esta loja não aceita retirada — ela trabalha só com delivery. Ligue a Retirada em Configurações > Tipos de Pedido ou escolha Delivery.");
       const channels = effectiveChannels(store);
-      if (!channels.isOpen) throw new Error("A loja está fechada (Fechar Tudo) — toque em Abrir Tudo no Início do painel para lançar pedidos.");
+      if (!channels.pdvOpen) throw new Error("A loja está fechada (Fechar Tudo) — toque em Abrir Tudo no Início do painel para lançar pedidos.");
+      if ((args.source === "ifood" || args.source === "online") && channels.hoursOpen === false) throw new Error(storeClosedMessage(store));
       if (args.source === "ifood" && !channels.ifoodOpen) throw new Error("O iFood está fechado nesta loja (Fechar MaiaFood + iFood) — reabra no Início do painel.");
       if (args.source === "online" && !channels.onlineOpen) throw new Error("O MaiaFood está fechado nesta loja — reabra no Início do painel.");
       if ((args.orderType === "delivery" || args.orderType === "express") && !channels.deliveryOpen) throw new Error("O delivery está fechado — mesa e retirada continuam. Reabra o delivery no Início do painel para lançar entrega.");
@@ -4131,7 +4264,7 @@ export const Actions = {
         deliveryFeeCents: args.deliveryFeeCents, minOrderCents: args.minOrderCents, isOpen: args.isOpen,
         pixKey: args.pixKey, paymentMethods: args.paymentMethods, prepTimeMin: args.prepTimeMin, deliveryTimeMin: args.deliveryTimeMin,
         deliveryRadiusKm: args.deliveryRadiusKm, neighborhoodFees: args.neighborhoodFees, autoPrint: args.autoPrint, printerName: args.printerName,
-        openingHoursJson: args.openingHoursJson, scheduledPause: args.scheduledPause, loyaltyEnabled: args.loyaltyEnabled, cashbackPercent: args.cashbackPercent,
+        openingHoursJson: normalizeOpeningHoursJson(args.openingHoursJson), scheduledPause: args.scheduledPause, loyaltyEnabled: args.loyaltyEnabled, cashbackPercent: args.cashbackPercent,
         acceptsDelivery: nextAcceptsDelivery, acceptsPickup: nextAcceptsPickup,
       }).where(eq(schema.stores.id, args.storeId));
       if ((currentStore.paymentMethods ?? "") !== args.paymentMethods) {
@@ -6159,7 +6292,7 @@ export const Actions = {
         `8. RASCUNHO (campo draft): devolva SEMPRE o rascunho atualizado com tudo que já foi coletado (itens com itemId do cardápio, quantidades, opções pelos nomes exatos do cardápio, nome, endereço, tipo, pagamento, troco). Nunca coloque no rascunho item ou opção que não esteja no cardápio. Se o cliente desistir do pedido, devolva o rascunho vazio (linhas vazias e campos vazios).`,
         `9. Este atendimento funciona DENTRO do MaiaFood. Não prometa contato por WhatsApp automático: se o cliente quiser, ele pode chamar a loja no WhatsApp ${store.whatsapp || "(não informado)"}.`,
         store.aiHandoffRules?.trim() ? `REGRAS DO LOJISTA PARA CHAMAR ATENDIMENTO HUMANO (além das acima): ${store.aiHandoffRules.trim()}` : "",
-        `DADOS REAIS DA LOJA: nome=${store.name}; agora ela está ${store.isOpen ? "ABERTA" : "FECHADA"}; horário informado: ${store.hours || "(não informado)"}; endereço da loja: ${store.address || "(não informado)"}; taxa de entrega: ${fmtBRLServer(store.deliveryFeeCents)}; pedido mínimo: ${fmtBRLServer(store.minOrderCents)}; formas de pagamento aceitas: ${payMethods}; tempo de preparo estimado: ~${store.prepTimeMin} min; tempo de entrega estimado: ~${store.deliveryTimeMin} min. Cliente desta conversa: nome=${chat.customerName || "(não informado)"}, telefone=${chat.customerPhone || "(não informado)"}.`,
+        `DADOS REAIS DA LOJA: nome=${store.name}; agora ela está ${effectiveChannels(store).isOpen ? "ABERTA" : "FECHADA"}; horário de funcionamento: ${openingHoursLabel(store.openingHoursJson) || store.hours || "(não informado)"} (faixa que vira a madrugada, ex. 18:00–03:00, fica aberta até 3h da manhã do dia seguinte); endereço da loja: ${store.address || "(não informado)"}; taxa de entrega: ${fmtBRLServer(store.deliveryFeeCents)}; pedido mínimo: ${fmtBRLServer(store.minOrderCents)}; formas de pagamento aceitas: ${payMethods}; tempo de preparo estimado: ~${store.prepTimeMin} min; tempo de entrega estimado: ~${store.deliveryTimeMin} min. Cliente desta conversa: nome=${chat.customerName || "(não informado)"}, telefone=${chat.customerPhone || "(não informado)"}.`,
         menuContext,
         ordersContext,
         draftContext,

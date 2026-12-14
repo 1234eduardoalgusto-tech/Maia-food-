@@ -1262,6 +1262,41 @@ await check("topo do painel: Fechar Delivery/MaiaFood+iFood/Tudo e Agendar Fecha
 });
 
 
+await check("horarios: virando a madrugada fecha/abre de verdade no servidor", async () => {
+  const loja = await call("createStore", { name: "Loja Horario Teste", email: `hr-${stamp}@exemplo.com`, taxId: "99900100011", whatsapp: `43911${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Teste" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Item Horario", priceCents: 2000 });
+  const st0 = (await call("listStores", {})).stores.find((x) => x.id === loja.id);
+  const saveHours = (openingHoursJson) => call("updateStoreSettingsFull", { storeId: loja.id, name: st0.name, description: "", whatsapp: st0.whatsapp, email: st0.email, taxId: st0.taxId, address: "", hours: "", deliveryFeeCents: 0, minOrderCents: 0, isOpen: true, pixKey: "", paymentMethods: "Pix", prepTimeMin: 30, deliveryTimeMin: 45, deliveryRadiusKm: 5, neighborhoodFees: "", autoPrint: false, printerName: "", openingHoursJson, scheduledPause: "", loyaltyEnabled: false, cashbackPercent: 5 });
+  const storeNow = async () => (await call("listStores", {})).stores.find((x) => x.id === loja.id);
+  const DAYS = ["Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado", "Domingo"];
+  const fmt = (m) => `${String(Math.floor(((m % 1440) + 1440) % 1440 / 60)).padStart(2, "0")}:${String(((m % 60) + 60) % 60).padStart(2, "0")}`;
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "America/Sao_Paulo", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date());
+  const nowMin = (Number(parts.find((x) => x.type === "hour").value) % 24) * 60 + Number(parts.find((x) => x.type === "minute").value);
+  const allDays = (range) => JSON.stringify(Object.fromEntries(DAYS.map((d) => [d, range])));
+  const online = () => call("placeOrder", { storeId: loja.id, orderType: "retirada", customerName: "Cliente Horario", customerPhone: "43999999999", address: "", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] });
+  // Janela que comeca daqui a 2h: agora esta fora do horario
+  await saveHours(allDays(`${fmt(nowMin + 120)}-${fmt(nowMin + 180)}`));
+  let st = await storeNow();
+  if (st.isOpen || st.hoursOpen !== false || !st.manualIsOpen) throw new Error(`fora do horario deveria fechar p/ cliente: ${JSON.stringify({ o: st.isOpen, h: st.hoursOpen, m: st.manualIsOpen })}`);
+  if (!/fora do horário de funcionamento/i.test(await callExpectError("placeOrder", { storeId: loja.id, orderType: "retirada", customerName: "Cliente Horario", customerPhone: "43999999999", address: "", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] }))) throw new Error("pedido online fora do horario nao recusou com a mensagem certa");
+  // PDV manual do lojista continua lancando fora do horario
+  await call("createManualOrder", { storeId: loja.id, customerName: "Cliente PDV Horario", paymentMethod: "Pix", orderType: "mesa", source: "balcao", lines: [{ itemId: item.id, qty: 1 }] });
+  // Janela cobrindo agora (vira a madrugada quando o teste roda perto da meia-noite)
+  await saveHours(allDays(`${fmt(nowMin - 60)}-${fmt(nowMin + 60)}`));
+  st = await storeNow();
+  if (!st.isOpen || st.hoursOpen !== true) throw new Error(`dentro do horario deveria abrir: ${JSON.stringify({ o: st.isOpen, h: st.hoursOpen, label: st.hoursLabel })}`);
+  await online();
+  // Formato invalido recusa com erro claro; 18h-3h normaliza p/ 18:00-03:00
+  const bad = await callExpectError("updateStoreSettingsFull", { storeId: loja.id, name: st0.name, description: "", whatsapp: st0.whatsapp, email: st0.email, taxId: st0.taxId, address: "", hours: "", deliveryFeeCents: 0, minOrderCents: 0, isOpen: true, pixKey: "", paymentMethods: "Pix", prepTimeMin: 30, deliveryTimeMin: 45, deliveryRadiusKm: 5, neighborhoodFees: "", autoPrint: false, printerName: "", openingHoursJson: allDays("25:00-26:00"), scheduledPause: "", loyaltyEnabled: false, cashbackPercent: 5 });
+  if (!/inválido/i.test(bad)) throw new Error(`horario invalido: ${bad}`);
+  await saveHours(allDays("18h-3h"));
+  st = await storeNow();
+  if (!st.hoursLabel.includes("18:00–03:00")) throw new Error(`label madrugada: ${st.hoursLabel}`);
+  return `fora do horario fecha online (PDV manual segue), dentro abre, invalido recusa, 18h-3h vira ${st.hoursLabel}`;
+});
+
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {
