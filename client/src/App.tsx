@@ -2074,7 +2074,7 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   pedidos: "Pedidos",
   pdv: "PDV — novo pedido",
   mesas: "Mesas / Comandas",
-  caixa: "Caixa",
+  caixa: "Controle de Caixa",
   cardapio: "Editar Cardápio",
   pausar: "Pausar Itens",
   disparos: "Disparos WhatsApp",
@@ -2191,7 +2191,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       { key: "mensalidade", label: "Pagamento Mensalidade", icon: <Wallet size={22} />, bg: "#f59e0b" },
       { key: "suporte", label: "Suporte", icon: <MessageCircle size={22} />, bg: "#22c55e" },
       { key: "impressoras", label: "Impressoras", icon: <Printer size={22} />, bg: "#808080" },
-      { key: "indicacoes", label: "Indique e ganhe", icon: <Gift size={22} />, bg: "#fde047", text: "#14201b" },
+      { key: "indicacoes", label: "Indique e ganhe", icon: <span className="font-display text-lg font-black">R$</span>, bg: "#fde047", text: "#14201b" },
       { key: "treinamento", label: "Treinamento", icon: <GraduationCap size={22} />, bg: "#9333a6" },
       { key: "sugestoes", label: "Sugestões e Atualizações", icon: <Lightbulb size={22} />, bg: "#808080" },
       { key: "parceiros", label: "Parceiros", icon: <Users size={22} />, bg: "#14b8a6" },
@@ -2973,7 +2973,7 @@ function PainelView({
       {screen === "pedidos" && !store && <p className="mt-5 text-[var(--dim)]">Carregando pedidos…</p>}
       {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} onBack={() => go("inicio")} onVerPedidos={() => go("pedidos")} />}
       {screen === "mesas" && <MesasTab storeId={storeId} onVerPedidos={() => go("pedidos")} onNovo={() => go("pdv")} />}
-      {screen === "caixa" && <CaixaTab storeId={storeId} />}
+      {screen === "caixa" && store && <CaixaTab key={store.id} store={store} />}
       {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
       {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
       {screen === "disparos" && store && <DisparosTab storeId={storeId} store={store} />}
@@ -5999,44 +5999,210 @@ function MesasTab({ storeId, onVerPedidos, onNovo }: { storeId: number; onVerPed
     <div className="mt-4 grid gap-3 sm:grid-cols-3">{(q.data?.tables ?? []).map((tb) => (<article key={tb.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><div className="flex items-start justify-between"><h3 className="font-display text-lg font-black">{tb.name}</h3><button type="button" aria-label={`Excluir ${tb.name}`} onClick={() => del.mutate(tb.id)} className="text-[var(--dim)]"><Trash2 size={16} /></button></div><p className="text-sm text-[var(--dim)]">{tb.seats} lugares</p><p className={`mt-2 inline-block rounded-full px-2.5 py-1 text-xs font-bold ${tb.status === "livre" ? "bg-emerald-100 text-emerald-800" : tb.status === "ocupada" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}`}>{tb.status === "livre" ? "Livre" : tb.status === "ocupada" ? "Ocupada" : "Em atendimento"}</p><div className="mt-3 flex flex-wrap gap-1.5">{(["livre", "ocupada", "atendimento"] as const).map((s) => (<button key={s} type="button" onClick={() => setStatus.mutate({ id: tb.id, status: s })} className="rounded-full border border-[var(--border)] px-2.5 py-1 text-xs font-bold">{s === "livre" ? "Liberar" : s === "ocupada" ? "Ocupar" : "Atender"}</button>))}</div></article>))}{(q.data?.tables ?? []).length === 0 && !q.isPending && <p className="text-[var(--dim)]">Nenhuma mesa cadastrada. Crie a primeira acima — depois use o PDV com origem “Mesa”.</p>}</div>
   </section>);
 }
-function CaixaTab({ storeId }: { storeId: number }) {
+function CaixaTab({ store }: { store: Store }) {
+  const storeId = store.id;
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["cash", storeId], queryFn: () => api.getCash({ storeId }) });
-  const detail = useQuery({ queryKey: ["cash-detail", storeId], queryFn: () => api.getCashDetail({ storeId }) });
-  const [typeFilter, setTypeFilter] = useState<string>("todos");
-  const [opening, setOpening] = useState("100,00"); const [closing, setClosing] = useState(""); const [amount, setAmount] = useState(""); const [desc, setDesc] = useState(""); const [mtype, setMtype] = useState<"entrada" | "saida" | "sangria" | "suprimento">("entrada"); const [err, setErr] = useState("");
-  const inv = () => qc.invalidateQueries({ queryKey: ["cash", storeId] });
-  const open = useMutation({ mutationFn: async () => api.openCash({ storeId, openingCents: parseBRL(opening) ?? 0 }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao abrir caixa.") });
-  const close = useMutation({ mutationFn: async () => api.closeCash({ storeId, closingCents: parseBRL(closing) ?? 0, notes: "" }), onSuccess: inv, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao fechar caixa.") });
-  const add = useMutation({ mutationFn: async () => api.addCashMovement({ storeId, type: mtype, amountCents: parseBRL(amount) ?? 0, description: desc.trim(), paymentMethod: "" }), onSuccess: () => { setAmount(""); setDesc(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao registrar.") });
-  const movNet = (q.data?.movements ?? []).reduce((s, m) => s + (m.type === "entrada" || m.type === "suprimento" ? m.amountCents : -m.amountCents), 0);
-  const expected = (q.data?.openSession?.openingCents ?? 0) + (q.data?.todaySalesCents ?? 0) + movNet;
-  return (<section className="mt-5">{err && <p role="alert" className="mb-3 text-sm font-semibold text-red-600">{err}</p>}
-  <div className="grid gap-3 sm:grid-cols-3"><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{fmt(q.data?.todaySalesCents ?? 0)}</p><p className="text-sm text-[var(--dim)]">Vendas de hoje ({q.data?.todayOrders ?? 0} pedidos)</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{q.data?.openSession ? fmt(expected) : "—"}</p><p className="text-sm text-[var(--dim)]">Esperado em caixa (abertura + vendas + movimentações)</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{q.data?.openSession ? "Aberto" : "Fechado"}</p><p className="text-sm text-[var(--dim)]">{q.data?.openSession ? `Desde ${new Date(q.data.openSession.openedAt).toLocaleString("pt-BR")}` : "Abra o caixa para operar"}</p></div></div>
-  {!q.data?.openSession ? (<form className="mt-4 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setErr(""); open.mutate(); }}><input aria-label="Valor de abertura do caixa em reais" className={inputCls + " max-w-44"} value={opening} onChange={(e) => setOpening(e.target.value)} inputMode="decimal" /><button type="submit" disabled={open.isPending} className={btnPrimary}><Wallet size={16} /> Abrir caixa</button></form>) : (<>
-  <form className="mt-4 flex flex-wrap gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setErr(""); if ((parseBRL(amount) ?? 0) <= 0) { setErr("Digite um valor válido para a movimentação."); return; } add.mutate(); }}><select aria-label="Tipo de movimentação" className={inputCls + " max-w-44"} value={mtype} onChange={(e) => setMtype(e.target.value as typeof mtype)}><option value="entrada">Entrada</option><option value="saida">Saída</option><option value="sangria">Sangria</option><option value="suprimento">Suprimento</option></select><input aria-label="Valor da movimentação em reais" className={inputCls + " max-w-36"} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Valor R$" inputMode="decimal" /><input aria-label="Descrição da movimentação" {...FIELDS.addCashMovement.description} className={inputCls + " max-w-64"} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Descrição" /><button type="submit" disabled={add.isPending} className={btnPrimary}>Registrar</button></form>
-  <form className="mt-3 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setErr(""); if (parseBRL(closing) === null) { setErr("Digite o valor contado para fechar o caixa."); return; } close.mutate(); }}><input aria-label="Valor contado no fechamento em reais" className={inputCls + " max-w-52"} value={closing} onChange={(e) => setClosing(e.target.value)} placeholder="Valor contado R$" inputMode="decimal" /><button type="submit" disabled={close.isPending} className={btnGhost}>Fechar caixa</button>{closing && parseBRL(closing) !== null && <p className="self-center text-sm font-semibold">Diferença: {fmt((parseBRL(closing) ?? 0) - expected)}</p>}</form></>)}
-  <p className="mt-3 text-sm text-[var(--dim)]">Abertura automática: ao abrir o caixa ele fica ativo até o fechamento; o histórico completo fica abaixo. Valores calculados só dos pedidos e lançamentos do Maia Food desta loja.</p>
-  <h3 className="mt-6 font-display text-lg font-black">Histórico de Hoje — resumo por forma de pagamento</h3>
-  <div className="mt-2 flex flex-wrap items-center gap-2"><label htmlFor="cash-type-filter" className="text-sm font-semibold text-[var(--dim)]">Filtrar por tipo de pedido:</label>
-  <select id="cash-type-filter" className="rounded-full border border-[var(--border)] bg-[var(--surface)] px-3 py-1.5 text-sm font-semibold" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}><option value="todos">Todos os Pedidos</option><option value="delivery">Delivery</option><option value="retirada">Retirada</option><option value="express">Express</option><option value="mesa">Mesa</option></select>
-  {(detail.data?.byType ?? []).map((bt) => (<span key={bt.type} className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5 text-sm font-bold capitalize">{bt.type}: {fmt(bt.totalCents)} ({bt.count})</span>))}
-  {typeFilter !== "todos" && <span className="text-sm font-semibold">No filtro: {fmt((detail.data?.byType ?? []).find((b) => b.type === typeFilter)?.totalCents ?? 0)}</span>}</div>
-  <div className="mt-2 overflow-hidden rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
-    <table className="w-full text-sm"><tbody>
-      <tr className="border-b border-[var(--border)]"><td className="px-4 py-2.5">Valor de abertura</td><td className="px-4 py-2.5 text-right font-bold">{fmt(q.data?.openSession?.openingCents ?? 0)}</td></tr>
-      {["Dinheiro", "Cartão Crédito", "Cartão Débito", "Vale Refeição/Alimentação", "PIX", "Pagamento Online", "iFood Online", "99Food Pago", "Fiado"].map((label) => {
-        const match = (detail.data?.byPayment ?? []).filter((bp) => { const m = bp.method.toLowerCase(); if (label === "Dinheiro") return m.includes("dinheiro"); if (label === "Cartão Crédito") return m.includes("crédito") || m.includes("credito"); if (label === "Cartão Débito") return m.includes("débito") || m.includes("debito"); if (label.startsWith("Vale")) return m.includes("vale"); if (label === "PIX") return m === "pix"; if (label === "Pagamento Online") return m.includes("online") && !m.includes("ifood") && !m.includes("99"); if (label === "iFood Online") return m.includes("ifood"); if (label === "99Food Pago") return m.includes("99"); return m.includes("fiado"); });
-        const total = match.reduce((s, bp) => s + bp.totalCents, 0);
-        return (<tr key={label} className="border-b border-[var(--border)] last:border-0"><td className="px-4 py-2.5">Vendas em {label}</td><td className="px-4 py-2.5 text-right font-bold">{fmt(total)}</td></tr>);
-      })}
-      <tr className="bg-[var(--surface-alt)]"><td className="px-4 py-2.5 font-bold">Dinheiro em caixa no fechamento (abertura + vendas em dinheiro + entradas/suprimentos − saídas/sangrias)</td><td className="px-4 py-2.5 text-right font-black">{fmt(detail.data?.cashInDrawerCents ?? 0)}</td></tr>
-      <tr className="bg-[var(--surface-alt)]"><td className="px-4 py-2.5 font-bold">Total de vendas de hoje</td><td className="px-4 py-2.5 text-right font-black">{fmt(q.data?.todaySalesCents ?? 0)}</td></tr>
-    </tbody></table>
-  </div>
-  <h3 className="mt-6 font-display text-lg font-black">Histórico de Caixa</h3>
-  <ul className="mt-2 space-y-1.5 text-sm">{(detail.data?.sessions ?? []).map((s) => (<li key={s.id} className="flex flex-wrap justify-between gap-2 rounded-xl bg-[var(--surface)] px-3 py-2"><span>Caixa #{s.id} — aberto em {new Date(s.openedAt).toLocaleString("pt-BR")}{s.closedAt ? ` · fechado em ${new Date(s.closedAt).toLocaleString("pt-BR")}` : " · ABERTO"}</span><span>Abertura {fmt(s.openingCents)}{s.closingCents != null ? ` · Contado ${fmt(s.closingCents)}` : ""}</span></li>))}{(detail.data?.sessions ?? []).length === 0 && <li className="text-[var(--dim)]">Nenhuma sessão de caixa ainda.</li>}</ul>
-  <h3 className="mt-6 font-display text-lg font-black">Movimentações recentes</h3><ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4">{(q.data?.movements ?? []).map((m) => (<li key={m.id} className="flex justify-between py-2.5 text-sm"><span><strong className="capitalize">{m.type}</strong>{m.description ? ` — ${m.description}` : ""} <span className="text-[var(--dim)]">· {new Date(m.createdAt).toLocaleString("pt-BR")}</span></span><strong className={m.type === "entrada" || m.type === "suprimento" ? "text-emerald-600" : "text-red-600"}>{m.type === "entrada" || m.type === "suprimento" ? "+" : "-"}{fmt(m.amountCents)}</strong></li>))}{(q.data?.movements ?? []).length === 0 && <li className="py-3 text-sm text-[var(--dim)]">Nenhuma movimentação manual registrada.</li>}</ul></section>);
+  const [typeFilter, setTypeFilter] = useState<"todos" | "delivery" | "retirada" | "express" | "mesa">("todos");
+  const detail = useQuery({ queryKey: ["cash-detail", storeId, typeFilter], queryFn: () => api.getCashDetail({ storeId, orderType: typeFilter }) });
+  const [showAuto, setShowAuto] = useState(false);
+  const [showOp, setShowOp] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
+  const [opening, setOpening] = useState("100,00");
+  const [closing, setClosing] = useState("");
+  const [amount, setAmount] = useState("");
+  const [desc, setDesc] = useState("");
+  const [mtype, setMtype] = useState<"entrada" | "saida" | "sangria" | "suprimento">("sangria");
+  const [err, setErr] = useState("");
+  const [ok, setOk] = useState("");
+  const inv = () => { qc.invalidateQueries({ queryKey: ["cash", storeId] }); qc.invalidateQueries({ queryKey: ["cash-detail", storeId] }); };
+  const onErr = (fallback: string) => (e: unknown) => { setOk(""); setErr(e instanceof Error ? e.message : fallback); };
+  const open = useMutation({ mutationFn: async () => api.openCash({ storeId, openingCents: parseBRL(opening) ?? 0 }), onSuccess: () => { setErr(""); setOk("Caixa aberto."); inv(); }, onError: onErr("Erro ao abrir caixa.") });
+  const close = useMutation({ mutationFn: async () => api.closeCash({ storeId, closingCents: parseBRL(closing) ?? 0, notes: "" }), onSuccess: () => { setErr(""); setOk("Caixa fechado."); setClosing(""); inv(); }, onError: onErr("Erro ao fechar caixa.") });
+  const add = useMutation({ mutationFn: async () => api.addCashMovement({ storeId, type: mtype, amountCents: parseBRL(amount) ?? 0, description: desc.trim(), paymentMethod: "" }), onSuccess: () => { setErr(""); setOk("Operação lançada no caixa."); setAmount(""); setDesc(""); inv(); }, onError: onErr("Erro ao registrar.") });
+  const autoOpen = useMutation({ mutationFn: async (mode: "manual" | "automatica") => api.setCashAutoOpen({ storeId, mode }), onSuccess: (r) => { setErr(""); setOk(r.mode === "automatica" ? "Abertura automática ligada: o caixa abre às 06:00 ao consultar esta tela." : "Abertura automática desligada: você abre o caixa na mão."); inv(); qc.invalidateQueries({ queryKey: ["stores"] }); }, onError: onErr("Erro ao salvar a abertura automática.") });
+  const isOpen = Boolean(q.data?.openSession);
+  const autoMode = detail.data?.cashAutoOpen ?? store.optionalFeatures.cashAutoOpen;
+  const s = detail.data?.summary;
+  const drawer = detail.data?.cashInDrawerCents ?? 0;
+  const todayLabel = new Date().toLocaleDateString("pt-BR");
+  const openedLabel = s?.openedAt ? new Date(s.openedAt).toLocaleString("pt-BR") : "";
+  const rows: { label: string; cents: number; strong?: boolean }[] = s ? [
+    { label: "Valor de abertura", cents: s.openingCents },
+    { label: "Vendas em dinheiro", cents: s.cashCents },
+    { label: "Dinheiro em caixa no fechamento", cents: drawer, strong: true },
+    { label: "Vendas em Cartão Crédito", cents: s.creditCents },
+    { label: "Vendas em Cartão Débito", cents: s.debitCents },
+    { label: "Vendas em Vale Refeição/Alimentação", cents: s.voucherCents },
+    { label: "Vendas por PIX", cents: s.pixCents },
+    { label: "Vendas por Pagamento Online", cents: s.onlineCents },
+    { label: "Vendas iFood Online", cents: s.ifoodCents },
+    { label: "99Food - Pago", cents: s.ninetyNineCents },
+    { label: "Vendas Fiado", cents: s.fiadoCents },
+    ...(s.otherCents > 0 ? [{ label: "Vendas em outras formas", cents: s.otherCents }] : []),
+    { label: "Total de Vendas", cents: s.totalSalesCents, strong: true },
+    { label: "Total de Vendas Delivery", cents: s.deliverySalesCents, strong: true },
+    { label: "Total de Vendas Retirada", cents: s.pickupSalesCents, strong: true },
+    { label: "Total de Vendas Mesa", cents: s.tableSalesCents, strong: true },
+    { label: `Agendados${s.scheduledCount ? ` (${s.scheduledCount})` : ""}`, cents: s.scheduledCents },
+    { label: `Total de Cancelados${s.cancelledCount ? ` (${s.cancelledCount})` : ""}`, cents: s.cancelledCents },
+    { label: "Incentivos iFood", cents: s.ifoodIncentivesCents },
+    { label: "Descontos", cents: s.discountsCents },
+    { label: "Repasses Motoboys", cents: s.courierPayoutsCents },
+  ] : [];
+  const exportCsv = () => {
+    if (!s) return;
+    const brl = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
+    const lines = [
+      `Controle de Caixa — ${store.name} — Vendas do Dia ${todayLabel}${openedLabel ? ` — abertura em ${openedLabel}` : ""}`,
+      "Item;Valor (R$)",
+      ...rows.map((r) => `${r.label};${brl(r.cents)}`),
+    ];
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `caixa-${todayLabel.replace(/\//g, "-")}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+  const emailHref = s ? `mailto:${encodeURIComponent(store.email)}?subject=${encodeURIComponent(`Caixa do dia ${todayLabel} — ${store.name}`)}&body=${encodeURIComponent([`Vendas do Dia ${todayLabel} — ${store.name}`, ...rows.map((r) => `${r.label}: ${fmt(r.cents)}`)].join("\n"))}` : "#";
+  const cardCls = "rounded-3xl border border-[#e7e7e0] bg-white p-4 shadow-sm";
+  const expandBtn = (openState: boolean, toggle: () => void, label: string) => (
+    <button type="button" aria-expanded={openState} onClick={toggle} className="mx-auto block text-base font-semibold text-[#1d9bf0] underline underline-offset-2">
+      {openState ? "recolher" : "expandir"}<span className="sr-only"> {label}</span>
+    </button>
+  );
+  return (
+    <section className="mt-5 space-y-4">
+      {err && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-700">{err}</p>}
+      {ok && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-800">{ok}</p>}
+
+      {/* Abertura automática + Histórico de Caixa */}
+      <div className={cardCls}>
+        <h3 className="text-center font-display text-2xl font-black">Abertura automática</h3>
+        {expandBtn(showAuto, () => setShowAuto((v) => !v), "Abertura automática")}
+        {showAuto && (
+          <div className="mt-3 space-y-3">
+            <p className="text-sm text-[#5c6b62]">Ligada, o caixa abre sozinho às <strong>06:00</strong> (valor de abertura R$ 0,00) na primeira vez que você consultar o caixa no dia — se já houve caixa hoje, não reabre. Desligada, você abre na mão com o valor que quiser. O fechamento é sempre manual, contando o dinheiro.</p>
+            <div className="grid grid-cols-2 gap-2" role="group" aria-label="Abertura automática do caixa">
+              <button type="button" disabled={autoOpen.isPending} onClick={() => autoOpen.mutate("automatica")} className={`rounded-xl px-3 py-3 font-display font-black ${autoMode === "automatica" ? "bg-emerald-600 text-white" : "border border-[#d8d8d2] bg-white"}`}>Automática às 06:00</button>
+              <button type="button" disabled={autoOpen.isPending} onClick={() => autoOpen.mutate("manual")} className={`rounded-xl px-3 py-3 font-display font-black ${autoMode === "manual" ? "bg-[#2c3e50] text-white" : "border border-[#d8d8d2] bg-white"}`}>Manual (eu abro)</button>
+            </div>
+            <p className="text-sm font-semibold">Agora: {autoMode === "automatica" ? "automática às 06:00" : "manual"}</p>
+          </div>
+        )}
+        <button type="button" onClick={() => { setShowHistory((v) => !v); }} aria-expanded={showHistory} className="mt-3 w-full rounded-xl bg-[#24425c] px-4 py-3.5 font-display text-lg font-bold text-white">Histórico de Caixa</button>
+        {showHistory && (
+          <ul className="mt-3 space-y-1.5 text-sm">
+            {(detail.data?.sessions ?? []).map((sess) => (
+              <li key={sess.id} className="flex flex-wrap justify-between gap-2 rounded-xl bg-[#f6f6f3] px-3 py-2.5">
+                <span>Caixa #{sess.id} — aberto em {new Date(sess.openedAt).toLocaleString("pt-BR")}{sess.closedAt ? ` · fechado em ${new Date(sess.closedAt).toLocaleString("pt-BR")}` : " · ABERTO"}{sess.notes ? ` · ${sess.notes}` : ""}</span>
+                <span className="font-semibold">Abertura {fmt(sess.openingCents)}{sess.closingCents != null ? ` · Contado ${fmt(sess.closingCents)}` : ""}</span>
+              </li>
+            ))}
+            {(detail.data?.sessions ?? []).length === 0 && <li className="text-[#5c6b62]">Nenhuma sessão de caixa ainda.</li>}
+          </ul>
+        )}
+      </div>
+
+      {/* O Caixa está Aberto/Fechado */}
+      <div className={cardCls}>
+        <h3 className="text-center font-display text-2xl font-black">O Caixa está <span className={isOpen ? "text-teal-500" : "text-red-600"}>{isOpen ? "Aberto" : "Fechado"}</span></h3>
+        {q.isPending ? <p className="mt-2 text-center text-sm text-[#5c6b62]">Consultando o caixa…</p> : isOpen ? (
+          <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); setErr(""); if (parseBRL(closing) === null) { setErr("Digite o valor contado para fechar o caixa."); return; } close.mutate(); }}>
+            <p className="text-center text-sm text-[#5c6b62]">Aberto desde {q.data?.openSession ? new Date(q.data.openSession.openedAt).toLocaleString("pt-BR") : ""} · abertura {fmt(q.data?.openSession?.openingCents ?? 0)} · esperado em dinheiro na gaveta <strong className="text-[#14201b]">{fmt(drawer)}</strong></p>
+            <div>
+              <label htmlFor="cash-closing" className={labelCls}>Valor contado na gaveta (R$)</label>
+              <input id="cash-closing" className={inputCls} value={closing} onChange={(e) => setClosing(e.target.value)} placeholder="Ex.: 250,00" inputMode="decimal" />
+              {closing && parseBRL(closing) !== null && <p className="mt-1 text-sm font-semibold">Diferença para o esperado: {fmt((parseBRL(closing) ?? 0) - drawer)}</p>}
+            </div>
+            <button type="submit" disabled={close.isPending} className="w-full rounded-xl bg-[#e5483f] px-4 py-3.5 font-display text-lg font-bold text-white disabled:opacity-50">{close.isPending ? "Fechando…" : "Fechar Caixa"}</button>
+          </form>
+        ) : (
+          <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); setErr(""); if (parseBRL(opening) === null) { setErr("Digite o valor de abertura do caixa."); return; } open.mutate(); }}>
+            <div>
+              <label htmlFor="cash-opening" className={labelCls}>Valor de abertura (R$)</label>
+              <input id="cash-opening" className={inputCls} value={opening} onChange={(e) => setOpening(e.target.value)} placeholder="Ex.: 100,00" inputMode="decimal" />
+            </div>
+            <button type="submit" disabled={open.isPending} className="w-full rounded-xl bg-emerald-600 px-4 py-3.5 font-display text-lg font-bold text-white disabled:opacity-50">{open.isPending ? "Abrindo…" : "Abrir Caixa"}</button>
+          </form>
+        )}
+      </div>
+
+      {/* Lançar Operação */}
+      <div className={cardCls}>
+        <h3 className="text-center font-display text-2xl font-black">Lançar Operação</h3>
+        {expandBtn(showOp, () => setShowOp((v) => !v), "Lançar Operação")}
+        {showOp && (
+          isOpen ? (
+            <form className="mt-3 space-y-3" onSubmit={(e) => { e.preventDefault(); setErr(""); if ((parseBRL(amount) ?? 0) <= 0) { setErr("Digite um valor válido para a operação."); return; } add.mutate(); }}>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="Tipo de operação">
+                {([["sangria", "Sangria"], ["suprimento", "Suprimento"], ["entrada", "Entrada"], ["saida", "Saída"]] as const).map(([v, label]) => (
+                  <button key={v} type="button" aria-pressed={mtype === v} onClick={() => setMtype(v)} className={`rounded-xl px-3 py-3 font-display font-black ${mtype === v ? "bg-[#24425c] text-white" : "border border-[#d8d8d2] bg-white"}`}>{label}</button>
+                ))}
+              </div>
+              <p className="text-sm text-[#5c6b62]">Sangria/saída tira dinheiro da gaveta; suprimento/entrada coloca. Entra na conta do fechamento na hora.</p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div><label htmlFor="cash-op-amount" className={labelCls}>Valor (R$)</label><input id="cash-op-amount" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Ex.: 50,00" inputMode="decimal" /></div>
+                <div><label htmlFor="cash-op-desc" className={labelCls}>Descrição</label><input id="cash-op-desc" {...FIELDS.addCashMovement.description} className={inputCls} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Ex.: troco, depósito…" /></div>
+              </div>
+              <button type="submit" disabled={add.isPending} className={`${btnPrimary} w-full py-3`}>{add.isPending ? "Lançando…" : "Lançar operação"}</button>
+            </form>
+          ) : <p className="mt-3 text-center text-sm font-semibold text-[#5c6b62]">Abra o caixa primeiro para lançar sangria ou suprimento.</p>
+        )}
+        {(q.data?.movements ?? []).length > 0 && (
+          <ul className="mt-4 divide-y divide-[#eeeeea] rounded-2xl border border-[#e7e7e0] px-4">
+            {(q.data?.movements ?? []).slice(0, 10).map((m) => (
+              <li key={m.id} className="flex justify-between gap-2 py-2.5 text-sm">
+                <span><strong className="capitalize">{m.type}</strong>{m.description ? ` — ${m.description}` : ""} <span className="text-[#5c6b62]">· {new Date(m.createdAt).toLocaleString("pt-BR")}</span></span>
+                <strong className={m.type === "entrada" || m.type === "suprimento" ? "text-emerald-600" : "text-red-600"}>{m.type === "entrada" || m.type === "suprimento" ? "+" : "-"}{fmt(m.amountCents)}</strong>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* Histórico de Hoje */}
+      <div className={cardCls}>
+        <h3 className="text-center font-display text-2xl font-black">Histórico de Hoje</h3>
+        <div className="mt-3 rounded-2xl bg-[#f6f6f3] p-3">
+          <label htmlFor="cash-type-filter" className="font-display font-bold">Filtrar por Tipo de Pedido</label>
+          <select id="cash-type-filter" className="mt-1.5 w-full rounded-xl border border-[#d8d8d2] bg-white px-3 py-3 text-base font-semibold" value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as typeof typeFilter)}>
+            <option value="todos">Todos os Pedidos</option>
+            <option value="delivery">Delivery</option>
+            <option value="retirada">Retirada</option>
+            <option value="express">Express</option>
+            <option value="mesa">Mesa</option>
+          </select>
+        </div>
+
+        <div id="caixa-print" className="mt-3 rounded-2xl bg-[#f6f6f3] p-3">
+          <h4 className="text-center font-display text-xl font-black leading-tight">Vendas do Dia {todayLabel}{openedLabel ? <><br />{openedLabel.slice(11)}</> : null}</h4>
+          <div className="mt-3 rounded-xl bg-white p-3">
+            {openedLabel
+              ? <p className="font-semibold">Abertura do caixa em: {openedLabel}</p>
+              : <p className="font-semibold">Caixa ainda não aberto hoje.</p>}
+            <div className="mt-2 flex justify-between border-b border-[#e7e7e0] pb-1 font-display font-black"><span>#</span><span>Valor</span></div>
+            {detail.isPending && <p className="py-3 text-sm text-[#5c6b62]">Somando as vendas de hoje…</p>}
+            <table className="w-full text-[15px]"><tbody>
+              {rows.map((r) => (
+                <tr key={r.label} className={`border-b border-[#eeeeea] last:border-0 ${r.strong ? "bg-[#f1f1ee]" : ""}`}>
+                  <td className={`py-2 pr-2 ${r.strong ? "font-bold" : ""}`}>{r.label}</td>
+                  <td className={`py-2 text-right ${r.strong ? "font-black" : "font-semibold"}`}>{fmt(r.cents)}</td>
+                </tr>
+              ))}
+            </tbody></table>
+            <p className="mt-2 text-xs text-[#5c6b62]">Dinheiro em caixa = abertura + vendas em dinheiro + entradas/suprimentos − saídas/sangrias. Express entra no total Delivery. Incentivos iFood só aparecem quando a integração iFood informar o subsídio — hoje R$ 0,00. Repasses somam a taxa cadastrada de cada motoboy nos pedidos despachados/entregues de hoje.</p>
+            <div className="mt-4 flex flex-col items-center gap-2">
+              <button type="button" onClick={() => { try { window.print(); } catch { /* aparelho sem janela de impressão */ } }} disabled={!s} className="w-40 rounded-lg bg-[#24425c] px-4 py-2.5 font-display font-bold text-white disabled:opacity-50">Imprimir</button>
+              <button type="button" onClick={exportCsv} disabled={!s} className="w-40 rounded-lg bg-[#6ea8e1] px-4 py-2.5 font-display font-bold text-white disabled:opacity-50">Exportar</button>
+              <a href={emailHref} aria-disabled={!s} className={`w-40 rounded-lg bg-[#24425c] px-4 py-2.5 text-center font-display font-bold text-white ${!s ? "pointer-events-none opacity-50" : ""}`}>Email</a>
+              <p className="text-center text-xs text-[#5c6b62]">Email abre o aplicativo de e-mail do aparelho com o resumo pronto — envio automático ainda não está conectado.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
 }
 
 function RelatorioAnual({ storeId }: { storeId: number }) {

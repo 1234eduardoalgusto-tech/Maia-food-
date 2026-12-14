@@ -71,11 +71,14 @@
   #comanda-print,
   #comanda-print *,
   #relatorio-anual-print,
-  #relatorio-anual-print * {
+  #relatorio-anual-print *,
+  #caixa-print,
+  #caixa-print * {
     visibility: visible;
   }
   #comanda-print,
-  #relatorio-anual-print {
+  #relatorio-anual-print,
+  #caixa-print {
     position: absolute;
     left: 0;
     top: 0;

@@ -4051,7 +4051,7 @@ export const Actions = {
       const movs = await db.select().from(schema.cashMovements).where(eq(schema.cashMovements.storeId, args.storeId)).orderBy(desc(schema.cashMovements.id)).limit(100);
       const todayStart = new Date(); todayStart.setHours(0,0,0,0);
       const allOrders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
-      const today = allOrders.filter((o) => o.createdAt >= todayStart && o.status !== "cancelado");
+      const today = allOrders.filter((o) => o.createdAt >= todayStart && o.status !== "cancelado" && o.status !== "recusado");
       return {
         openSession: open ? { id: open.id, openedAt: open.openedAt.toISOString(), openingCents: open.openingCents } : null,
         movements: movs.map((m) => ({ id: m.id, type: m.type, amountCents: m.amountCents, description: m.description, paymentMethod: m.paymentMethod, createdAt: m.createdAt.toISOString() })),
@@ -4098,9 +4098,24 @@ export const Actions = {
       await requireStore(db, args.storeId);
       const sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id));
       const open = sessions.find((s) => s.closedAt == null) ?? null;
+      if (!open) throw new Error("Abra o caixa antes de lançar uma operação.");
       const [row] = await db.insert(schema.cashMovements).values({ storeId: args.storeId, sessionId: open?.id ?? null, type: args.type, amountCents: args.amountCents, description: args.description, paymentMethod: args.paymentMethod }).returning();
       if (!row) throw new Error("Não foi possível registrar a movimentação.");
       ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  setCashAutoOpen: defineAction({
+    description: "Liga/desliga a abertura automática do caixa (às 06:00, ao consultar o caixa, se ainda não houve sessão no dia).",
+    request: z.object({ storeId: z.number().int().positive(), mode: z.enum(["manual", "automatica"]) }),
+    response: z.object({ ok: z.literal(true), mode: z.enum(["manual", "automatica"]) }),
+    async handler(ctx, args): Promise<{ ok: true; mode: "manual" | "automatica" }> {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const next = { ...optionalFeaturesOf(store), cashAutoOpen: args.mode };
+      await db.update(schema.stores).set({ optionalFeaturesJson: JSON.stringify(next) }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true, mode: args.mode };
     },
   }),
 
@@ -4478,39 +4493,110 @@ export const Actions = {
   }),
 
   getCashDetail: defineAction({
-    description: "Detalhe do caixa: histórico de sessões, vendas de hoje por forma de pagamento e por tipo de pedido (dados reais da loja).",
-    request: z.object({ storeId: z.number().int().positive() }),
+    description: "Controle de Caixa detalhado: abertura automática, histórico de sessões e Vendas do Dia por forma de pagamento/tipo (dinheiro, cartões, vale, PIX, online, iFood, 99Food, fiado, totais, agendados, cancelados, descontos e repasses de motoboys), com filtro por tipo de pedido.",
+    request: z.object({ storeId: z.number().int().positive(), orderType: z.enum(["todos", "delivery", "retirada", "express", "mesa"]).default("todos") }),
     response: z.object({
-      sessions: z.array(z.object({ id: z.number(), openedAt: z.string(), closedAt: z.string().nullable(), openingCents: z.number(), closingCents: z.number().nullable() })),
+      cashAutoOpen: z.enum(["manual", "automatica"]),
+      sessions: z.array(z.object({ id: z.number(), openedAt: z.string(), closedAt: z.string().nullable(), openingCents: z.number(), closingCents: z.number().nullable(), notes: z.string() })),
       byPayment: z.array(z.object({ method: z.string(), totalCents: z.number(), count: z.number() })),
       byType: z.array(z.object({ type: z.string(), totalCents: z.number(), count: z.number() })),
       cashInDrawerCents: z.number(),
+      summary: z.object({
+        openedAt: z.string().nullable(), openingCents: z.number(),
+        cashCents: z.number(), creditCents: z.number(), debitCents: z.number(), voucherCents: z.number(),
+        pixCents: z.number(), onlineCents: z.number(), ifoodCents: z.number(), ninetyNineCents: z.number(),
+        fiadoCents: z.number(), otherCents: z.number(),
+        totalSalesCents: z.number(), totalOrders: z.number(),
+        deliverySalesCents: z.number(), pickupSalesCents: z.number(), tableSalesCents: z.number(), expressSalesCents: z.number(),
+        scheduledCents: z.number(), scheduledCount: z.number(),
+        cancelledCents: z.number(), cancelledCount: z.number(),
+        ifoodIncentivesCents: z.number(), discountsCents: z.number(), courierPayoutsCents: z.number(),
+        movementsNetCents: z.number(),
+      }),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
+      const store = await requireStore(db, args.storeId);
       const sessions = await db.select().from(schema.cashSessions).where(eq(schema.cashSessions.storeId, args.storeId)).orderBy(desc(schema.cashSessions.id)).limit(30);
       const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
       const all = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
-      const today = all.filter((o) => o.createdAt >= todayStart && o.status !== "cancelado");
+      const todayAll = all.filter((o) => o.createdAt >= todayStart);
+      const typeOf = (o: (typeof todayAll)[number]) => o.orderType ?? "delivery";
+      const inFilter = (o: (typeof todayAll)[number]) => args.orderType === "todos" || typeOf(o) === args.orderType;
+      // Venda válida: cancelado/recusado não é venda (vai só para Cancelados).
+      const validAll = todayAll.filter((o) => o.status !== "cancelado" && o.status !== "recusado");
+      const today = validAll.filter(inFilter);
+      const cancelled = todayAll.filter((o) => (o.status === "cancelado" || o.status === "recusado") && inFilter(o));
       const pay = new Map<string, { totalCents: number; count: number }>();
       for (const o of today) { const c = pay.get(o.paymentMethod) ?? { totalCents: 0, count: 0 }; c.totalCents += o.totalCents; c.count++; pay.set(o.paymentMethod, c); }
       const typ = new Map<string, { totalCents: number; count: number }>();
-      for (const o of today) { const k = o.orderType ?? "delivery"; const c = typ.get(k) ?? { totalCents: 0, count: 0 }; c.totalCents += o.totalCents; c.count++; typ.set(k, c); }
+      for (const o of validAll) { const k = typeOf(o); const c = typ.get(k) ?? { totalCents: 0, count: 0 }; c.totalCents += o.totalCents; c.count++; typ.set(k, c); }
+      // Forma de pagamento em baldes da referência. iFood/99Food têm prioridade
+      // (pedido de marketplace pago online não dobra em PIX/online).
+      const bucketOf = (o: (typeof todayAll)[number]): "cashCents" | "creditCents" | "debitCents" | "voucherCents" | "pixCents" | "onlineCents" | "ifoodCents" | "ninetyNineCents" | "fiadoCents" | "otherCents" => {
+        const m = (o.paymentMethod ?? "").toLowerCase();
+        if (o.source === "ifood" || m.includes("ifood")) return "ifoodCents";
+        if (m.includes("99")) return "ninetyNineCents";
+        if (m.includes("fiado")) return "fiadoCents";
+        if (m.includes("dinheiro")) return "cashCents";
+        if (m.includes("crédito") || m.includes("credito")) return "creditCents";
+        if (m.includes("débito") || m.includes("debito")) return "debitCents";
+        if (m.includes("vale")) return "voucherCents";
+        if (m.includes("online")) return "onlineCents";
+        if (m.includes("pix")) return "pixCents";
+        return "otherCents";
+      };
+      const buckets = { cashCents: 0, creditCents: 0, debitCents: 0, voucherCents: 0, pixCents: 0, onlineCents: 0, ifoodCents: 0, ninetyNineCents: 0, fiadoCents: 0, otherCents: 0 };
+      for (const o of today) buckets[bucketOf(o)] += o.totalCents;
+      const sumType = (types: string[]) => today.filter((o) => types.includes(typeOf(o))).reduce((s, o) => s + o.totalCents, 0);
+      const scheduled = today.filter((o) => (o.scheduledAt ?? "").trim() !== "");
+      // Repasses motoboys: taxa cadastrada do motoboy por pedido de hoje já
+      // despachado/entregue para ele (sem motoboy identificado, não inventa).
+      const courierRows = await db.select().from(schema.couriers).where(eq(schema.couriers.storeId, args.storeId));
+      const feeByCourier = new Map(courierRows.map((c) => [c.id, c.feeCents ?? 0]));
+      const courierPayoutsCents = today
+        .filter((o) => o.courierId != null && (o.status === "saiu" || o.status === "entregue"))
+        .reduce((s, o) => s + (feeByCourier.get(o.courierId!) ?? 0), 0);
       const open = sessions.find((s) => s.closedAt == null);
-      const cashSales = today.filter((o) => o.paymentMethod.toLowerCase().includes("dinheiro")).reduce((s, o) => s + o.totalCents, 0);
-      // Movimentações da sessão aberta entram na gaveta: entrada/suprimento somam,
-      // saída/sangria subtraem — sem isso o valor esperado no fechamento vinha errado.
+      const latestToday = sessions.find((s) => s.openedAt >= todayStart);
+      const sessionRef = open ?? latestToday ?? null;
+      // Dinheiro físico na gaveta: abertura + vendas em dinheiro de TODOS os
+      // tipos (o filtro é do relatório, não da gaveta) + movimentações da
+      // sessão aberta (entrada/suprimento somam, saída/sangria subtraem).
+      const cashSalesAll = validAll.filter((o) => bucketOf(o) === "cashCents").reduce((s, o) => s + o.totalCents, 0);
       let movementsNet = 0;
-      if (open) {
-        const movs = await db.select().from(schema.cashMovements).where(eq(schema.cashMovements.sessionId, open.id));
+      if (sessionRef) {
+        const movs = await db.select().from(schema.cashMovements).where(eq(schema.cashMovements.sessionId, sessionRef.id));
         for (const m of movs) movementsNet += m.type === "entrada" || m.type === "suprimento" ? m.amountCents : -m.amountCents;
       }
       return {
-        sessions: sessions.map((s) => ({ id: s.id, openedAt: s.openedAt.toISOString(), closedAt: s.closedAt ? s.closedAt.toISOString() : null, openingCents: s.openingCents, closingCents: s.closingCents ?? null })),
+        cashAutoOpen: optionalFeaturesOf(store).cashAutoOpen,
+        sessions: sessions.map((s) => ({ id: s.id, openedAt: s.openedAt.toISOString(), closedAt: s.closedAt ? s.closedAt.toISOString() : null, openingCents: s.openingCents, closingCents: s.closingCents ?? null, notes: s.notes ?? "" })),
         byPayment: [...pay.entries()].map(([method, v]) => ({ method, totalCents: v.totalCents, count: v.count })),
         byType: [...typ.entries()].map(([type, v]) => ({ type, totalCents: v.totalCents, count: v.count })),
-        cashInDrawerCents: (open?.openingCents ?? 0) + cashSales + movementsNet,
+        cashInDrawerCents: (sessionRef?.openingCents ?? 0) + cashSalesAll + movementsNet,
+        summary: {
+          openedAt: sessionRef ? sessionRef.openedAt.toISOString() : null,
+          openingCents: sessionRef?.openingCents ?? 0,
+          ...buckets,
+          totalSalesCents: today.reduce((s, o) => s + o.totalCents, 0),
+          totalOrders: today.length,
+          // Express é entrega expressa: entra no total Delivery e também aparece à parte.
+          deliverySalesCents: sumType(["delivery", "express"]),
+          pickupSalesCents: sumType(["retirada"]),
+          tableSalesCents: sumType(["mesa"]),
+          expressSalesCents: sumType(["express"]),
+          scheduledCents: scheduled.reduce((s, o) => s + o.totalCents, 0),
+          scheduledCount: scheduled.length,
+          cancelledCents: cancelled.reduce((s, o) => s + o.totalCents, 0),
+          cancelledCount: cancelled.length,
+          // Incentivo iFood é subsídio informado pela integração iFood, ainda
+          // não conectada: fica R$ 0,00 honesto, sem inventar valor.
+          ifoodIncentivesCents: 0,
+          discountsCents: today.reduce((s, o) => s + (o.discountCents ?? 0), 0),
+          courierPayoutsCents,
+          movementsNetCents: movementsNet,
+        },
       };
     },
   }),

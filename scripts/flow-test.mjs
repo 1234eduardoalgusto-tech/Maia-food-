@@ -862,6 +862,47 @@ await check("editar cardápio: grupo liga/desliga, lixeira, estoque, matéria-pr
   return "grupo off não vende, estoque 5->3, ficha custo 600 e baixa insumo, duplicar, lixeira/restaurar/purge ok";
 });
 
+
+await check("caixa: abertura, operação, vendas do dia por pagamento/tipo, filtro e fechamento", async () => {
+  const loja = await call("createStore", { name: "Loja Caixa Teste", email: `caixa-${stamp}@exemplo.com`, taxId: "11122233344", whatsapp: `43922${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Caixa" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Item Caixa", priceCents: 1000 });
+  const auto = await call("setCashAutoOpen", { storeId: loja.id, mode: "automatica" });
+  if (auto.mode !== "automatica") throw new Error("abertura automática não ligou");
+  await call("setCashAutoOpen", { storeId: loja.id, mode: "manual" });
+  const errOp = await callExpectError("addCashMovement", { storeId: loja.id, type: "sangria", amountCents: 100, description: "cedo" });
+  if (!/Abra o caixa/.test(errOp)) throw new Error(`operação sem caixa devia recusar: ${errOp}`);
+  await call("openCash", { storeId: loja.id, openingCents: 10000 });
+  const courier = await call("saveCourier", { storeId: loja.id, name: "Motoboy Caixa", phone: "43988887777", email: `moto-caixa-${stamp}@exemplo.com`, password: "senha123", feeCents: 700 });
+  const cashOrder = await call("createManualOrder", { storeId: loja.id, customerName: "Dinheiro", paymentMethod: "Dinheiro", orderType: "delivery", scheduledAt: "hoje 19h", manualDiscountCents: 500, lines: [{ itemId: item.id, qty: 2 }] });
+  await call("assignCourierAndDispatch", { orderId: cashOrder.orderId, courierId: courier.id });
+  await call("createManualOrder", { storeId: loja.id, customerName: "Crédito", paymentMethod: "Cartão Crédito", orderType: "retirada", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("createManualOrder", { storeId: loja.id, customerName: "Mesa Pix", paymentMethod: "Pix", orderType: "mesa", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("createManualOrder", { storeId: loja.id, customerName: "iFood", paymentMethod: "iFood Online", source: "ifood", orderType: "express", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("createManualOrder", { storeId: loja.id, customerName: "99", paymentMethod: "99Food Pago", orderType: "delivery", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("createManualOrder", { storeId: loja.id, customerName: "Débito", paymentMethod: "Cartão Débito", orderType: "delivery", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("createManualOrder", { storeId: loja.id, customerName: "Vale", paymentMethod: "Vale Refeição", orderType: "retirada", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("createManualOrder", { storeId: loja.id, customerName: "Online", paymentMethod: "Pagamento Online", orderType: "retirada", lines: [{ itemId: item.id, qty: 1 }] });
+  const fiado = await call("createManualOrder", { storeId: loja.id, customerName: "Fiado Cancelado", paymentMethod: "Fiado", orderType: "delivery", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("updateOrderStatus", { orderId: fiado.orderId, status: "cancelado", refusalReason: "teste caixa" });
+  await call("addCashMovement", { storeId: loja.id, type: "sangria", amountCents: 2000, description: "depósito" });
+  await call("addCashMovement", { storeId: loja.id, type: "suprimento", amountCents: 500, description: "troco" });
+  const d = await call("getCashDetail", { storeId: loja.id, orderType: "todos" });
+  const sm = d.summary;
+  const expect = { openingCents: 10000, cashCents: 1500, creditCents: 1000, debitCents: 1000, voucherCents: 1000, pixCents: 1100, onlineCents: 1000, ifoodCents: 1000, ninetyNineCents: 1000, fiadoCents: 0, totalSalesCents: 8600, deliverySalesCents: 4500, pickupSalesCents: 3000, tableSalesCents: 1100, expressSalesCents: 1000, scheduledCents: 1500, scheduledCount: 1, cancelledCents: 1000, cancelledCount: 1, ifoodIncentivesCents: 0, discountsCents: 500, courierPayoutsCents: 700, movementsNetCents: -1500 };
+  for (const [k, v] of Object.entries(expect)) if (sm[k] !== v) throw new Error(`caixa ${k}=${sm[k]}, esperado ${v}: ${JSON.stringify(sm)}`);
+  if (d.cashInDrawerCents !== 10000) throw new Error(`gaveta=${d.cashInDrawerCents}, esperado 10000`);
+  if (d.cashAutoOpen !== "manual" || !sm.openedAt) throw new Error(`abertura automática/horário: ${d.cashAutoOpen} ${sm.openedAt}`);
+  const f = await call("getCashDetail", { storeId: loja.id, orderType: "retirada" });
+  if (f.summary.totalSalesCents !== 3000 || f.summary.creditCents !== 1000 || f.summary.cashCents !== 0 || f.summary.pickupSalesCents !== 3000 || f.cashInDrawerCents !== 10000) throw new Error(`filtro retirada errado: ${JSON.stringify(f.summary)} gaveta=${f.cashInDrawerCents}`);
+  await call("closeCash", { storeId: loja.id, closingCents: 10000, notes: "" });
+  const after = await call("getCash", { storeId: loja.id });
+  const hist = await call("getCashDetail", { storeId: loja.id, orderType: "todos" });
+  if (after.openSession !== null || hist.sessions[0]?.closingCents !== 10000) throw new Error("fechamento/histórico não gravou");
+  return "abertura 10000, gaveta 10000, total 8600, delivery 4500, retirada 3000, mesa 1100, repasse 700, filtro e fechamento ok";
+});
+
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {
