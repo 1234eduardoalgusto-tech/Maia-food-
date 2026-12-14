@@ -6964,7 +6964,7 @@ function ItemForm({
         slot,
         text: kind === "camera"
           ? "A câmera não abriu aqui. Se você abriu o MaiaFood dentro de outro aplicativo, abra maiafood.com.br no Chrome (Android/PC) ou no Safari (iPhone), entre na sua loja e tente de novo. Se já tiver foto salva, ela também está na Biblioteca de Fotos da Loja, logo acima."
-          : "A galeria não abriu aqui. Se você abriu o MaiaFood dentro de outro aplicativo, abra maiafood.com.br no Chrome (Android/PC) ou no Safari (iPhone), entre na sua loja e toque em Foto da Galeria de novo. Se já tiver foto salva, ela também está na Biblioteca de Fotos da Loja, logo acima.",
+          : "A galeria não abriu aqui. Toque em Foto da Galeria de novo: se aparecer Câmera / Meus Arquivos / Arquivos, toque em Meus Arquivos, depois em Imagens ou Galeria, e escolha a foto. Se você abriu o MaiaFood dentro de outro aplicativo, abra maiafood.com.br no Chrome (Android/PC) ou no Safari (iPhone) e entre na sua loja. Se já tiver foto salva, ela também está na Biblioteca de Fotos da Loja, logo acima.",
         isError: true,
       });
     }, 6000);
@@ -6973,7 +6973,7 @@ function ItemForm({
   const cancelPhotoPicker = (slot: number) => {
     if (pickerWatchdog.current !== null) window.clearTimeout(pickerWatchdog.current);
     pickerWatchdog.current = null;
-    setPhotoNotice({ slot, text: "Nenhuma foto foi escolhida. Toque numa foto da Biblioteca de Fotos da Loja, logo acima, ou em Foto da Galeria.", isError: false });
+    setPhotoNotice({ slot, text: "Nenhuma foto foi escolhida. Para pegar da galeria: toque em Foto da Galeria; se aparecer Câmera / Meus Arquivos / Arquivos, toque em Meus Arquivos, depois em Imagens ou Galeria, e escolha a foto do lanche. Ou toque numa foto da Biblioteca de Fotos da Loja, logo acima.", isError: false });
   };
 
   const onFile = async (slot: number, file: File | undefined) => {
@@ -7095,7 +7095,7 @@ function ItemForm({
             </div>
           ) : libraryPhotos.length === 0 ? (
             <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold leading-snug text-emerald-800">
-              Sua biblioteca ainda está vazia. Toque em Foto da Galeria aqui embaixo e escolha a foto do seu lanche — depois de enviar, ela fica salva aqui para usar de novo com um toque.
+              Sua biblioteca ainda está vazia. Toque em Foto da Galeria aqui embaixo: se aparecer Câmera / Meus Arquivos / Arquivos, toque em Meus Arquivos, depois em Imagens ou Galeria, e escolha a foto do seu lanche — depois de enviar, ela fica salva aqui para usar de novo com um toque.
             </p>
           ) : (
             <>
@@ -7132,6 +7132,20 @@ function ItemForm({
         {photoNotice?.slot === slot && (
           <p role={photoNotice.isError ? "alert" : "status"} className={`mt-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${photoNotice.isError ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-800"}`}>{photoNotice.text}</p>
         )}
+        {/* Passo a passo ANTES do toque: em alguns celulares (ex.: Samsung)
+            o botão não abre o Google Fotos direto — aparece "Escolha uma
+            ação" com Câmera / Meus Arquivos / Arquivos, e o lojista trava
+            achando que não é a galeria. A orientação fica visível aqui para
+            ele saber o caminho: Meus Arquivos → Imagens/Galeria → foto. */}
+        <div className="mt-2 rounded-xl border border-blue-200 bg-blue-50 px-3 py-2.5 text-sm font-semibold leading-snug text-blue-950">
+          <p className="font-display font-black">Como pegar a foto da galeria:</p>
+          <ol className="mt-1 list-decimal space-y-0.5 pl-5">
+            <li>Toque em <strong>Foto da Galeria</strong> aqui embaixo.</li>
+            <li>Se abrir direto nas suas fotos (Google Fotos/Fotos), é só escolher a foto do lanche.</li>
+            <li>Se aparecer <strong>Câmera / Meus Arquivos / Arquivos</strong>, toque em <strong>Meus Arquivos</strong> (não é a Câmera).</li>
+            <li>Depois toque em <strong>Imagens</strong> ou <strong>Galeria</strong> e escolha a foto do lanche.</li>
+          </ol>
+        </div>
         <div className="mt-2 grid gap-2">
           {/* O campo de foto do aparelho cobre o botão inteiro e fica POR
               CIMA do texto (z-10): o toque cai direto nele, sem camada no
@@ -7141,16 +7155,22 @@ function ItemForm({
           <label className="relative block overflow-hidden rounded-xl bg-blue-500">
             <span className="block px-4 py-4 text-center">
               <span className="block font-display text-lg font-bold text-white">{uploadingSlot === slot ? "Enviando a foto…" : "Foto da Galeria"}</span>
-              <span className="mt-0.5 block text-xs font-semibold text-blue-100">Toque aqui para escolher a foto do seu lanche na galeria do celular ou do PC — pode escolher várias de uma vez</span>
+              <span className="mt-0.5 block text-xs font-semibold text-blue-100">Toque aqui e escolha a foto do seu lanche — pode escolher várias de uma vez. Se aparecer Câmera / Meus Arquivos / Arquivos, toque em Meus Arquivos → Imagens ou Galeria</span>
             </span>
-            <input type="file" accept="image/*,.heic,.heif" multiple className="photo-file-input absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0" aria-label={`Foto da galeria — ${title}`} onClick={() => startPhotoPicker(slot, "galeria")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const files = e.target.files ? Array.from(e.target.files) : []; e.target.value = ""; void onFiles(slot, files); }} />
+            {/* accept só "image/*" (sem extensões .heic/.heif soltas): é o
+                pedido mais limpo de "só fotos" para o celular, que assim
+                tende a abrir o seletor de fotos/galeria em vez do seletor
+                genérico de arquivos. Foto HEIC continua entrando, porque
+                ela também é image/*. Quem decide o aplicativo que abre é o
+                celular — por isso o passo a passo acima fica visível. */}
+            <input type="file" accept="image/*" multiple className="photo-file-input absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0" aria-label={`Foto da galeria — ${title}`} onClick={() => startPhotoPicker(slot, "galeria")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const files = e.target.files ? Array.from(e.target.files) : []; e.target.value = ""; void onFiles(slot, files); }} />
           </label>
           <label className="relative block overflow-hidden rounded-xl bg-blue-500">
             <span className="block px-4 py-4 text-center">
               <span className="block font-display text-lg font-bold text-white">{uploadingSlot === slot ? "Enviando a foto…" : "Tirar Foto"}</span>
               <span className="mt-0.5 block text-xs font-semibold text-blue-100">Toque aqui para abrir a câmera do celular</span>
             </span>
-            <input type="file" accept="image/*,.heic,.heif" capture="environment" className="photo-file-input absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0" aria-label={`Tirar foto — ${title}`} onClick={() => startPhotoPicker(slot, "camera")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void onFile(slot, f); }} />
+            <input type="file" accept="image/*" capture="environment" className="photo-file-input absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0" aria-label={`Tirar foto — ${title}`} onClick={() => startPhotoPicker(slot, "camera")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void onFile(slot, f); }} />
           </label>
           <label className="block">
             <span className="sr-only">Foto do Banco de Imagens — {title}</span>
