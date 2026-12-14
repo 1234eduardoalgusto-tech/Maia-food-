@@ -2067,6 +2067,96 @@ export async function requireCourier(db: Db, courierId: number, password: string
   throw new Error("Senha do motoboy não confere.");
 }
 
+/* -------- Equipe/permissões: dono principal x gerente/funcionário --------
+   Regra do Eduardo (2026-12-14): quem tem 5 lojas dá uma senha de acesso
+   para cada gerente; o acesso principal, do dono, ninguém mais tem.
+   - DONO: entra com e-mail/WhatsApp/CPF-CNPJ + senha principal e acessa
+     TODAS as lojas dele (Minhas lojas). Só ele cadastra/edita/exclui a
+     equipe — a tela Equipe pede a senha principal e o servidor confere
+     (vale a senha de qualquer loja do mesmo dono).
+   - EQUIPE: cada pessoa tem login próprio (e-mail ou telefone + senha
+     dela), amarrado a UMA loja. Não troca de loja, não vê Minhas lojas e
+     só abre o que o dono liberou nas permissões. Financeiro, Relatórios,
+     Mensalidade e Equipe nascem DESLIGADOS para todo mundo da equipe. */
+export const STAFF_PERMISSIONS = [
+  "pedidos", "pdv", "mesas", "caixa", "cardapio", "estoque",
+  "marketing", "configuracoes", "relatorios", "financeiro", "mensalidade", "equipe",
+] as const;
+export type StaffPermission = (typeof STAFF_PERMISSIONS)[number];
+export const STAFF_ROLES = ["gerente", "atendente", "garcom", "cozinha", "caixa"] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
+export const STAFF_ROLE_LABELS: Record<StaffRole, string> = {
+  gerente: "Gerente", atendente: "Atendente", garcom: "Garçom", cozinha: "Cozinha", caixa: "Caixa",
+};
+/** Permissões que já vêm ligadas ao escolher a função (o dono ajusta uma a uma). */
+export function staffDefaultPermissions(role: StaffRole): StaffPermission[] {
+  switch (role) {
+    case "gerente": return ["pedidos", "pdv", "mesas", "caixa", "cardapio", "estoque", "marketing", "configuracoes"];
+    case "atendente": return ["pedidos", "pdv", "mesas"];
+    case "garcom": return ["mesas", "pdv", "pedidos"];
+    case "cozinha": return ["pedidos", "estoque"];
+    case "caixa": return ["caixa", "pedidos", "pdv"];
+  }
+}
+export function normalizeStaffPermissions(raw: unknown, role: StaffRole): StaffPermission[] {
+  const list = Array.isArray(raw) ? raw : null;
+  if (!list) return staffDefaultPermissions(role);
+  const wanted = new Set(list.map((v) => String(v)));
+  return STAFF_PERMISSIONS.filter((perm) => wanted.has(perm));
+}
+export function staffPermissionsOf(row: { role: string; permissionsJson: string }): StaffPermission[] {
+  const role = (STAFF_ROLES as readonly string[]).includes(row.role) ? (row.role as StaffRole) : "atendente";
+  try { return normalizeStaffPermissions(JSON.parse(row.permissionsJson || "[]"), role); }
+  catch { return staffDefaultPermissions(role); }
+}
+const staffShape = z.object({
+  id: z.number(), storeId: z.number(), storeName: z.string(), cityLabel: z.string(),
+  name: z.string(), email: z.string(), phone: z.string(),
+  role: z.enum(STAFF_ROLES), roleLabel: z.string(),
+  permissions: z.array(z.enum(STAFF_PERMISSIONS)),
+  active: z.boolean(), lastLoginAt: z.string(),
+});
+function staffRow(row: typeof schema.storeStaff.$inferSelect, store?: { name: string; city?: string; state?: string }) {
+  const role = (STAFF_ROLES as readonly string[]).includes(row.role) ? (row.role as StaffRole) : "atendente";
+  return {
+    id: row.id, storeId: row.storeId,
+    storeName: store?.name ?? "", cityLabel: store ? cityLabelOf(store) : "",
+    name: row.name, email: row.email ?? "", phone: row.phone ?? "",
+    role, roleLabel: STAFF_ROLE_LABELS[role],
+    permissions: staffPermissionsOf(row),
+    active: row.active ?? true,
+    lastLoginAt: row.lastLoginAt ? new Date(row.lastLoginAt).toISOString() : "",
+  };
+}
+/** Só o DONO mexe na equipe: confere a senha principal (de qualquer loja do mesmo dono) ou a sessão do dono da plataforma. */
+export async function requireStoreOwner(db: Db, storeId: number, ownerPassword: string, adminToken = "") {
+  const store = await requireStore(db, storeId);
+  if (adminToken && (await isOwnerTokenValid(adminToken))) return store;
+  const rows = await db.select().from(schema.stores);
+  const mine = sameOwnerStores(rows, storeId);
+  const withPassword = mine.filter((s) => s.passwordHash);
+  if (withPassword.length === 0) {
+    throw new Error("Antes de cadastrar a equipe, crie a senha principal do dono no Perfil da loja. É ela que protege o acesso principal — não passe essa senha para gerente nem funcionário.");
+  }
+  if (!ownerPassword) throw new Error("Digite a senha principal do dono para mexer na equipe. Gerente e funcionário não têm essa senha.");
+  for (const s of withPassword) {
+    if (await verifyPassword(ownerPassword, s.passwordHash)) return store;
+  }
+  throw new Error("Senha principal do dono não confere. Só o dono cadastra, edita ou exclui a equipe.");
+}
+/** Confere a sessão da pessoa da equipe (token do aparelho) e a permissão pedida. */
+export async function requireStaff(db: Db, staffId: number, token: string, permission?: StaffPermission) {
+  const [row] = await db.select().from(schema.storeStaff).where(eq(schema.storeStaff.id, staffId));
+  if (!row || !(row.active ?? true)) throw new Error("Acesso da equipe não encontrado ou desativado pelo dono.");
+  if (!token || !row.sessionTokenHash || !sameHash(await hashSessionToken(token), row.sessionTokenHash)) {
+    throw new Error("Sessão da equipe encerrada. Entre de novo com seu e-mail e sua senha.");
+  }
+  if (permission && !staffPermissionsOf(row).includes(permission)) {
+    throw new Error("O dono não liberou esta parte para o seu acesso. Fale com o dono da loja se precisar.");
+  }
+  return row;
+}
+
 /** Tipos de pedido aceitos pela loja; pelo menos um sempre ligado. */
 export function acceptedOrderTypes(store: typeof schema.stores.$inferSelect): { delivery: boolean; retirada: boolean } {
   const delivery = store.acceptsDelivery ?? true;
@@ -2980,6 +3070,173 @@ export const Actions = {
       const stores = [];
       for (const row of mine) stores.push(await storeRow(db, row));
       return { stores, total: stores.length };
+    },
+  }),
+
+  listStoreStaff: defineAction({
+    description: "Equipe da loja (gerentes/funcionários com login próprio só nesta loja). O dono vê com a senha principal; pessoa da equipe com a permissão Equipe liberada vê a lista, sem poder alterar nada.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      ownerPassword: z.string().max(72).default(""),
+      adminToken: z.string().max(300).default(""),
+      staffId: z.number().int().positive().nullable().default(null),
+      staffToken: z.string().max(200).default(""),
+    }),
+    response: z.object({ staff: z.array(staffShape), canManage: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      let canManage = false;
+      if (args.staffId && args.staffToken && !args.ownerPassword && !args.adminToken) {
+        const me = await requireStaff(db, args.staffId, args.staffToken);
+        if (me.storeId !== args.storeId) throw new Error("Seu acesso é de outra loja. Você só entra na sua loja.");
+        if (!staffPermissionsOf(me).includes("equipe")) throw new Error("O dono não liberou esta parte para o seu acesso. Fale com o dono da loja se precisar.");
+      } else {
+        await requireStoreOwner(db, args.storeId, args.ownerPassword, args.adminToken);
+        canManage = true;
+      }
+      const rows = await db.select().from(schema.storeStaff).where(eq(schema.storeStaff.storeId, args.storeId)).orderBy(asc(schema.storeStaff.name), asc(schema.storeStaff.id));
+      return { staff: rows.map((r) => staffRow(r, store)), canManage };
+    },
+  }),
+
+  saveStoreStaff: defineAction({
+    description: "Só o dono cadastra/edita uma pessoa da equipe da loja: nome, e-mail/telefone e senha próprios dela, função (gerente, atendente, garçom, cozinha, caixa) e permissões uma a uma. Financeiro, relatórios, mensalidade e equipe nascem desligados — só ligam se o dono marcar. Trocar a senha ou desativar encerra a sessão dela na hora.",
+    request: z.object({
+      id: z.number().int().positive().nullable().default(null),
+      storeId: z.number().int().positive(),
+      ownerPassword: z.string().max(72).default(""),
+      adminToken: z.string().max(300).default(""),
+      name: z.string().trim().min(1, "Digite o nome da pessoa.").max(80),
+      email: z.string().trim().max(120).default(""),
+      phone: z.string().trim().max(30).default(""),
+      role: z.enum(STAFF_ROLES).default("atendente"),
+      permissions: z.array(z.enum(STAFF_PERMISSIONS)).nullable().default(null),
+      password: z.string().max(72).default(""),
+      active: z.boolean().default(true),
+    }),
+    response: z.object({ staff: staffShape }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStoreOwner(db, args.storeId, args.ownerPassword, args.adminToken);
+      const email = args.email.trim().toLowerCase();
+      const phone = args.phone.replace(/\D/g, "");
+      if (!email && phone.length < 10) throw new Error("Digite o e-mail ou o telefone/WhatsApp da pessoa — é com ele e a senha dela que ela entra.");
+      if (email && !email.includes("@")) throw new Error("Confira o e-mail da pessoa.");
+      const rows = await db.select().from(schema.storeStaff).where(eq(schema.storeStaff.storeId, args.storeId));
+      const dup = rows.find((r) => r.id !== args.id && ((email && (r.email ?? "").trim().toLowerCase() === email) || (phone.length >= 10 && (r.phone ?? "").replace(/\D/g, "") === phone)));
+      if (dup) throw new Error(`${dup.name} já tem acesso nesta loja com esse e-mail/telefone. Edite o acesso dele em vez de criar outro.`);
+      const permissions = normalizeStaffPermissions(args.permissions, args.role);
+      const base = { name: args.name, email, phone, role: args.role, permissionsJson: JSON.stringify(permissions), active: args.active, updatedAt: new Date() };
+      if (args.id) {
+        const [old] = await db.select().from(schema.storeStaff).where(eq(schema.storeStaff.id, args.id));
+        if (!old || old.storeId !== args.storeId) throw new Error("Pessoa da equipe não encontrada nesta loja.");
+        const patch: typeof base & { passwordHash?: string; sessionTokenHash?: string } = { ...base };
+        if (args.password) {
+          if (args.password.length < 4) throw new Error("A senha da pessoa precisa de pelo menos 4 caracteres.");
+          patch.passwordHash = await hashPassword(args.password);
+          patch.sessionTokenHash = "";
+        }
+        if (!args.active) patch.sessionTokenHash = "";
+        await db.update(schema.storeStaff).set(patch).where(eq(schema.storeStaff.id, args.id));
+        const [row] = await db.select().from(schema.storeStaff).where(eq(schema.storeStaff.id, args.id));
+        ctx.invalidateQueries();
+        return { staff: staffRow(row!, store) };
+      }
+      if (args.password.length < 4) throw new Error("Defina uma senha de pelo menos 4 caracteres para a pessoa entrar no acesso dela. Não use a senha principal do dono.");
+      const [row] = await db.insert(schema.storeStaff).values({ storeId: args.storeId, ...base, passwordHash: await hashPassword(args.password) }).returning();
+      if (!row) throw new Error("Não foi possível cadastrar a pessoa da equipe.");
+      ctx.invalidateQueries();
+      return { staff: staffRow(row, store) };
+    },
+  }),
+
+  deleteStoreStaff: defineAction({
+    description: "Só o dono exclui o acesso de uma pessoa da equipe da loja. A sessão dela cai na hora e ela não entra mais.",
+    request: z.object({
+      id: z.number().int().positive(), storeId: z.number().int().positive(),
+      ownerPassword: z.string().max(72).default(""), adminToken: z.string().max(300).default(""),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStoreOwner(db, args.storeId, args.ownerPassword, args.adminToken);
+      const [old] = await db.select().from(schema.storeStaff).where(eq(schema.storeStaff.id, args.id));
+      if (!old || old.storeId !== args.storeId) throw new Error("Pessoa da equipe não encontrada nesta loja.");
+      await db.delete(schema.storeStaff).where(eq(schema.storeStaff.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  loginStaff: defineAction({
+    description: "Entrada da equipe: e-mail ou telefone + senha própria da pessoa, cadastrados pelo dono em Equipe. Ela cai só na loja dela, com as permissões liberadas — nunca nas outras lojas do dono e nunca com o acesso principal. Se a mesma pessoa tiver acesso em mais de uma loja, escolhe a loja e entra de novo com staffId.",
+    request: z.object({
+      identifier: z.string().trim().min(3).max(120),
+      password: z.string().min(1).max(72),
+      staffId: z.number().int().positive().nullable().default(null),
+    }),
+    response: z.object({
+      choices: z.array(staffShape),
+      access: staffShape.nullable(),
+      token: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const raw = args.identifier.trim();
+      const email = raw.toLowerCase();
+      const digits = raw.replace(/\D/g, "");
+      const digitsNoCountry = digits.startsWith("55") && digits.length > 11 ? digits.slice(2) : digits;
+      const rows = await db.select().from(schema.storeStaff);
+      const matches = rows.filter((r) => (r.active ?? true)
+        && (!args.staffId || r.id === args.staffId)
+        && ((raw.includes("@") && (r.email ?? "").trim().toLowerCase() === email)
+          || (digits.length >= 10 && ((r.phone ?? "").replace(/\D/g, "") === digits
+            || ((r.phone ?? "").replace(/\D/g, "").startsWith("55") ? (r.phone ?? "").replace(/\D/g, "").slice(2) : (r.phone ?? "").replace(/\D/g, "")) === digitsNoCountry))));
+      const ok: typeof matches = [];
+      for (const r of matches) {
+        if (r.passwordHash && (await verifyPassword(args.password, r.passwordHash))) ok.push(r);
+      }
+      if (ok.length === 0) throw new Error("E-mail/telefone ou senha da equipe não confere. Confira com o dono se o seu acesso está ativo nesta loja.");
+      const stores = await db.select().from(schema.stores);
+      const storeOf = (storeId: number) => stores.find((s) => s.id === storeId);
+      if (ok.length > 1 && !args.staffId) {
+        return { choices: ok.map((r) => staffRow(r, storeOf(r.storeId))), access: null, token: "" };
+      }
+      const me = ok[0]!;
+      const token = newSessionToken();
+      await db.update(schema.storeStaff).set({ sessionTokenHash: await hashSessionToken(token), lastLoginAt: new Date(), updatedAt: new Date() }).where(eq(schema.storeStaff.id, me.id));
+      return { choices: [], access: staffRow(me, storeOf(me.storeId)), token };
+    },
+  }),
+
+  resumeStaffSession: defineAction({
+    description: "Reabre a sessão salva da pessoa da equipe neste aparelho e devolve o acesso atual dela (loja, função e permissões de agora). Desativada, excluída ou com senha trocada pelo dono, devolve acesso vazio.",
+    request: z.object({ staffId: z.number().int().positive(), token: z.string().max(200).default("") }),
+    response: z.object({ access: staffShape.nullable() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      try {
+        const me = await requireStaff(db, args.staffId, args.token);
+        const store = await requireStore(db, me.storeId);
+        return { access: staffRow(me, store) };
+      } catch {
+        return { access: null };
+      }
+    },
+  }),
+
+  logoutStaff: defineAction({
+    description: "Encerra a sessão da pessoa da equipe neste aparelho (botão Sair do painel dela).",
+    request: z.object({ staffId: z.number().int().positive(), token: z.string().max(200).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.storeStaff).where(eq(schema.storeStaff.id, args.staffId));
+      if (row && args.token && row.sessionTokenHash && sameHash(await hashSessionToken(args.token), row.sessionTokenHash)) {
+        await db.update(schema.storeStaff).set({ sessionTokenHash: "", updatedAt: new Date() }).where(eq(schema.storeStaff.id, args.staffId));
+      }
+      return { ok: true };
     },
   }),
 

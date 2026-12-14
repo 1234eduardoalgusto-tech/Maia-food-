@@ -110,7 +110,53 @@ type View =
   | { kind: "atendimento"; storeId: number }
   | { kind: "social" }
   | { kind: "motoboy" }
+  | { kind: "equipe" }
   | { kind: "dono" };
+
+/* Equipe/permissões: o DONO tem o acesso principal e entra em todas as
+   lojas dele; gerente/funcionário tem login próprio, só na loja dele, e só
+   abre o que o dono liberou. Financeiro/mensalidade nascem desligados. */
+type StaffAccess = ApiResponse<typeof api, "listStoreStaff">["staff"][number];
+type StaffPermission = StaffAccess["permissions"][number];
+type StaffRole = StaffAccess["role"];
+type PanelAccess = { kind: "dono" } | { kind: "equipe"; staff: StaffAccess; token: string };
+const OWNER_ACCESS: PanelAccess = { kind: "dono" };
+export const STAFF_PERMISSION_LABELS: Record<StaffPermission, string> = {
+  pedidos: "Pedidos", pdv: "PDV (lançar pedido)", mesas: "Mesas / Comandas", caixa: "Caixa",
+  cardapio: "Cardápio (editar/pausar)", estoque: "Estoque / Insumos", marketing: "Marketing e cupons",
+  configuracoes: "Configurações da loja", relatorios: "Relatórios", financeiro: "Financeiro (contas)",
+  mensalidade: "Mensalidade do MaiaFood", equipe: "Ver a equipe",
+};
+export const STAFF_ROLE_LABELS_CLIENT: Record<StaffRole, string> = {
+  gerente: "Gerente", atendente: "Atendente", garcom: "Garçom", cozinha: "Cozinha", caixa: "Caixa",
+};
+export function staffDefaultPermissionsClient(role: StaffRole): StaffPermission[] {
+  switch (role) {
+    case "gerente": return ["pedidos", "pdv", "mesas", "caixa", "cardapio", "estoque", "marketing", "configuracoes"];
+    case "atendente": return ["pedidos", "pdv", "mesas"];
+    case "garcom": return ["mesas", "pdv", "pedidos"];
+    case "cozinha": return ["pedidos", "estoque"];
+    case "caixa": return ["caixa", "pedidos", "pdv"];
+  }
+}
+export function hasStaffPermission(access: PanelAccess, permission: StaffPermission): boolean {
+  return access.kind === "dono" || access.staff.permissions.includes(permission);
+}
+const LS_STAFF_SESSION_KEY = "maia-food:staff-session";
+export function readStaffSession(): { staffId: number; token: string } | null {
+  try {
+    const raw = window.localStorage.getItem(LS_STAFF_SESSION_KEY);
+    if (!raw) return null;
+    const j = JSON.parse(raw) as { staffId?: unknown; token?: unknown };
+    return typeof j.staffId === "number" && typeof j.token === "string" && j.token ? { staffId: j.staffId, token: j.token } : null;
+  } catch { return null; }
+}
+export function saveStaffSession(session: { staffId: number; token: string } | null) {
+  try {
+    if (session) window.localStorage.setItem(LS_STAFF_SESSION_KEY, JSON.stringify(session));
+    else window.localStorage.removeItem(LS_STAFF_SESSION_KEY);
+  } catch { /* sem armazenamento: entra de novo na próxima */ }
+}
 
 export function getDeviceKey(): string {
   try {
@@ -1373,6 +1419,7 @@ export function App() {
     } catch { /* sem URL editável neste ambiente */ }
   }, []);
   const [view, setView] = useState<View>({ kind: "home" });
+  const [panelAccess, setPanelAccess] = useState<PanelAccess>(OWNER_ACCESS);
   const [restored, setRestored] = useState(false);
   const stores = useQuery({ queryKey: ["stores"], queryFn: () => api.listStores({}) });
 
@@ -1396,14 +1443,32 @@ export function App() {
   };
   const goPainel = (storeId: number) => {
     clearLinkHash();
-    // Entrar salva a sessão durável: fechar o app e reabrir volta direto para cá.
+    // Acesso principal do dono: limpa qualquer sessão de equipe deste
+    // aparelho e salva a sessão durável do dono (todas as lojas dele).
+    saveStaffSession(null);
+    setPanelAccess(OWNER_ACCESS);
     void persistStoreSession(storeId);
     setView({ kind: "painel", storeId });
     window.scrollTo({ top: 0 });
   };
+  const goPainelEquipe = (staff: StaffAccess, token: string) => {
+    clearLinkHash();
+    // Equipe NÃO usa a sessão do dono: apaga a sessão principal deste
+    // aparelho para o gerente não reabrir depois como dono.
+    void clearStoreSession();
+    saveStaffSession({ staffId: staff.id, token });
+    setPanelAccess({ kind: "equipe", staff, token });
+    setView({ kind: "painel", storeId: staff.storeId });
+    window.scrollTo({ top: 0 });
+  };
   const exitToHome = () => {
     clearLinkHash();
-    // Sair é a ÚNICA coisa que encerra a sessão: apaga o token do aparelho e do servidor.
+    // Sair encerra a sessão de quem estiver usando: equipe ou dono.
+    if (panelAccess.kind === "equipe") {
+      void api.logoutStaff({ staffId: panelAccess.staff.id, token: panelAccess.token }).catch(() => undefined);
+      saveStaffSession(null);
+      setPanelAccess(OWNER_ACCESS);
+    }
     void clearStoreSession();
     setView({ kind: "home" });
     window.scrollTo({ top: 0 });
@@ -1433,6 +1498,24 @@ export function App() {
         if (!cancelled) { setRestored(true); setView({ kind: "home" }); }
         return;
       }
+      // 0) Sessão da EQUIPE neste aparelho: gerente/funcionário reabre só na
+      //    loja dele, com as permissões de agora (o servidor confere). Se o
+      //    dono desativou/trocou a senha, a sessão cai e volta para a entrada.
+      const staffSession = readStaffSession();
+      if (staffSession) {
+        try {
+          const r = await api.resumeStaffSession(staffSession);
+          if (cancelled) return;
+          if (r.access && storeList.some((s) => s.id === r.access!.storeId)) {
+            setPanelAccess({ kind: "equipe", staff: r.access, token: staffSession.token });
+            setRestored(true);
+            setView({ kind: "painel", storeId: r.access.storeId });
+            return;
+          }
+          saveStaffSession(null);
+        } catch { /* sem rede agora: segue para as outras sessões */ }
+      }
+      if (cancelled) return;
       // 1) Sessão amarrada à CONTA de quem está usando: o servidor identifica a
       //    pessoa pelo próprio Muse a cada abertura, sem depender de NADA
       //    guardado no aparelho. É ela que resolve o "fecha o app e cai no
@@ -1541,12 +1624,13 @@ export function App() {
           </p>
         )}
         {view.kind === "home" && (
-          <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={savedStore} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} />
+          <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={panelAccess.kind === "equipe" ? null : savedStore} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} onEquipe={() => { setView({ kind: "equipe" }); window.scrollTo({ top: 0 }); }} />
         )}
         {view.kind === "loja" && <LojaView storeId={view.storeId} onAtendimento={() => { setView({ kind: "atendimento", storeId: view.storeId }); window.scrollTo({ top: 0 }); }} />}
         {view.kind === "atendimento" && <AiChatView storeId={view.storeId} onBack={() => goLoja(view.storeId)} />}
         {view.kind === "painel" && (
           <PainelView
+            access={panelAccess}
             storeId={view.storeId}
             stores={stores.data?.stores ?? []}
             onSelectStore={goPainel}
@@ -1557,6 +1641,7 @@ export function App() {
         )}
         {view.kind === "social" && <SocialFeedView onLoja={goLoja} />}
         {view.kind === "motoboy" && <CourierView />}
+        {view.kind === "equipe" && <StaffLoginView onEnter={goPainelEquipe} />}
         {view.kind === "dono" && <DonoView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} />}
       </main>
     </div>
@@ -1820,6 +1905,7 @@ function HomeView({
   savedStore,
   onExit,
   onMotoboy,
+  onEquipe,
 }: {
   stores: Store[];
   loading: boolean;
@@ -1829,6 +1915,7 @@ function HomeView({
   savedStore?: Store | null;
   onExit?: () => void;
   onMotoboy?: () => void;
+  onEquipe?: () => void;
 }) {
   const demo = stores.find((s) => s.approvalStatus === "aprovada") ?? stores[0];
   const [storeSearch, setStoreSearch] = useState("");
@@ -1891,6 +1978,20 @@ function HomeView({
           <EnterStoreForm onEnter={onPainel} />
         </div>
       </section>
+      {onEquipe && (
+        <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--gold)] text-[var(--ink)]"><Users size={26} /></span>
+            <div className="min-w-0 flex-1">
+              <h2 className="font-display text-xl font-black">Você é da equipe?</h2>
+              <p className="text-sm text-[var(--dim)]">Gerente ou funcionário: entre com o seu e-mail/telefone e a sua senha. Você cai só na sua loja, no que o dono liberou para você.</p>
+            </div>
+          </div>
+          <button type="button" onClick={onEquipe} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--ink)] px-5 py-4 font-display text-lg font-black text-[var(--on-ink)]">
+            <Users size={22} /> Sou da equipe — entrar
+          </button>
+        </section>
+      )}
       {onMotoboy && (
         <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <div className="flex flex-wrap items-center gap-3">
@@ -2947,11 +3048,12 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
 
 /* -------------------------------- Store panel ------------------------------ */
 
-type PanelScreen = "inicio" | "minhaslojas" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "estoque" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
+type PanelScreen = "inicio" | "minhaslojas" | "equipe" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "estoque" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
 
 export const PANEL_TITLES: Record<PanelScreen, string> = {
   inicio: "Início",
   minhaslojas: "Minhas lojas",
+  equipe: "Equipe e permissões",
   pedidos: "Pedidos",
   pdv: "PDV — novo pedido",
   mesas: "Mesas / Comandas",
@@ -2983,9 +3085,33 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   saude: "Saúde do Sistema",
 };
 
+/** O que cada tela do painel exige da equipe. Dono abre tudo; gerente/
+    funcionário só abre a tela se o dono liberou a permissão dela. */
+export function canAccessScreen(access: PanelAccess, screen: PanelScreen): boolean {
+  if (access.kind === "dono") return true;
+  const has = (perm: StaffPermission) => access.staff.permissions.includes(perm);
+  switch (screen) {
+    case "inicio": case "suporte": case "treinamento": case "sugestoes": return true;
+    case "minhaslojas": case "perfil": return false; // só o dono, em todas as lojas dele
+    case "pedidos": case "atendimento": return has("pedidos");
+    case "pdv": return has("pdv");
+    case "mesas": return has("mesas");
+    case "caixa": return has("caixa");
+    case "cardapio": return has("cardapio");
+    case "pausar": return has("cardapio") || has("estoque");
+    case "estoque": return has("estoque");
+    case "disparos": case "cupons": case "fidelidade": case "marketing": case "social": case "parceiros": case "meulink": return has("marketing");
+    case "relatorios": case "consultor": return has("relatorios");
+    case "contas": case "indicacoes": return has("financeiro");
+    case "mensalidade": return has("mensalidade");
+    case "config": case "impressoras": case "integracoes": case "fechar": case "saude": return has("configuracoes");
+    case "equipe": return has("equipe");
+  }
+}
+
 export const CONFIG_SUB_TITLES: Record<ConfigSub, string> = {
   gerais: "Gerais", tipos: "Tipos de Pedido", opcionais: "Funcionalidades Opcionais", logo: "Logo e Design",
-  redes: "Redes Sociais e Rastreamento", usuarios: "Usuários", motoboys: "Motoboys", horarios: "Horários de Funcionamento",
+  redes: "Redes Sociais e Rastreamento", usuarios: "Equipe e permissões", motoboys: "Motoboys", horarios: "Horários de Funcionamento",
   agendamento: "Agendamento e Estimativas", descontos: "Descontos e Acréscimos", taxa: "Taxa de Entrega",
   pagamento: "Formas de Pagamento", multicidades: "Multi Cidades", ifood: "Integração iFood", food99: "Integração 99Food",
   entregas99: "Integração 99Entregas", api: "Integrações/API aberta", automacao: "Automação WhatsApp",
@@ -3025,7 +3151,7 @@ const ORDER_STATUS: { key: Exclude<Order["status"], "aguardando_pagamento">; lab
   { key: "recusado", label: "Recusado" },
 ];
 
-function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Menu | undefined; onNavigate: (k: PanelScreen) => void; onLoja: () => void }) {
+function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: { store: Store; menu: Menu | undefined; onNavigate: (k: PanelScreen) => void; onLoja: () => void; access?: PanelAccess }) {
   const onTab = onNavigate;
   const aiChats = useQuery({ queryKey: ["ai-chats", store.id], queryFn: () => api.listAiChats({ storeId: store.id }) });
   const aiWaiting = (aiChats.data?.chats ?? []).filter((c) => c.needsHuman).length;
@@ -3101,6 +3227,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       { key: "estoque", label: "Estoque", icon: <Package size={22} />, bg: "#7e22ce", badge: lowStockCount > 0 ? String(lowStockCount) : undefined },
       { key: "config", label: "Configurações", icon: <Settings size={22} />, bg: "#3b9eff" },
       { key: "minhaslojas", label: "Minhas lojas", icon: <MapPin size={22} />, bg: "#0e7490" },
+      { key: "equipe", label: "Equipe", icon: <Users size={22} />, bg: "#0f766e" },
       { key: "relatorios", label: "Relatórios", icon: <TrendingUp size={22} />, bg: "#808080" },
       { key: "consultor", label: "Consultor IA", icon: <Bot size={22} />, bg: "#14b8a6" },
       { key: "saude", label: "Saúde do Sistema", icon: <HeartPulse size={22} />, bg: "#0e7490", badge: healthOpen > 0 ? String(healthOpen) : undefined },
@@ -3119,7 +3246,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
   ];
   const norm = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const q = norm(busca.trim());
-  const visibleGroups = groups.map((g) => ({ ...g, buttons: g.buttons.filter((b) => !q || norm(b.label).includes(q) || norm(g.title).includes(q)) })).filter((g) => g.buttons.length > 0);
+  const visibleGroups = groups.map((g) => ({ ...g, buttons: g.buttons.filter((b) => canAccessScreen(access, b.key) && (!q || norm(b.label).includes(q) || norm(g.title).includes(q))) })).filter((g) => g.buttons.length > 0);
   const totalVisible = visibleGroups.reduce((s, g) => s + g.buttons.length, 0);
 
   const shareText = storeShareText(store.name, store.slug);
@@ -3154,9 +3281,11 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       <div className="hidden flex-wrap items-center gap-x-5 gap-y-1.5 rounded-xl border border-[#e7e7e0] bg-white px-4 py-2.5 text-sm lg:flex">
         <span className="flex items-center gap-2">
           <strong className="font-display">{store.name}</strong>
+          {hasStaffPermission(access, "mensalidade") && (
           <button type="button" onClick={() => onNavigate("mensalidade")} className={`rounded px-2 py-0.5 text-xs font-bold text-white ${store.billingBlocked ? "bg-red-600" : "bg-[#d97757]"}`}>
             {store.billingBlocked ? "Mensalidade vencida" : `Mensalidade · ${store.tierLabel}`}
           </button>
+          )}
           <span className={`rounded px-2 py-0.5 text-xs font-black text-white ${store.isOpen ? "bg-emerald-500" : "bg-red-600"}`}>{store.isOpen ? "Aberto!" : "Fechado!"}</span>
         </span>
         <button type="button" onClick={() => onNavigate("relatorios")} className="flex items-center gap-1.5" aria-label="Ver avaliações da loja">
@@ -3164,10 +3293,12 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
           <span className="font-bold">{store.ratingAvg !== null ? store.ratingAvg.toLocaleString("pt-BR", { minimumFractionDigits: 1 }) : "—"}</span>
           <span className="text-[#2563eb] underline underline-offset-2">(ver avaliações{store.ratingCount > 0 ? ` · ${store.ratingCount}` : ""})</span>
         </button>
+        {hasStaffPermission(access, "financeiro") && (
         <span className="ml-auto flex items-center gap-2">
           <span>Faturamento do mês: <strong>{fmt(store.monthSalesCents)}</strong> · {store.monthOrdersCount} pedidos</span>
           <button type="button" onClick={() => onNavigate("relatorios")} className="rounded-md bg-[#0284c7] px-3 py-1.5 font-display text-sm font-bold text-white">Ver resumo mensal</button>
         </span>
+        )}
       </div>
       <div className="hidden space-y-1.5 rounded-xl border border-[#e7e7e0] bg-white px-4 py-3 text-sm lg:block">
         <div className="flex items-center gap-3">
@@ -3224,6 +3355,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       {copyMsg && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{copyMsg}</p>}
 
       {/* Fechamentos igual ao print — efeito real nos pedidos */}
+      {hasStaffPermission(access, "configuracoes") && (
       <div className="space-y-2 lg:grid lg:grid-cols-4 lg:gap-2 lg:space-y-0">
         <button type="button" disabled={channels.isPending} onClick={() => store.isOpen ? doChannels({ isOpen: false, deliveryOpen: false, onlineOpen: false, ifoodOpen: false, clearScheduledClose: true }, "Loja fechada: tudo parado (delivery, mesa, retirada, MaiaFood e iFood).") : doChannels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true }, "Loja aberta: tudo funcionando de novo.")} className="flex w-full items-center gap-3 rounded-xl bg-[#dd3b3b] px-4 py-4 text-left font-display text-lg lg:px-3 lg:py-2 lg:text-sm font-bold text-white disabled:opacity-50">
           <Home size={22} className="shrink-0" /><span className="flex-1">{store.isOpen ? "Fechar Tudo" : "Abrir Tudo"}</span><ChevronRight size={22} />
@@ -3271,6 +3403,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
         )}
       </div>
 
+      )}
       {qrTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" role="dialog" aria-modal="true" aria-label="QR Code da loja">
           <div className="w-full max-w-xs rounded-3xl bg-white p-5 text-center text-[#14201b]">
@@ -3315,7 +3448,8 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
         ))}
       </div>
 
-      {/* Resumo rápido da loja */}
+      {/* Resumo rápido da loja: vendas são financeiro — equipe só vê se o dono liberou */}
+      {hasStaffPermission(access, "financeiro") && (
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3">
           <p className="font-display text-lg font-black leading-tight">{fmt(store.todaySalesCents)}</p>
@@ -3331,7 +3465,8 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
         </div>
       </div>
 
-      {!allDone && (
+      )}
+      {access.kind === "dono" && !allDone && (
         <details className="rounded-2xl border-2 border-[#d92323] bg-white p-4">
           <summary className="cursor-pointer font-display font-black">Primeiros passos — deixe sua loja pronta ({doneCount} de {checklist.length})</summary>
           <ul className="mt-3 space-y-2">
@@ -3352,10 +3487,10 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
         <div>
           <h3 className="mb-2 font-display text-sm font-black uppercase tracking-wide text-[#5c6b62]">Mais da sua loja</h3>
           <div className="divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[#e7e7e0] bg-white">
-            <ListRow label="Meu Link" desc={`Seu link: ${storeFullLink(store.slug)} — copiar, compartilhar, QR Code e trocar o final`} icon={<Link2 size={19} />} onClick={() => onNavigate("meulink")} />
-            <ListRow label="Integrações / iFood" desc="Configurar a integração com o iFood" icon={<Link2 size={19} />} onClick={() => onNavigate("integracoes")} />
-            <ListRow label="Publicações / Rede social" desc="Publique fotos, promoções e novidades para seus clientes" icon={<Megaphone size={19} />} onClick={() => onNavigate("social")} />
-            <ListRow label="Perfil do lojista" desc="Seus dados, senha e status da loja" icon={<Users size={19} />} onClick={() => onNavigate("perfil")} />
+            {canAccessScreen(access, "meulink") && <ListRow label="Meu Link" desc={`Seu link: ${storeFullLink(store.slug)} — copiar, compartilhar, QR Code e trocar o final`} icon={<Link2 size={19} />} onClick={() => onNavigate("meulink")} />}
+            {canAccessScreen(access, "integracoes") && <ListRow label="Integrações / iFood" desc="Configurar a integração com o iFood" icon={<Link2 size={19} />} onClick={() => onNavigate("integracoes")} />}
+            {canAccessScreen(access, "social") && <ListRow label="Publicações / Rede social" desc="Publique fotos, promoções e novidades para seus clientes" icon={<Megaphone size={19} />} onClick={() => onNavigate("social")} />}
+            {canAccessScreen(access, "perfil") && <ListRow label="Perfil do lojista" desc="Seus dados, senha e status da loja" icon={<Users size={19} />} onClick={() => onNavigate("perfil")} />}
           </div>
         </div>
       )}
@@ -3931,7 +4066,239 @@ function MinhasLojasTab({ store, onSelectStore, onLoja }: {
   );
 }
 
+/* ------------------------- Equipe e permissões ------------------------- */
+
+function StaffLoginView({ onEnter }: { onEnter: (staff: StaffAccess, token: string) => void }) {
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [choices, setChoices] = useState<StaffAccess[]>([]);
+  const login = async (staffId?: number) => {
+    setError("");
+    if (identifier.trim().length < 3) { setError("Digite o seu e-mail ou telefone cadastrado pelo dono."); return; }
+    if (!password) { setError("Digite a sua senha."); return; }
+    setBusy(true);
+    try {
+      const r = await api.loginStaff({ identifier: identifier.trim(), password, staffId: staffId ?? null });
+      if (r.access && r.token) { onEnter(r.access, r.token); return; }
+      setChoices(r.choices);
+      if (r.choices.length === 0) setError("Não foi possível entrar agora. Tente de novo.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível entrar agora. Tente de novo.");
+    } finally { setBusy(false); }
+  };
+  return (
+    <section className="mx-auto mt-6 max-w-xl rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
+      <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Users size={26} className="text-[var(--accent)]" /> Sou da equipe — entrar</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">Gerente ou funcionário: entre com o <strong>seu</strong> e-mail ou telefone e a <strong>sua</strong> senha, cadastrados pelo dono em Equipe e permissões. Você cai só na sua loja e só abre o que o dono liberou — financeiro e mensalidade ficam com o dono, a menos que ele libere.</p>
+      <form className="mt-4 grid gap-3" onSubmit={(e) => { e.preventDefault(); void login(); }}>
+        <div>
+          <label htmlFor="staff-id" className={labelCls}>Seu e-mail ou telefone</label>
+          <input id="staff-id" className={inputCls} value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="Ex.: gerente@email.com.br ou (00) 00000-0000" autoComplete="username" />
+        </div>
+        <div>
+          <label htmlFor="staff-pass" className={labelCls}>Sua senha</label>
+          <input id="staff-pass" type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="A senha que o dono criou para você" autoComplete="current-password" />
+        </div>
+        {error && <p role="alert" className="text-sm font-semibold text-red-600">{error}</p>}
+        <button type="submit" disabled={busy} className="w-full rounded-xl bg-[var(--accent)] px-4 py-3.5 font-display text-base font-black text-[var(--on-accent)] disabled:opacity-50">
+          {busy ? "Entrando…" : "Entrar na minha loja"}
+        </button>
+      </form>
+      {choices.length > 1 && (
+        <div className="mt-4 grid gap-2">
+          <p className="text-sm font-semibold">Você tem acesso em mais de uma loja. Toque na loja de hoje:</p>
+          {choices.map((c) => (
+            <button key={c.id} type="button" disabled={busy} onClick={() => void login(c.id)} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left font-display font-bold disabled:opacity-50">
+              <span>{c.storeName}{c.cityLabel ? ` — ${c.cityLabel}` : ""}<span className="block text-sm font-semibold text-[var(--dim)]">{c.roleLabel}</span></span>
+              <ChevronRight size={18} className="shrink-0 text-[var(--dim)]" />
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="mt-3 text-xs text-[var(--dim)]">Ainda não tem acesso? Peça para o dono cadastrar você no painel dele, em Gestão → Equipe. Não use a senha principal do dono — ela é só dele, em todas as lojas.</p>
+    </section>
+  );
+}
+
+function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
+  const qc = useQueryClient();
+  const isOwner = access.kind === "dono";
+  const [ownerPassword, setOwnerPassword] = useState("");
+  const [unlocked, setUnlocked] = useState(false);
+  const [error, setError] = useState("");
+  const [okMsg, setOkMsg] = useState("");
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [role, setRole] = useState<StaffRole>("gerente");
+  const [permissions, setPermissions] = useState<StaffPermission[]>(() => staffDefaultPermissionsClient("gerente"));
+  const [password, setPassword] = useState("");
+  const [active, setActive] = useState(true);
+
+  const listArgs = isOwner
+    ? { storeId: store.id, ownerPassword, adminToken: readOwnerToken(), staffId: null, staffToken: "" }
+    : { storeId: store.id, ownerPassword: "", adminToken: "", staffId: access.staff.id, staffToken: access.token };
+  const q = useQuery({
+    queryKey: ["store-staff", store.id, isOwner ? (unlocked ? "dono" : "trancado") : access.staff.id],
+    queryFn: () => api.listStoreStaff(listArgs),
+    enabled: !isOwner || unlocked,
+    retry: false,
+  });
+  const staff = q.data?.staff ?? [];
+  const canManage = isOwner && unlocked && (q.data?.canManage ?? false);
+
+  const resetForm = () => {
+    setEditingId(null); setName(""); setEmail(""); setPhone("");
+    setRole("gerente"); setPermissions(staffDefaultPermissionsClient("gerente"));
+    setPassword(""); setActive(true);
+  };
+  const save = useMutation({
+    mutationFn: () => api.saveStoreStaff({
+      id: editingId, storeId: store.id, ownerPassword, adminToken: readOwnerToken(),
+      name: name.trim(), email: email.trim(), phone: phone.trim(), role, permissions,
+      password, active,
+    }),
+    onSuccess: (r) => {
+      setError("");
+      setOkMsg(editingId
+        ? `${r.staff.name} atualizado! ${r.staff.active ? "O acesso dele já vale com as permissões novas." : "Acesso desativado: ele não entra mais."}`
+        : `${r.staff.name} cadastrado! Ele entra em “Sou da equipe — entrar”, com o e-mail/telefone e a senha dele — só nesta loja.`);
+      resetForm();
+      qc.invalidateQueries({ queryKey: ["store-staff", store.id] });
+    },
+    onError: (e) => { setOkMsg(""); setError(e instanceof Error ? e.message : "Não foi possível salvar a pessoa da equipe."); },
+  });
+  const remove = useMutation({
+    mutationFn: (id: number) => api.deleteStoreStaff({ id, storeId: store.id, ownerPassword, adminToken: readOwnerToken() }),
+    onSuccess: () => { setError(""); setOkMsg("Acesso excluído. A pessoa não entra mais nesta loja."); if (editingId) resetForm(); qc.invalidateQueries({ queryKey: ["store-staff", store.id] }); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível excluir o acesso."),
+  });
+  const startEdit = (person: StaffAccess) => {
+    setEditingId(person.id); setName(person.name); setEmail(person.email); setPhone(person.phone);
+    setRole(person.role); setPermissions(person.permissions); setPassword(""); setActive(person.active);
+    setError(""); setOkMsg("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+  const togglePermission = (perm: StaffPermission, on: boolean) =>
+    setPermissions((cur) => on ? [...new Set([...cur, perm])] : cur.filter((x) => x !== perm));
+
+  return (
+    <section className="mt-5 max-w-2xl space-y-4">
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4 text-sm leading-relaxed">
+        <p className="font-display text-base font-black">Como funciona</p>
+        <ul className="mt-2 list-disc space-y-1 pl-5">
+          <li><strong>Dono (acesso principal):</strong> entra com o e-mail/WhatsApp/CPF-CNPJ e a senha principal e acessa <strong>todas as suas lojas</strong> em Minhas lojas. Essa senha é só sua — não passe para gerente nem funcionário.</li>
+          <li><strong>Gerente/funcionário:</strong> cada um tem <strong>login próprio</strong> (e-mail ou telefone + senha dele) e entra só <strong>nesta loja</strong>, pelo botão “Sou da equipe — entrar” na tela inicial.</li>
+          <li><strong>Permissões:</strong> você liga só o que cada um pode abrir. <strong>Financeiro, Relatórios, Mensalidade e Equipe nascem desligados</strong> — só aparecem se você marcar aqui.</li>
+          <li>Desativar, excluir ou trocar a senha derruba a sessão da pessoa na hora.</li>
+        </ul>
+      </div>
+
+      {isOwner && !unlocked && (
+        <form className="rounded-2xl border-2 border-teal-700 bg-teal-50 p-4" onSubmit={(e) => { e.preventDefault(); setError(""); setUnlocked(true); }}>
+          <p className="font-display font-black">Confirme que é o dono</p>
+          <p className="mt-1 text-sm text-[#5c6b62]">Digite a <strong>senha principal do dono</strong> para ver e mexer na equipe desta loja. Ela não fica salva neste aparelho.</p>
+          <label htmlFor="equipe-owner-pass" className={`${labelCls} mt-3`}>Senha principal do dono</label>
+          <input id="equipe-owner-pass" type="password" className={inputCls} value={ownerPassword} onChange={(e) => setOwnerPassword(e.target.value)} placeholder="A senha do acesso principal" autoComplete="current-password" />
+          <button type="submit" disabled={!ownerPassword} className="mt-3 w-full rounded-xl bg-teal-700 px-4 py-3.5 font-display font-black text-white disabled:opacity-50">Abrir a equipe</button>
+          <p className="mt-2 text-xs text-[#5c6b62]">Ainda não tem senha principal? Crie no Perfil do lojista antes de cadastrar a equipe.</p>
+        </form>
+      )}
+
+      {q.isError && (
+        <p role="alert" className="rounded-2xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-700">
+          {q.error instanceof Error ? q.error.message : "Não foi possível abrir a equipe."}
+          {isOwner && <button type="button" className="ml-2 underline" onClick={() => { setUnlocked(false); setOwnerPassword(""); }}>Tentar outra senha</button>}
+        </p>
+      )}
+      {error && <p role="alert" className="text-sm font-semibold text-red-600">{error}</p>}
+      {okMsg && <p role="status" className="rounded-2xl bg-emerald-50 px-4 py-3 text-sm font-semibold text-emerald-800">{okMsg}</p>}
+
+      {(canManage || !isOwner) && (
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+          <p className="font-display font-black">Equipe de {store.name} ({staff.length})</p>
+          {q.isPending && <p className="mt-2 text-sm text-[#5c6b62]">Carregando a equipe…</p>}
+          {!q.isPending && staff.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">Ninguém cadastrado ainda. Cadastre o primeiro gerente ou funcionário no formulário abaixo.</p>}
+          <ul className="mt-3 space-y-2">
+            {staff.map((person) => (
+              <li key={person.id} className="rounded-xl border border-[#eeeeea] bg-[#f6f6f3] p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="min-w-0 flex-1">
+                    <strong>{person.name}</strong> <span className="text-sm text-[#5c6b62]">· {person.roleLabel}</span>
+                    <span className={`ml-2 rounded-full px-2 py-0.5 text-xs font-black ${person.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{person.active ? "Ativo" : "Desativado"}</span>
+                    <span className="block truncate text-sm text-[#5c6b62]">{person.email || person.phone}{person.lastLoginAt ? ` · entrou ${new Date(person.lastLoginAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}` : " · ainda não entrou"}</span>
+                  </span>
+                  {canManage && (
+                    <span className="flex shrink-0 gap-2">
+                      <button type="button" onClick={() => startEdit(person)} className="rounded-lg border border-[#d8d8d2] bg-white px-3 py-2 text-sm font-display font-bold">Editar</button>
+                      <button type="button" disabled={remove.isPending} onClick={() => { if (window.confirm(`Excluir o acesso de ${person.name} nesta loja? Ele não entra mais.`)) remove.mutate(person.id); }} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-display font-bold text-white disabled:opacity-50">Excluir</button>
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1.5 text-xs text-[#5c6b62]">Pode abrir: {person.permissions.length ? person.permissions.map((perm) => STAFF_PERMISSION_LABELS[perm]).join(", ") : "nada ainda — ligue as permissões na edição"}.</p>
+              </li>
+            ))}
+          </ul>
+          {!isOwner && <p className="mt-2 text-xs text-[#5c6b62]">Você só vê a lista. Quem cadastra, edita ou exclui é o dono, com a senha principal.</p>}
+        </div>
+      )}
+
+      {canManage && (
+        <form className="space-y-3 rounded-2xl border border-[#e7e7e0] bg-white p-4" onSubmit={(e) => {
+          e.preventDefault(); setError(""); setOkMsg("");
+          if (!name.trim()) { setError("Digite o nome da pessoa."); return; }
+          if (!email.trim() && phone.replace(/\D/g, "").length < 10) { setError("Digite o e-mail ou o telefone/WhatsApp da pessoa."); return; }
+          if (!editingId && password.length < 4) { setError("Defina uma senha de pelo menos 4 caracteres para a pessoa — não use a sua senha principal."); return; }
+          save.mutate();
+        }}>
+          <p className="font-display text-lg font-black">{editingId ? "Editar acesso" : "Cadastrar gerente / funcionário"}</p>
+          <div><label htmlFor="staff-name" className={labelCls}>Nome *</label><input id="staff-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Maria Gerente" /></div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div><label htmlFor="staff-email" className={labelCls}>E-mail dele</label><input id="staff-email" type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="maria@email.com.br" autoComplete="off" /></div>
+            <div><label htmlFor="staff-phone" className={labelCls}>Telefone / WhatsApp dele</label><input id="staff-phone" className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="(00) 00000-0000" inputMode="tel" autoComplete="off" /></div>
+          </div>
+          <p className="-mt-1 text-xs text-[#5c6b62]">Ele entra com o e-mail <strong>ou</strong> o telefone, mais a senha abaixo. Preencha pelo menos um dos dois.</p>
+          <div>
+            <label htmlFor="staff-role" className={labelCls}>Função</label>
+            <select id="staff-role" className={inputCls} value={role} onChange={(e) => { const r = e.target.value as StaffRole; setRole(r); if (!editingId) setPermissions(staffDefaultPermissionsClient(r)); }}>
+              {(Object.keys(STAFF_ROLE_LABELS_CLIENT) as StaffRole[]).map((r) => <option key={r} value={r}>{STAFF_ROLE_LABELS_CLIENT[r]}</option>)}
+            </select>
+            <p className="mt-1 text-xs text-[#5c6b62]">Ao trocar a função num cadastro novo, as permissões abaixo já vêm no padrão dela — ajuste uma a uma do seu jeito.</p>
+          </div>
+          <fieldset>
+            <legend className="text-sm font-semibold">O que ele pode abrir nesta loja</legend>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              {(Object.keys(STAFF_PERMISSION_LABELS) as StaffPermission[]).map((perm) => (
+                <label key={perm} className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${["financeiro", "mensalidade", "relatorios", "equipe"].includes(perm) ? "border-amber-300 bg-amber-50" : "border-[#e7e7e0] bg-white"}`}>
+                  <span className="text-sm font-semibold">{STAFF_PERMISSION_LABELS[perm]}{["financeiro", "mensalidade"].includes(perm) && <span className="block text-xs font-normal text-amber-800">Só ligue se você confiar — é dinheiro da loja.</span>}</span>
+                  <input type="checkbox" aria-label={`Permitir ${STAFF_PERMISSION_LABELS[perm]}`} checked={permissions.includes(perm)} onChange={(e) => togglePermission(perm, e.target.checked)} className="h-6 w-6 shrink-0 accent-teal-700" />
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <div>
+            <label htmlFor="staff-new-pass" className={labelCls}>{editingId ? "Senha nova (vazio = mantém a atual)" : "Senha dele *"}</label>
+            <input id="staff-new-pass" type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Senha só dele — nunca a sua senha principal" autoComplete="new-password" />
+          </div>
+          <label className="flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[#e7e7e0] bg-white px-4 py-3">
+            <span className="font-semibold">Acesso ativo<span className="block text-sm font-normal text-[#5c6b62]">Desligado, ele não entra mais (a sessão dele cai na hora).</span></span>
+            <input type="checkbox" aria-label="Acesso ativo" checked={active} onChange={(e) => setActive(e.target.checked)} className="h-6 w-6 shrink-0 accent-teal-700" />
+          </label>
+          <div className="flex flex-wrap gap-2">
+            <button type="submit" disabled={save.isPending} className="flex-1 rounded-xl bg-teal-700 px-4 py-3.5 font-display font-black text-white disabled:opacity-50">{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar na equipe"}</button>
+            {editingId && <button type="button" onClick={resetForm} className="rounded-xl border border-[#d8d8d2] bg-white px-4 py-3.5 font-display font-bold">Cancelar edição</button>}
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
 function PainelView({
+  access = OWNER_ACCESS,
   storeId,
   stores,
   onSelectStore,
@@ -3939,6 +4306,7 @@ function PainelView({
   onLojaStore,
   onExit,
 }: {
+  access?: PanelAccess;
   storeId: number;
   stores: Store[];
   onSelectStore: (id: number) => void;
@@ -3964,12 +4332,13 @@ function PainelView({
   // refetchIntervalInBackground: no PC o painel fica em aba atrás de outra
   // (WhatsApp/InstaDelivery) e, sem isto, o React Query PAUSA a consulta —
   // o pedido nem chegava ao painel para tocar. Idem foco/visibilidade.
-  const panelOrders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000, refetchIntervalInBackground: true, refetchOnWindowFocus: true, staleTime: 0 });
+  const panelOrders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000, refetchIntervalInBackground: true, refetchOnWindowFocus: true, staleTime: 0, enabled: canAccessScreen(access, "pedidos") });
   const waitingNew = panelOrders.data?.counts?.novo ?? (panelOrders.data?.orders ?? []).filter((o) => o.status === "novo").length;
   // Multicidade: o seletor troca só entre as lojas do MESMO dono (não mistura
   // loja de outro lojista). Dono da plataforma logado continua vendo todas.
-  const myStoresQ = useQuery({ queryKey: ["my-stores", storeId], queryFn: () => api.listMyStores({ storeId }) });
-  const switcherStores = readOwnerToken() ? stores : (myStoresQ.data?.stores ?? stores.filter((st) => st.id === storeId));
+  const myStoresQ = useQuery({ queryKey: ["my-stores", storeId], queryFn: () => api.listMyStores({ storeId }), enabled: access.kind === "dono" });
+  const switcherStores = access.kind === "equipe" ? stores.filter((st) => st.id === storeId)
+    : readOwnerToken() ? stores : (myStoresQ.data?.stores ?? stores.filter((st) => st.id === storeId));
   // Recém-chegado já aceito automaticamente (nunca foi "novo"): toca até o
   // lojista ver. Ver updateOrderAlertState acima.
   const orderAlertRef = useRef<OrderAlertState | null>(null);
@@ -4075,6 +4444,7 @@ function PainelView({
     })();
   }, [panelOrders.data, store, storeId]);
   const go = (s: PanelScreen) => {
+    if (!canAccessScreen(access, s)) { setHistory([]); setScreen("inicio"); return; }
     if (s === screen) return;
     if (s === "inicio") { setHistory([]); setScreen("inicio"); return; }
     setHistory((h) => [...h.slice(-19), screen]);
@@ -4096,13 +4466,13 @@ function PainelView({
     : screen === "relatorios" && relView !== "menu" ? `Relatórios › ${RELATORIO_TITLES[relView] ?? "Relatórios"}`
     : PANEL_TITLES[screen];
 
-  const quickNav: { key: PanelScreen; label: string; icon: ReactNode }[] = [
+  const quickNav: { key: PanelScreen; label: string; icon: ReactNode }[] = ([
     { key: "inicio", label: "Início", icon: <Home size={20} /> },
     { key: "pedidos", label: "Pedidos", icon: <ShoppingBag size={20} /> },
     { key: "cardapio", label: "Cardápio", icon: <LayoutDashboard size={20} /> },
     { key: "disparos", label: "Disparos", icon: <Megaphone size={20} /> },
     { key: "perfil", label: "Perfil", icon: <Users size={20} /> },
-  ];
+  ] as { key: PanelScreen; label: string; icon: ReactNode }[]).filter((t) => canAccessScreen(access, t.key));
 
   return (
     <div className="mx-[-1rem] min-h-screen bg-white px-4 pb-28 pt-4 text-[#14201b] [--bg:#ffffff] [--border:#e7e7e0] [--dim:#5c6b62] [--ink:#ffffff] [--on-ink:#14201b] [--surface:#ffffff] [--surface-alt:#f6f6f3] [--text:#14201b]">
@@ -4111,6 +4481,12 @@ function PainelView({
         <button type="button" onClick={onLoja} className="inline-flex items-center gap-1 text-sm font-semibold text-[var(--dim)]">
           <ChevronLeft size={16} /> Ver meu cardápio
         </button>
+        {access.kind === "equipe" && (
+          <span className="inline-flex items-center gap-1.5 rounded-xl bg-teal-700 px-3 py-2 text-sm font-display font-black text-white">
+            <Users size={16} /> {access.staff.name} · {access.staff.roleLabel}
+          </span>
+        )}
+        {access.kind === "dono" && (<>
         <label className="sr-only" htmlFor="panel-store">Trocar de loja</label>
         <select id="panel-store" aria-label="Trocar de loja" className="max-w-[240px] rounded-xl border border-[var(--border)] bg-white px-3 py-2 font-display font-bold" value={storeId} onChange={(e) => { onSelectStore(Number(e.target.value)); setHistory([]); setConfigSub(null); setRelView("menu"); setMarketingOpen(null); setScreen("inicio"); }}>
           {switcherStores.map((s) => (
@@ -4120,6 +4496,7 @@ function PainelView({
         <button type="button" onClick={() => go("minhaslojas")} className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-display font-black">
           <MapPin size={16} /> Minhas lojas{switcherStores.length > 1 ? ` (${switcherStores.length})` : ""}
         </button>
+        </>)}
         {store && (
           <span className={`rounded-full px-3 py-1.5 text-sm font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>
             {store.isOpen ? "Loja aberta" : "Loja fechada"}
@@ -4162,7 +4539,7 @@ function PainelView({
         </div>
       )}
 
-      {screen !== "mensalidade" && (
+      {screen !== "mensalidade" && hasStaffPermission(access, "mensalidade") && (
         <MensalidadeBanner storeId={storeId} onOpen={() => go("mensalidade")} />
       )}
 
@@ -4202,7 +4579,7 @@ function PainelView({
       )}
 
       <nav className="fixed inset-x-0 bottom-0 z-40 border-t border-[#e7e7e0] bg-white pb-safe" aria-label="Navegação inferior do painel">
-        <div className="mx-auto grid max-w-5xl grid-cols-5">
+        <div className="mx-auto grid max-w-5xl" style={{ gridTemplateColumns: `repeat(${Math.max(quickNav.length, 1)}, minmax(0, 1fr))` }}>
           {quickNav.map((t) => (
             <button
               key={t.key}
@@ -4233,7 +4610,15 @@ function PainelView({
         </div>
       )}
 
-      {screen === "inicio" && store && <InicioTab store={store} menu={menu.data} onNavigate={go} onLoja={onLoja} />}
+      {screen === "inicio" && store && <InicioTab store={store} menu={menu.data} onNavigate={go} onLoja={onLoja} access={access} />}
+      {screen === "equipe" && store && canAccessScreen(access, "equipe") && <EquipeTab key={store.id} store={store} access={access} />}
+      {screen !== "inicio" && !canAccessScreen(access, screen) && (
+        <div className="mt-5 rounded-2xl border-2 border-amber-300 bg-amber-50 p-5" role="status">
+          <p className="font-display text-lg font-black">Esta parte não foi liberada para o seu acesso</p>
+          <p className="mt-1 text-sm text-[#5c6b62]">Você entra só na sua loja e só no que o dono liberou. Financeiro e mensalidade ficam com o dono, a menos que ele libere para você em Equipe e permissões.</p>
+          <button type="button" onClick={() => go("inicio")} className="mt-3 rounded-xl bg-[#14201b] px-4 py-2.5 font-display font-black text-white">Voltar ao Início</button>
+        </div>
+      )}
       {screen === "minhaslojas" && store && (
         <MinhasLojasTab
           store={store}
@@ -4257,7 +4642,7 @@ function PainelView({
       {screen === "relatorios" && <RelatoriosTab storeId={storeId} view={relView} setView={setRelView} />}
       {screen === "contas" && <ContasTab storeId={storeId} />}
       {screen === "mensalidade" && store && <MensalidadeTab storeId={storeId} store={store} />}
-      {screen === "config" && store && <SettingsTab key={store.id} store={store} onNavigate={go} sub={configSub} setSub={setConfigSub} />}
+      {screen === "config" && store && <SettingsTab key={store.id} store={store} onNavigate={go} sub={configSub} setSub={setConfigSub} access={access} />}
       {screen === "config" && !store && <p className="mt-5 text-[var(--dim)]">Carregando configurações…</p>}
       {screen === "impressoras" && store && <ImpressorasTab key={store.id} store={store} />}
       {screen === "integracoes" && store && <IntegracoesTab key={store.id} store={store} />}
@@ -7852,7 +8237,7 @@ export function MercadoPagoPixSettings({ store }: { store: Store }) {
   );
 }
 
-function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavigate?: (s: PanelScreen) => void; sub: ConfigSub | null; setSub: (s: ConfigSub | null) => void }) {
+function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: { store: Store; onNavigate?: (s: PanelScreen) => void; sub: ConfigSub | null; setSub: (s: ConfigSub | null) => void; access?: PanelAccess }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(store.name);
   const [description, setDescription] = useState(store.description);
@@ -7924,7 +8309,9 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
     { key: "nota", label: "Emissão de Nota Fiscal", icon: <Calculator size={19} /> },
     { key: "bloquear", label: "Bloquear Cliente", icon: <Users size={19} /> },
     { key: "mapamesas", label: "Mapa de Mesas", icon: <LayoutDashboard size={19} /> },
-  ] as { key: ConfigSub; label: string; icon: ReactNode }[]).map((i) => ({ ...i, label: CONFIG_SUB_TITLES[i.key] }));
+  ] as { key: ConfigSub; label: string; icon: ReactNode }[])
+    .filter((i) => i.key !== "usuarios" || hasStaffPermission(access, "equipe"))
+    .map((i) => ({ ...i, label: CONFIG_SUB_TITLES[i.key] }));
   const current = items.find((i) => i.key === sub);
   const hasFields = sub !== null && ["gerais", "tipos", "horarios", "agendamento", "descontos", "taxa", "pagamento", "multicidades"].includes(sub);
   const navBtn = (target: PanelScreen, label: string) => onNavigate ? (
@@ -7980,12 +8367,12 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
           <p>Divulgue o link do seu cardápio nas suas redes sociais: <strong className="text-[var(--accent)]">{storeFullLink(store.slug)}</strong> (o link da sua loja dentro do MaiaFood).</p>
           <p className="mt-2 text-[var(--dim)]">Cole esse link na bio do Instagram e do Facebook da loja e nos stories. Códigos de rastreamento (pixel) entram numa próxima etapa, junto da API aberta.</p>
         </div>)}
-        {sub === "usuarios" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
-          <p><strong>Quem acessa o painel desta loja:</strong></p>
-          <p className="mt-2">E-mail cadastrado: <strong>{store.email || "não informado — preencha em Gerais"}</strong></p>
-          <p>WhatsApp da loja: <strong>{store.whatsapp || "não informado"}</strong></p>
-          <p className="mt-2 text-[var(--dim)]">Nesta etapa, o acesso é com o e-mail, o WhatsApp ou o CPF/CNPJ do cadastro — sem senha. Usuários extras com permissões entram numa próxima etapa.</p>
-        </div>)}
+        {sub === "usuarios" && (
+          <div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+            <p><strong>Equipe e permissões</strong> têm tela própria: dono com acesso principal em todas as lojas; gerente/funcionário com login próprio só nesta loja.</p>
+            {navBtn("equipe", "Abrir Equipe e permissões")}
+          </div>
+        )}
         {sub === "motoboys" && <MotoboysSettings store={store} />}
         {sub === "horarios" && (<>
           <div><label htmlFor="set-hours" className={labelCls}>Horário resumido (texto do cardápio)</label><input id="set-hours" {...FIELDS.updateStoreSettingsFull.hours} className={inputCls} value={hours} onChange={(e) => setHours(e.target.value)} placeholder="Ex.: Ter a Dom, das 18h às 3h da manhã (vazio = usa os horários abaixo)" /></div>

@@ -288,6 +288,27 @@ export const couriers = sqliteTable("couriers", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
+// Equipe da loja (gerente/funcionário): login PRÓPRIO, amarrado a UMA loja.
+// O dono entra com o acesso principal e enxerga/gerencia todas as lojas dele;
+// cada gerente/funcionário só entra na loja dele, com as permissões que o
+// dono liberar (financeiro e mensalidade nascem desligados). Senha e token
+// de sessão ficam só como hash.
+export const storeStaff = sqliteTable("store_staff", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  email: text("email").notNull().default(""),
+  phone: text("phone").notNull().default(""),
+  role: text("role", { enum: ["gerente", "atendente", "garcom", "cozinha", "caixa"] }).notNull().default("atendente"),
+  permissionsJson: text("permissions_json").notNull().default("[]"),
+  passwordHash: text("password_hash").notNull().default(""),
+  sessionTokenHash: text("session_token_hash").notNull().default(""),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  lastLoginAt: integer("last_login_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
 export const orderItems = sqliteTable("order_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   orderId: integer("order_id").notNull(),

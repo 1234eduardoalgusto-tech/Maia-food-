@@ -1480,6 +1480,50 @@ await check("pix automatico: lojista conecta sozinho, pedido so libera depois de
 });
 
 
+await check("equipe/permissoes: dono principal em todas as lojas, gerente so na dele sem financeiro/mensalidade", async () => {
+  const wa = `43913${String(Date.now() % 1000000).padStart(6, "0")}`;
+  const base = { name: "Burger Equipe Teste", email: `equipe-dono-${stamp}@exemplo.com`, taxId: "30340450566", whatsapp: wa, password: "dono1234", segment: "Lanches / Hamburgueria", createdByOwner: false };
+  const a = await call("createStore", { ...base, city: "Rolândia", state: "PR" });
+  const b = await call("createStore", { ...base, city: "Londrina", state: "PR" });
+  const staffEmail = `gerente-${stamp}@exemplo.com`;
+  // Sem a senha principal (ou com a errada) ninguem mexe na equipe
+  if (!/senha principal/i.test(await callExpectError("listStoreStaff", { storeId: a.id }))) throw new Error("listar equipe sem senha do dono passou");
+  if (!/não confere/i.test(await callExpectError("saveStoreStaff", { storeId: a.id, ownerPassword: "errada123", name: "Gerente Teste", email: staffEmail, role: "gerente", password: "gerente123" }))) throw new Error("criar gerente com senha errada passou");
+  // Gerente padrao: pedidos/config sim; financeiro/relatorios/mensalidade/equipe NAO
+  const created = await call("saveStoreStaff", { storeId: a.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, phone: "43988887777", role: "gerente", password: "gerente123" });
+  const perms = created.staff.permissions;
+  for (const yes of ["pedidos", "pdv", "mesas", "caixa", "cardapio", "estoque", "configuracoes"]) if (!perms.includes(yes)) throw new Error(`gerente sem ${yes}: ${perms}`);
+  for (const no of ["financeiro", "mensalidade", "relatorios", "equipe"]) if (perms.includes(no)) throw new Error(`gerente nasceu com ${no}: ${perms}`);
+  if (JSON.stringify(created).includes("passwordHash") || JSON.stringify(created).includes("sessionTokenHash")) throw new Error("hash vazou na resposta da equipe");
+  // Duplicado na mesma loja recusa; mesma pessoa na outra loja do dono pode (acesso separado)
+  if (!/já tem acesso nesta loja/i.test(await callExpectError("saveStoreStaff", { storeId: a.id, ownerPassword: "dono1234", name: "Outro", email: staffEmail, role: "atendente", password: "outro123" }))) throw new Error("duplicado na loja nao recusou");
+  const createdB = await call("saveStoreStaff", { storeId: b.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, role: "gerente", password: "gerente123" });
+  // Login errado recusa; login certo com acesso em 2 lojas pede escolher a loja
+  if (!/não confere/i.test(await callExpectError("loginStaff", { identifier: staffEmail, password: "errada123" }))) throw new Error("login equipe senha errada passou");
+  const choices = await call("loginStaff", { identifier: staffEmail, password: "gerente123" });
+  if (choices.access || choices.choices.length !== 2) throw new Error(`escolha de loja: ${JSON.stringify(choices)}`);
+  const login = await call("loginStaff", { identifier: staffEmail, password: "gerente123", staffId: created.staff.id });
+  if (!login.token || login.access.storeId !== a.id || login.access.permissions.includes("financeiro")) throw new Error(`login gerente: ${JSON.stringify(login.access)}`);
+  const resumed = await call("resumeStaffSession", { staffId: created.staff.id, token: login.token });
+  if (!resumed.access || resumed.access.storeId !== a.id) throw new Error("sessao do gerente nao reabriu na loja dele");
+  // Sem permissao Equipe, ele nao lista a equipe; e o acesso dele nao abre a outra loja
+  if (!/não liberou/i.test(await callExpectError("listStoreStaff", { storeId: a.id, staffId: created.staff.id, staffToken: login.token }))) throw new Error("gerente sem permissao listou a equipe");
+  if (!/outra loja/i.test(await callExpectError("listStoreStaff", { storeId: b.id, staffId: created.staff.id, staffToken: login.token }))) throw new Error("gerente abriu equipe da outra loja");
+  // Dono libera financeiro+mensalidade so para ele; sessao reflete na hora
+  const freed = await call("saveStoreStaff", { id: created.staff.id, storeId: a.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, phone: "43988887777", role: "gerente", permissions: [...perms, "financeiro", "mensalidade"], active: true });
+  if (!freed.staff.permissions.includes("financeiro") || !freed.staff.permissions.includes("mensalidade")) throw new Error("dono nao conseguiu liberar financeiro/mensalidade");
+  // Desativar derruba a sessao e o login; excluir some de vez
+  await call("saveStoreStaff", { id: created.staff.id, storeId: a.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, phone: "43988887777", role: "gerente", permissions: freed.staff.permissions, active: false });
+  const dead = await call("resumeStaffSession", { staffId: created.staff.id, token: login.token });
+  if (dead.access) throw new Error("sessao continuou depois de desativar");
+  await call("deleteStoreStaff", { id: created.staff.id, storeId: a.id, ownerPassword: "dono1234" });
+  await call("deleteStoreStaff", { id: createdB.staff.id, storeId: b.id, ownerPassword: "dono1234" });
+  const list = await call("listStoreStaff", { storeId: a.id, ownerPassword: "dono1234" });
+  if (list.staff.length !== 0 || !list.canManage) throw new Error(`equipe apos excluir: ${JSON.stringify(list)}`);
+  return "gerente padrao sem financeiro/mensalidade, dono gerencia as 2 lojas com a senha principal";
+});
+
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {
