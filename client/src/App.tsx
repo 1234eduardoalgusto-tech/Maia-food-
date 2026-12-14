@@ -1968,7 +1968,6 @@ function HomeView({
   onMotoboy?: () => void;
   onEquipe?: () => void;
 }) {
-  const demo = referralLanding ? undefined : (stores.find((s) => s.approvalStatus === "aprovada") ?? stores[0]);
   const [storeSearch, setStoreSearch] = useState("");
   const [segmentFilter, setSegmentFilter] = useState<"Todos" | StoreSegment>("Todos");
   // Marketplace por cidade (multicidade): o cliente escolhe a cidade dele e
@@ -2088,11 +2087,6 @@ function HomeView({
               loja. Você paga só a mensalidade e vende pelo seu próprio link.
             </p>
             <div className="mt-6 flex flex-wrap gap-3">
-              {demo && (
-                <button type="button" onClick={() => onLoja(demo.id)} className={btnPrimary}>
-                  Ver a loja de demonstração <ArrowRight size={18} />
-                </button>
-              )}
               <button
                 type="button"
                 onClick={() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" })}
@@ -2108,14 +2102,9 @@ function HomeView({
             </div>
             <p className="mt-2 text-xs text-[var(--dim)]">A mensalidade acompanha o faturamento do mês da sua loja no Maia Food. Acima de R$ 100.000/mês, valor a combinar.</p>
           </div>
-          {demo && (
-            <button type="button" onClick={() => onLoja(demo.id)} className="relative block min-h-56 text-left" aria-label="Abrir a loja de demonstração">
-              <img src={smashImg} alt="Lanche da loja de demonstração" className="absolute inset-0 h-full w-full object-cover" />
-              <span className="absolute bottom-3 left-3 rounded-full bg-[var(--ink)]/85 px-3 py-1.5 text-sm font-bold text-[var(--on-ink)]">
-                Toque para abrir o cardápio de exemplo
-              </span>
-            </button>
-          )}
+          <div className="relative block min-h-56" aria-hidden="true">
+            <img src={smashImg} alt="" className="absolute inset-0 h-full w-full object-cover" />
+          </div>
         </div>
       </section>
 
