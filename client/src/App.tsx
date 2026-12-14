@@ -7697,14 +7697,50 @@ export function MercadoPagoPixSettings({ store }: { store: Store }) {
     <div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
       <p className="font-display text-base font-black">Pix automático (Mercado Pago)</p>
       <p className="mt-1">
-        O cliente paga o Pix na hora de pedir, com QR Code e copia e cola, e o pedido <strong>só chega no seu painel depois de pago</strong> —
-        sem você conferir comprovante. O dinheiro cai <strong>direto na sua conta do Mercado Pago</strong>; o MaiaFood não segura nada.
-        Cartão continua do seu jeito, na maquininha na entrega/retirada.
+        É o Pix pago <strong>na hora do pedido</strong>, sem você conferir comprovante e sem cliente dizendo “já paguei” sem ter pago.
+        O dinheiro cai <strong>direto na sua conta do Mercado Pago</strong> — o MaiaFood não segura o seu dinheiro.
+        Cartão continua do seu jeito, na sua maquininha na entrega/retirada.
       </p>
-      <p className="mt-2 text-[var(--dim)]">
-        Você conecta sozinho: toque no botão, entre na <strong>sua</strong> conta do Mercado Pago e autorize. Não precisa colar chave nenhuma,
-        nem esperar ninguém confirmar. A taxa do Pix é a do Mercado Pago na sua conta (hoje em torno de 0,99% por Pix recebido — confira na sua conta).
+
+      <p className="mt-4 font-display font-black">Como funciona para o seu cliente</p>
+      <ol className="mt-1 list-decimal space-y-1 pl-5">
+        <li>O cliente monta o pedido no seu cardápio e escolhe <strong>Pix automático</strong>.</li>
+        <li>Aparece um <strong>QR Code e o código copia e cola</strong> para ele pagar no banco dele.</li>
+        <li>Ele tem <strong>15 minutos</strong> para pagar. Enquanto não paga, o pedido <strong>não aparece no seu painel</strong> e você não prepara nada.</li>
+        <li>Pagou? O sistema confirma sozinho e o pedido <strong>chega no painel já marcado como pago</strong>. Aí sim você aceita e prepara.</li>
+        <li>Não pagou em 15 minutos? O pedido é <strong>cancelado sozinho</strong>, sem você precisar fazer nada.</li>
+      </ol>
+
+      <p className="mt-4 font-display font-black">Passo a passo para você ligar (parceria com o Mercado Pago)</p>
+      <ol className="mt-1 list-decimal space-y-1 pl-5">
+        <li>
+          <strong>Tenha uma conta no Mercado Pago</strong> no seu nome ou no CNPJ da sua loja. Se ainda não tem,
+          crie grátis em <a className="font-semibold text-emerald-700 underline" href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">mercadopago.com.br</a> —
+          é a conta onde o dinheiro dos Pix vai cair.
+        </li>
+        <li>Volte aqui e toque no botão <strong>Conectar Mercado Pago</strong> aqui embaixo.</li>
+        <li>Vai abrir a página do Mercado Pago: <strong>entre na sua conta</strong> e toque em <strong>autorizar</strong>. É só isso — não precisa colar chave, código nem senha aqui no MaiaFood, e ninguém precisa confirmar por você.</li>
+        <li>Você volta sozinho para esta tela já conectado. Deixe <strong>ligado</strong> o botão “Receber Pix automático”.</li>
+        <li>Pronto! Faça um <strong>pedido de teste</strong> no seu próprio cardápio, pague o Pix e confira: o pedido só aparece no painel depois de pago, e o valor cai na sua conta do Mercado Pago.</li>
+      </ol>
+
+      <p className="mt-4 font-display font-black">Quanto custa?</p>
+      <p className="mt-1">
+        O MaiaFood não cobra nada por esse Pix. Quem cobra é o Mercado Pago, na sua conta: hoje em torno de <strong>0,99% por Pix recebido</strong> —
+        por exemplo, num pedido de R$ 50,00, a taxa fica em torno de R$ 0,50 e você recebe cerca de R$ 49,50.
+        Confira a taxa atual na sua conta do Mercado Pago, porque ela pode mudar.
       </p>
+
+      <details className="mt-3 rounded-xl border border-[var(--border)] px-3 py-2">
+        <summary className="cursor-pointer font-semibold">Dúvidas rápidas</summary>
+        <ul className="mt-2 list-disc space-y-1 pl-5">
+          <li><strong>Preciso conferir comprovante?</strong> Não. Se o pedido apareceu no painel, é porque o Pix já foi pago.</li>
+          <li><strong>E se o cliente não pagar?</strong> Em 15 minutos o pedido cancela sozinho e nada entra na sua cozinha.</li>
+          <li><strong>Onde cai o dinheiro?</strong> Direto na sua conta do Mercado Pago, a que você autorizou no botão.</li>
+          <li><strong>Posso desligar?</strong> Pode, a qualquer hora, aqui nesta tela. Desligado, o cliente volta ao Pix manual, cartão na maquininha e dinheiro.</li>
+          <li><strong>Minha senha do Mercado Pago fica no MaiaFood?</strong> Não. Você entra e autoriza na página do próprio Mercado Pago; aqui fica só a autorização de gerar os Pix da sua loja.</li>
+        </ul>
+      </details>
       {status.isPending && <p className="mt-3 font-semibold">Conferindo a conexão…</p>}
       {st && !st.platformConfigured && (
         <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3 py-2 font-semibold text-amber-900">
