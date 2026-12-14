@@ -5081,7 +5081,7 @@ export const Actions = {
 
   savePlatformSettings: defineAction({
     description: "Salva configurações da plataforma (dono do Maia Food): contatos, regra de vencimento/bloqueio, treinamento e links de grupos.",
-    request: z.object({ entries: z.array(z.object({ key: z.string().min(1).max(60), value: z.string().max(500) })).max(30), adminToken: z.string().max(300).default(""), }),
+    request: z.object({ entries: z.array(z.object({ key: z.string().min(1).max(60), value: z.string().max(3000) })).max(40), adminToken: z.string().max(300).default(""), }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       await requireOwner(args.adminToken);

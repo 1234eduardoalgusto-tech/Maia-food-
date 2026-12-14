@@ -7823,34 +7823,36 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
     return () => { alive = false; };
   }, [qrInvoiceId, qrInvoice?.pixQrCode, qrInvoice?.pixCode]);
   const statusLabel = (s: string) => s === "pago" ? "Pago" : s === "atrasado" ? "Atrasado" : "Em aberto";
-  const statusCls = (s: string) => s === "pago" ? "bg-emerald-100 text-emerald-800" : s === "atrasado" ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800";
+  const statusCls = (s: string) => s === "pago" ? "font-semibold text-emerald-600" : s === "atrasado" ? "font-semibold text-red-600" : "font-semibold text-amber-600";
   const fmtDue = (d: string) => d ? new Date(`${d}T12:00:00`).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "") : "a definir";
   return (
     <section className="mt-5 max-w-3xl">
-      <h3 className="font-display text-2xl font-black">Pagamento de Mensalidade</h3>
+      <h3 className="text-center font-display text-2xl font-black">Pagamento de Mensalidade</h3>
       {blocked && (
         <div role="alert" className="mt-3 rounded-2xl border border-red-300 bg-red-50 p-4 text-red-900">
           <p className="font-display text-lg font-black">Loja bloqueada por mensalidade vencida</p>
           <p className="mt-1 text-sm">A mensalidade venceu dia 10, os dias 11 e 12 foram tolerância e à meia-noite do dia 13 a loja bloqueou automaticamente. Ela não recebe pedidos até pagar — pague o PIX da fatura abaixo e a liberação é automática na confirmação do pagamento.</p>
         </div>
       )}
-      <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
         {finWa ? (
           <>
-            <p className="text-sm">WhatsApp do nosso Financeiro: <strong>+{finWa}</strong></p>
-            <a href={`https://wa.me/${finWa}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name} e preciso falar sobre minha mensalidade do Maia Food.`)}`} target="_blank" rel="noreferrer" className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 py-3 font-bold text-white">Chamar no WhatsApp</a>
+            <p className="text-base">WhatsApp do nosso Financeiro: {fmtPhoneIntl(finWa)}</p>
+            <a href={`https://wa.me/${finWa}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name} e preciso falar sobre minha mensalidade do Maia Food.`)}`} target="_blank" rel="noreferrer" className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3.5 text-lg font-bold text-white"><MessageCircle size={22} /> Chamar no WhatsApp</a>
           </>
         ) : (
           <p className="text-sm text-[var(--dim)]">WhatsApp do nosso Financeiro: ainda não configurado pelo dono do Maia Food (Painel do Dono → Configurações da plataforma → WhatsApp financeiro).</p>
         )}
-        <p className="mt-4 text-sm leading-relaxed">Caso você tenha uma mensalidade aberta, a data de vencimento é sempre o dia 10. Os dias 11 e 12 são tolerância e a plataforma bloqueia à meia-noite na virada para o dia 13 caso a mensalidade não seja paga. Pagando o PIX, a liberação é automática.</p>
+        <p className="mt-5 text-base leading-relaxed">Caso você tenha uma mensalidade aberta, a data de vencimento é sempre o dia 10. A plataforma está sujeita a bloqueio a partir do dia 13 caso a mensalidade não seja paga. Os dias 11 e 12 são tolerância e, pagando o PIX, a liberação é automática.</p>
         <p className="mt-2 text-sm text-[var(--dim)]">Como o valor é calculado: o sistema soma tudo que sua loja vende no mês e enquadra na faixa — até R$ 2.000 grátis; acima de R$ 2.000 até R$ 5.000, R$ 60; acima de R$ 5.000 até R$ 100.000, R$ 100; acima disso, valor a combinar. Fecha no fim do mês e vence dia 10 do mês seguinte. Neste mês ({store.billingMonthLabel}) sua loja vendeu {fmt(store.monthSalesCents)} — faixa {store.tierLabel}.</p>
         {q.data && !q.data.providerConfigured && (
           <p className="mt-3 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-900">{q.data.warning || "Cobrança automática ainda não ativada no servidor: por enquanto o pagamento é pelo PIX manual da fatura."}</p>
         )}
         {q.data?.providerConfigured && <p className="mt-3 text-sm font-semibold text-emerald-700">Cobrança automática ativa via {q.data.providerLabel}: pagou o PIX, liberou sozinho.</p>}
         {q.isLoading && <p className="mt-3 text-sm text-[var(--dim)]">Carregando suas faturas…</p>}
-        <div className="mt-4 overflow-x-auto">
+      </div>
+      <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        <div className="overflow-x-auto">
           <table className="w-full min-w-[560px] text-left text-sm">
             <thead>
               <tr className="border-b border-[var(--border)] text-[var(--dim)]">
@@ -7858,7 +7860,7 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
                 <th className="py-2 pr-3 font-bold underline">Valor</th>
                 <th className="py-2 pr-3 font-bold underline">Status</th>
                 <th className="py-2 pr-3 font-bold underline">QR Code</th>
-                <th className="py-2 font-bold underline">Código copia e cola PIX</th>
+                <th className="py-2 text-right font-bold underline">Código copia e cola PIX</th>
               </tr>
             </thead>
             <tbody>
@@ -7866,7 +7868,7 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
                 <tr key={inv.id} className="border-b border-[var(--border)] align-top">
                   <td className="py-3 pr-3 whitespace-nowrap">{fmtDue(inv.dueDate)}{inv.referenceMonth ? <span className="block text-xs text-[var(--dim)]">Referência {inv.referenceMonth.split("-").reverse().join("/")}</span> : null}</td>
                   <td className="py-3 pr-3 whitespace-nowrap font-semibold">{fmt(inv.amountCents)}</td>
-                  <td className="py-3 pr-3"><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${statusCls(inv.status)}`}>{statusLabel(inv.status)}</span>{inv.blocking && <span className="mt-1 block text-xs font-bold text-red-700">Bloqueando a loja</span>}</td>
+                  <td className="py-3 pr-3"><span className={statusCls(inv.status)}>{statusLabel(inv.status)}</span>{inv.blocking && <span className="mt-1 block text-xs font-bold text-red-700">Bloqueando a loja</span>}</td>
                   <td className="py-3 pr-3">{inv.status !== "pago" && (inv.pixQrCode || inv.pixCode) ? <button type="button" className="font-semibold text-sky-700 underline" onClick={() => setQrInvoiceId(inv.id)}>Ver QR</button> : <span className="text-[var(--dim)]">—</span>}</td>
                   <td className="py-3">{inv.status !== "pago" && inv.pixCode ? <button type="button" className="font-semibold text-sky-700 underline" onClick={() => { void copyTextToClipboard(inv.pixCode).then((ok) => { if (ok) setCopiedId(inv.id); }); }}>{copiedId === inv.id ? "Copiado!" : "Copiar"}</button> : <span className="text-[var(--dim)]">{inv.status === "pago" ? "—" : "PIX ainda não gerado"}</span>}</td>
                 </tr>
@@ -7907,6 +7909,8 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
   const [pixKey, setPixKey] = useState(""); const [bankName, setBankName] = useState(""); const [holder, setHolder] = useState(""); const [bankLoaded, setBankLoaded] = useState(false);
   const [refName, setRefName] = useState(""); const [refStore, setRefStore] = useState(""); const [refMonth, setRefMonth] = useState(""); const [refComm, setRefComm] = useState(""); const [refErr, setRefErr] = useState("");
   const [bug, setBug] = useState("");
+  const [bugOpen, setBugOpen] = useState(false);
+  const [faqOpen, setFaqOpen] = useState(false);
   if (refs.data && !bankLoaded) { setPixKey(refs.data.bank.pixKey); setBankName(refs.data.bank.bankName); setHolder(refs.data.bank.holderName); setBankLoaded(true); }
   const saveBank = useMutation({ mutationFn: async () => api.saveReferralBank({ storeId, pixKey: pixKey.trim(), bankName: bankName.trim(), holderName: holder.trim() }), onSuccess: () => qc.invalidateQueries({ queryKey: ["referrals", storeId] }) });
   const saveRef = useMutation({ mutationFn: async () => api.saveReferral({ storeId, referredName: refName.trim(), referredStore: refStore.trim(), month: refMonth.trim(), commissionCents: parseBRL(refComm) ?? 0, status: "pendente" }), onSuccess: () => { setRefName(""); setRefStore(""); qc.invalidateQueries({ queryKey: ["referrals", storeId] }); } });
@@ -7920,21 +7924,56 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
   return (
     <section className="mt-5 space-y-8 max-w-3xl">
       <div hidden={only != null && only !== "suporte"}>
-        <h3 className="font-display text-xl font-black">Suporte</h3>
-        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Grupo de novidades</p>{s.news_group_url ? <a href={s.news_group_url} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-2`}>Entrar no grupo</a> : <p className="mt-1 text-sm text-[var(--dim)]">Link ainda não configurado pelo dono.</p>}</div>
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Grupo de lojistas</p>{s.stores_group_url ? <a href={s.stores_group_url} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-2`}>Entrar no grupo</a> : <p className="mt-1 text-sm text-[var(--dim)]">Link ainda não configurado pelo dono.</p>}</div>
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Suporte via WhatsApp</p><p className="text-sm text-[var(--dim)]">{s.support_hours ? `Horário: ${s.support_hours}` : "Horário a configurar pelo dono."}</p><div className="mt-2">{waBtn(supportWa, `Olá! Sou da loja ${store.name} e preciso de suporte no Maia Food.`, "Chamar suporte")}</div></div>
-          <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Financeiro e comercial</p><div className="mt-2 flex flex-col gap-2">{waBtn((s.finance_whatsapp ?? "").replace(/\D/g, ""), `Olá! Sou da loja ${store.name}, assunto financeiro.`, "WhatsApp financeiro")}{waBtn((s.commercial_whatsapp ?? "").replace(/\D/g, ""), `Olá! Sou da loja ${store.name}, assunto comercial.`, "WhatsApp comercial")}</div></div>
+        <h3 className="text-center font-display text-2xl font-black">Suporte ao Cliente</h3>
+        <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-4">
+          <div className="flex flex-col gap-2">
+            {s.news_group_url ? <a href={s.news_group_url} target="_blank" rel="noreferrer" className="flex items-center justify-center gap-2 rounded-xl bg-[#1e3a5f] px-4 py-3.5 font-bold text-white"><MessageCircle size={20} /> Grupo de novidades WhatsApp</a> : <p className="rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-center text-sm text-[var(--dim)]">Grupo de novidades WhatsApp: link ainda não configurado pelo dono do Maia Food.</p>}
+            {s.stores_group_url ? <a href={s.stores_group_url} target="_blank" rel="noreferrer" className="flex items-center justify-center gap-2 rounded-xl bg-[#1e3a5f] px-4 py-3.5 font-bold text-white"><MessageCircle size={20} /> Grupo de Lojistas no WhatsApp</a> : <p className="rounded-xl bg-[var(--surface-alt)] px-4 py-3 text-center text-sm text-[var(--dim)]">Grupo de Lojistas no WhatsApp: link ainda não configurado pelo dono do Maia Food.</p>}
+            <button type="button" onClick={() => setBugOpen((v) => !v)} className="flex items-center justify-center gap-2 rounded-xl bg-[#f59e0b] px-4 py-3.5 font-bold text-white"><span className="font-display font-black">R$</span> {s.bug_reward_text?.trim() || "Achou um BUG? Ganhe $"}</button>
+          </div>
+          {bugOpen && (
+            <div className="mt-3">
+              <label htmlFor="bug-text" className={labelCls}>Descreva o problema</label><textarea id="bug-text" className={inputCls} rows={2} value={bug} onChange={(e) => setBug(e.target.value)} placeholder="O que aconteceu, em qual tela?" />
+              {supportWa && bug.trim() ? <a href={`https://wa.me/${waIntlPhone(supportWa)}?text=${encodeURIComponent(`[Bug Maia Food — ${store.name}] ${bug.trim()}`)}`} target="_blank" rel="noreferrer" className="mt-2 flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3 font-bold text-white"><MessageCircle size={20} /> Enviar bug no WhatsApp</a> : <p className="mt-1 text-xs text-[var(--dim)]">Escreva a descrição{!supportWa ? " (o WhatsApp de suporte será configurado pelo dono)" : ""} para enviar.</p>}
+            </div>
+          )}
         </div>
-        <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display font-bold">Reportar um bug</p>
-          <label htmlFor="bug-text" className={labelCls}>Descreva o problema</label><textarea id="bug-text" className={inputCls} rows={2} value={bug} onChange={(e) => setBug(e.target.value)} placeholder="O que aconteceu, em qual tela?" />
-          {supportWa && bug.trim() ? <a href={`https://wa.me/${waIntlPhone(supportWa)}?text=${encodeURIComponent(`[Bug Maia Food — ${store.name}] ${bug.trim()}`)}`} target="_blank" rel="noreferrer" className={`${btnPrimary} mt-2`}>Enviar bug no WhatsApp</a> : <p className="mt-1 text-xs text-[var(--dim)]">Escreva a descrição{!supportWa ? " (o WhatsApp de suporte será configurado pelo dono)" : ""} para enviar.</p>}
+        <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 text-center">
+          <p className="font-display text-xl font-black">Perguntas Frequentes</p>
+          <button type="button" onClick={() => setFaqOpen((v) => !v)} className="mt-1 font-semibold text-sky-600 underline">{faqOpen ? "recolher" : "expandir"}</button>
+          {faqOpen && (
+            <div className="mt-3 space-y-3 text-left text-sm">
+              {(s.faq_text?.trim() ? s.faq_text.split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean) : [
+                "Como recebo pedidos?\nPelo cardápio da loja (link em Início do painel) e pelo PDV para pedidos de balcão/telefone.",
+                "Como pauso um item?\nTela Pausar Itens, no Início do painel — o item some das vendas sem ser excluído.",
+                "Quando vence a mensalidade?\nVence sempre dia 10, com tolerância nos dias 11 e 12 e bloqueio a partir do dia 13. Pague em Suporte → Pagamento Mensalidade.",
+                "O iFood já está conectado?\nSó com Merchant ID e credenciais de parceiro, na tela Integrações / iFood. Sem isso, lance pedidos do iFood pelo PDV.",
+              ]).map((block, i) => { const [q, ...rest] = block.split("\n"); return <div key={i}><p className="font-bold">{q}</p>{rest.length > 0 && <p className="mt-0.5 text-[var(--dim)]">{rest.join(" ")}</p>}</div>; })}
+            </div>
+          )}
         </div>
-        <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] p-4 text-sm"><p className="font-display font-bold">Perguntas frequentes</p>
-          <p className="mt-2"><strong>Como recebo pedidos?</strong> Pelo cardápio da loja (link em Início do painel) e pelo PDV para pedidos de balcão/telefone.</p>
-          <p className="mt-1"><strong>Como pauso um item?</strong> Tela Pausar Itens, no Início do painel — o item some das vendas sem ser excluído.</p>
-          <p className="mt-1"><strong>O iFood já está conectado?</strong> Só com Merchant ID e credenciais de parceiro, na tela Integrações / iFood. Sem isso, lance pedidos do iFood pelo PDV.</p>
+        <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <p className="text-center font-display text-xl font-black">Suporte via WhatsApp</p>
+          <div className="mt-3 space-y-1 text-base">
+            {s.support_hours?.trim() ? <p>{s.support_hours}</p> : <p className="text-[var(--dim)]">Horário de atendimento a configurar pelo dono do Maia Food.</p>}
+            {s.support_hours_2?.trim() ? <p>{s.support_hours_2}</p> : null}
+            {supportWa ? <p>Telefone: {fmtPhoneIntl(supportWa)}</p> : <p className="text-[var(--dim)]">Telefone ainda não configurado pelo dono.</p>}
+          </div>
+          <p className="mt-4 font-semibold text-red-500">Se precisar de alterações na sua loja, contate nosso Suporte usando seus números em cadastro!</p>
+          {supportWa ? <a href={`https://wa.me/${waIntlPhone(supportWa)}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name} e preciso de suporte no Maia Food.`)}`} target="_blank" rel="noreferrer" className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3.5 text-lg font-bold text-white"><MessageCircle size={22} /> Abrir o WhatsApp de Suporte</a> : <p className="mt-3 text-sm text-[var(--dim)]">WhatsApp de suporte ainda não configurado pelo dono do Maia Food.</p>}
+        </div>
+        <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <p className="text-center font-display text-xl font-black">Números de WhatsApp do financeiro/comercial:</p>
+          <div className="mt-4 space-y-4">
+            <div>
+              <p className="text-base">Financeiro: {(s.finance_whatsapp ?? "").replace(/\D/g, "") ? fmtPhoneIntl(s.finance_whatsapp ?? "") : "ainda não configurado pelo dono"}</p>
+              {(s.finance_whatsapp ?? "").replace(/\D/g, "") ? <a href={`https://wa.me/${waIntlPhone(s.finance_whatsapp ?? "")}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name}, assunto financeiro.`)}`} target="_blank" rel="noreferrer" className="mt-1.5 flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3.5 text-lg font-bold text-white"><MessageCircle size={22} /> Abrir o WhatsApp do Financeiro</a> : null}
+            </div>
+            <div>
+              <p className="text-base">Comercial: {(s.commercial_whatsapp ?? "").replace(/\D/g, "") ? fmtPhoneIntl(s.commercial_whatsapp ?? "") : "ainda não configurado pelo dono"}</p>
+              {(s.commercial_whatsapp ?? "").replace(/\D/g, "") ? <a href={`https://wa.me/${waIntlPhone(s.commercial_whatsapp ?? "")}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name}, assunto comercial.`)}`} target="_blank" rel="noreferrer" className="mt-1.5 flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3.5 text-lg font-bold text-white"><MessageCircle size={22} /> Abrir o WhatsApp do Comercial</a> : null}
+            </div>
+          </div>
         </div>
       </div>
       <div hidden={only != null}>
@@ -8092,9 +8131,12 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
 function PlatformAdmin() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["platform-owner"], queryFn: () => api.getPlatformSettings({ adminToken: readOwnerToken() }) });
-  const KEYS: { key: string; label: string; placeholder?: string }[] = [
+  const KEYS: { key: string; label: string; placeholder?: string; multiline?: boolean }[] = [
     { key: "support_whatsapp", label: "WhatsApp do suporte (com DDD)" },
-    { key: "support_hours", label: "Horários do suporte", placeholder: "Ex.: Seg a Sáb, 8h às 23h" },
+    { key: "support_hours", label: "Horário do suporte (linha 1)", placeholder: "Ex.: Segunda a sábado, das 9h às 18h" },
+    { key: "support_hours_2", label: "Horário do suporte (linha 2)", placeholder: "Ex.: Domingo, das 9h às 13h" },
+    { key: "bug_reward_text", label: "Texto do botão de bug (Suporte)", placeholder: "Achou um BUG? Ganhe $" },
+    { key: "faq_text", label: "Perguntas Frequentes (Suporte) — pergunta na 1ª linha, resposta embaixo, linha em branco entre elas", placeholder: "Como recebo pedidos?\nPelo cardápio da loja…", multiline: true },
     { key: "finance_whatsapp", label: "WhatsApp financeiro (com DDD)" },
     { key: "commercial_whatsapp", label: "WhatsApp comercial (com DDD)" },
     { key: "due_rule", label: "Regra de vencimento/bloqueio da mensalidade", placeholder: "Vence dia 10, tolerância dias 11 e 12, bloqueio 00:00 do dia 13" },
@@ -8140,7 +8182,7 @@ function PlatformAdmin() {
         <p className="mt-1 text-sm text-[var(--dim)]">Contatos de suporte/financeiro/comercial, regra de vencimento e bloqueio, treinamento e grupos. Nada aqui vem de outro sistema — é você quem define.</p>
         <form className="mt-3 grid gap-3 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); setSaved(false); save.mutate(); }}>
           {KEYS.map((k) => (
-            <div key={k.key}><label htmlFor={`pf-${k.key}`} className={labelCls}>{k.label}</label><input id={`pf-${k.key}`} {...FIELDS.savePlatformSettings.entries.value} className={inputCls} value={vals[k.key] ?? ""} placeholder={k.placeholder ?? ""} onChange={(e) => setVals((prev) => ({ ...prev, [k.key]: e.target.value }))} /></div>
+            <div key={k.key} className={k.multiline ? "sm:col-span-2" : ""}><label htmlFor={`pf-${k.key}`} className={labelCls}>{k.label}</label>{k.multiline ? <textarea id={`pf-${k.key}`} {...FIELDS.savePlatformSettings.entries.value} className={inputCls} rows={6} value={vals[k.key] ?? ""} placeholder={k.placeholder ?? ""} onChange={(e) => setVals((prev) => ({ ...prev, [k.key]: e.target.value }))} /> : <input id={`pf-${k.key}`} {...FIELDS.savePlatformSettings.entries.value} className={inputCls} value={vals[k.key] ?? ""} placeholder={k.placeholder ?? ""} onChange={(e) => setVals((prev) => ({ ...prev, [k.key]: e.target.value }))} />}</div>
           ))}
           <button type="submit" disabled={save.isPending} className={`${btnPrimary} sm:col-span-2`}>Salvar configurações da plataforma</button>
           {saved && <p role="status" className="text-sm font-semibold text-emerald-600 sm:col-span-2">Configurações salvas.</p>}

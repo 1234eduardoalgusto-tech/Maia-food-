@@ -1145,6 +1145,32 @@ await check("marketing: configurações, carrinho abandonado, cupom bônus, sort
   return "config salva/limpa, carrinho registra/atualiza/recupera/converte com isolamento, bônus vale no checkout, sorteio só quem pediu + histórico, aniversário/embaixador";
 });
 
+await check("suporte/mensalidade: dono configura financeiro, horários, FAQ e bug; PIX da plataforma só p/ dono", async () => {
+  await call("savePlatformSettings", { adminToken, entries: [
+    { key: "finance_whatsapp", value: "43911110001" },
+    { key: "commercial_whatsapp", value: "43911110002" },
+    { key: "support_whatsapp", value: "43911110003" },
+    { key: "support_hours", value: "Segunda a sábado, das 9h às 18h" },
+    { key: "support_hours_2", value: "Domingo, das 9h às 13h" },
+    { key: "bug_reward_text", value: "Achou um BUG? Ganhe $" },
+    { key: "faq_text", value: "Como recebo pedidos?\nPelo cardápio da loja.\n\nQuando vence a mensalidade?\nDia 10, bloqueio dia 13." },
+    { key: "news_group_url", value: "https://chat.whatsapp.com/teste-novidades" },
+    { key: "stores_group_url", value: "https://chat.whatsapp.com/teste-lojistas" },
+  ] });
+  const pub = await call("getPlatformSettings", {});
+  const st = pub.settings;
+  if (st.finance_whatsapp !== "43911110001" || st.commercial_whatsapp !== "43911110002" || st.support_whatsapp !== "43911110003") throw new Error(`contatos: ${JSON.stringify(st)}`);
+  if (!/9h às 18h/.test(st.support_hours) || !/Domingo/.test(st.support_hours_2) || !/BUG/.test(st.bug_reward_text)) throw new Error(`horários/bug: ${JSON.stringify(st)}`);
+  if (!/Como recebo pedidos/.test(st.faq_text) || !/dia 13/.test(st.faq_text)) throw new Error(`faq: ${st.faq_text}`);
+  if (!/novidades/.test(st.news_group_url) || !/lojistas/.test(st.stores_group_url)) throw new Error(`grupos: ${JSON.stringify(st)}`);
+  if ("platform_pix_key" in st || "platform_pix_name" in st) throw new Error("PIX da plataforma vazou sem sessão do dono");
+  const semDono = await callExpectError("savePlatformSettings", { entries: [{ key: "finance_whatsapp", value: "43999999999" }] });
+  if (!/dono|senha/i.test(semDono)) throw new Error(`salvar sem dono: ${semDono}`);
+  const depois = await call("getPlatformSettings", {});
+  if (depois.settings.finance_whatsapp !== "43911110001") throw new Error("financeiro mudou sem dono");
+  return "financeiro/comercial/suporte, horários 1/2, FAQ, bug e grupos configuráveis pelo dono; PIX oculto; salvar sem dono recusa";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {
