@@ -78,6 +78,8 @@ export const categories = sqliteTable("categories", {
   storeId: integer("store_id").notNull(),
   name: text("name").notNull(),
   sortOrder: integer("sort_order").notNull().default(0),
+  // Grupo desativado some do cardápio do cliente e não vende (Editar Cardápio).
+  available: integer("available", { mode: "boolean" }).notNull().default(true),
 });
 
 export const items = sqliteTable("items", {
@@ -125,6 +127,29 @@ export const items = sqliteTable("items", {
   imageKey4: text("image_key4"),
   imageKey5: text("image_key5"),
   optionsJson: text("options_json").notNull().default(""),
+});
+
+// Matéria-Prima (Editar Cardápio): insumos da loja com custo e estoque.
+// Quantidades em milésimos da unidade (quantityMilli/stockMilli): 1500 = 1,5.
+export const rawMaterials = sqliteTable("raw_materials", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  unit: text("unit").notNull().default("un"),
+  costCents: integer("cost_cents").notNull().default(0),
+  stockMilli: integer("stock_milli"),
+  minStockMilli: integer("min_stock_milli").notNull().default(0),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Ficha técnica: quanto de cada insumo entra em 1 unidade do item.
+// O custo do item (costCents) é recalculado a partir da ficha.
+export const itemIngredients = sqliteTable("item_ingredients", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  itemId: integer("item_id").notNull(),
+  rawMaterialId: integer("raw_material_id").notNull(),
+  quantityMilli: integer("quantity_milli").notNull().default(1000),
 });
 
 // Biblioteca de Fotos da Loja: toda foto já usada num item ou enviada para a

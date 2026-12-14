@@ -789,6 +789,61 @@ await check("item completo: foto 5, estoque, frete grátis, agendamento, lucrati
   return "foto5, estoque baixa/esgota, frete 0, agendamento, lucro 1200, dia/mesa ok";
 });
 
+
+await check("editar cardápio: grupo liga/desliga, lixeira, estoque, matéria-prima e ficha técnica", async () => {
+  const cat = await call("saveCategory", { storeId, name: "Grupo Editável Teste" });
+  const item = await call("saveItem", { storeId, categoryId: cat.id, name: "Item Editável Teste", priceCents: 2000 });
+  // grupo desativado: aparece no getMenu como available=false e não vende
+  await call("setCategoryAvailable", { id: cat.id, storeId, available: false });
+  let menu = await call("getMenu", { storeId });
+  const g = menu.categories.find((c) => c.id === cat.id);
+  if (!g || g.available !== false) throw new Error(`grupo devia voltar desativado: ${JSON.stringify(g)}`);
+  const errGroup = await callExpectError("placeOrder", { storeId, customerName: "Grupo Off", customerPhone: "43999999999", address: "Rua Teste, 1", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] });
+  if (!/grupo.*desativado/i.test(errGroup)) throw new Error(`grupo desativado devia recusar venda: ${errGroup}`);
+  await call("setCategoryAvailable", { id: cat.id, storeId, available: true });
+  // estoque rápido
+  const adj = await call("adjustItemStock", { id: item.id, storeId, quantity: 5 });
+  if (adj.stock !== 5) throw new Error(`estoque devia ser 5, foi ${adj.stock}`);
+  const adj2 = await call("adjustItemStock", { id: item.id, storeId, delta: -2 });
+  if (adj2.stock !== 3) throw new Error(`estoque devia ser 3, foi ${adj2.stock}`);
+  // matéria-prima + ficha técnica recalcula custo e baixa estoque no pedido
+  const raw = await call("saveRawMaterial", { storeId, name: "Insumo Teste", unit: "un", costCents: 300, stockMilli: 10000, minStockMilli: 2000 });
+  const recipe = await call("saveItemRecipe", { itemId: item.id, storeId, ingredients: [{ rawMaterialId: raw.id, quantityMilli: 2000 }] });
+  if (recipe.totalCostCents !== 600) throw new Error(`custo da ficha devia ser 600, foi ${recipe.totalCostCents}`);
+  const got = await call("getItemRecipe", { itemId: item.id, storeId });
+  if (got.totalCostCents !== 600 || got.ingredients.length !== 1) throw new Error(`ficha não voltou: ${JSON.stringify(got)}`);
+  menu = await call("getMenu", { storeId });
+  const foundItem = menu.categories.flatMap((c) => c.items).find((i) => i.id === item.id);
+  if (foundItem.costCents !== 600) throw new Error(`custo do item devia ser 600, foi ${foundItem.costCents}`);
+  await call("placeOrder", { storeId, customerName: "Ficha", customerPhone: "43999999999", address: "Rua Teste, 1", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 2 }] });
+  const mats = await call("listRawMaterials", { storeId });
+  const mat = mats.materials.find((m) => m.id === raw.id);
+  if (!mat || mat.stockMilli !== 6000 || mat.usedInItems !== 1) throw new Error(`estoque do insumo devia baixar p/ 6000: ${JSON.stringify(mat)}`);
+  // duplicar copia item + ficha, pausado
+  const dup = await call("duplicateItem", { id: item.id, storeId });
+  menu = await call("getMenu", { storeId });
+  const copy = menu.categories.flatMap((c) => c.items).find((i) => i.id === dup.id);
+  if (!copy || !copy.name.includes("cópia") || copy.available) throw new Error(`cópia inválida: ${JSON.stringify(copy)}`);
+  const dupRecipe = await call("getItemRecipe", { itemId: dup.id, storeId });
+  if (dupRecipe.totalCostCents !== 600) throw new Error("cópia devia levar a ficha técnica");
+  // lixeira: excluir manda p/ Excluídos, não vende, restaura, apaga de vez só na lixeira
+  const errPurge = await callExpectError("purgeItem", { id: dup.id, storeId });
+  if (!/lixeira/.test(errPurge)) throw new Error(`purge fora da lixeira devia recusar: ${errPurge}`);
+  await call("trashItem", { id: dup.id, storeId });
+  menu = await call("getMenu", { storeId });
+  if (!menu.categories.flatMap((c) => c.items).find((i) => i.id === dup.id)?.deleted) throw new Error("item devia estar na lixeira");
+  const errTrash = await callExpectError("placeOrder", { storeId, customerName: "Lixeira", customerPhone: "43999999999", address: "Rua Teste, 1", paymentMethod: "Pix", lines: [{ itemId: dup.id, qty: 1 }] });
+  if (!/excluído/.test(errTrash)) throw new Error(`item na lixeira devia recusar venda: ${errTrash}`);
+  await call("restoreItem", { id: dup.id, storeId });
+  menu = await call("getMenu", { storeId });
+  if (menu.categories.flatMap((c) => c.items).find((i) => i.id === dup.id)?.deleted) throw new Error("item devia ter sido restaurado");
+  await call("trashItem", { id: dup.id, storeId });
+  await call("purgeItem", { id: dup.id, storeId });
+  menu = await call("getMenu", { storeId });
+  if (menu.categories.flatMap((c) => c.items).some((i) => i.id === dup.id)) throw new Error("item apagado de vez ainda aparece");
+  return "grupo off não vende, estoque 5->3, ficha custo 600 e baixa insumo, duplicar, lixeira/restaurar/purge ok";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

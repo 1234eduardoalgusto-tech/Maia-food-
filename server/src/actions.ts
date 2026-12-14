@@ -1400,6 +1400,36 @@ export async function decrementItemStock(db: Db, item: typeof schema.items.$infe
   }
 }
 
+/** Grupo desativado em Editar Cardápio: item não vende em nenhum canal. */
+export async function assertItemGroupActive(db: Db, item: typeof schema.items.$inferSelect) {
+  const [cat] = await db.select().from(schema.categories).where(eq(schema.categories.id, item.categoryId));
+  if (cat && cat.available === false) throw new Error(`O grupo ${cat.name} está desativado no momento — ${item.name} não está à venda.`);
+}
+
+/** Ficha técnica: confere estoque de matéria-prima controlada antes do pedido. */
+export async function assertIngredientsStock(db: Db, bought: { item: typeof schema.items.$inferSelect; qty: number }[]) {
+  const needs = new Map<number, number>();
+  for (const b of bought) {
+    const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, b.item.id));
+    for (const ing of ings) needs.set(ing.rawMaterialId, (needs.get(ing.rawMaterialId) ?? 0) + ing.quantityMilli * b.qty);
+  }
+  for (const [rawId, need] of needs) {
+    const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, rawId));
+    if (raw && raw.stockMilli !== null && raw.stockMilli !== undefined && need > raw.stockMilli) {
+      throw new Error(`Matéria-prima insuficiente: ${raw.name} (restam ${(raw.stockMilli / 1000).toString().replace(".", ",")} ${raw.unit}).`);
+    }
+  }
+  return needs;
+}
+export async function deductIngredients(db: Db, needs: Map<number, number>) {
+  for (const [rawId, need] of needs) {
+    const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, rawId));
+    if (raw && raw.stockMilli !== null && raw.stockMilli !== undefined) {
+      await db.update(schema.rawMaterials).set({ stockMilli: Math.max(0, raw.stockMilli - need) }).where(eq(schema.rawMaterials.id, rawId));
+    }
+  }
+}
+
 export type OnlineOrderInput = {
   orderType?: "delivery" | "retirada";
   customerCpf?: string;
@@ -1442,7 +1472,9 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   for (const line of input.lines) {
     const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
     if (!item || item.storeId !== store.id) throw new Error("Um item do pedido não existe mais.");
+    if (item.deleted) throw new Error(`O item ${item.name} foi excluído do cardápio.`);
     if (!item.available) throw new Error(`O item ${item.name} está pausado no momento.`);
+    await assertItemGroupActive(db, item);
     if (!itemVisibleNowServer(item)) throw new Error(`O item ${item.name} não está disponível neste dia/horário.`);
     assertItemStock(item, line.qty);
     if (item.freeShipping) hasFreeShippingItem = true;
@@ -1452,6 +1484,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
     boughtItems.push({ item, qty: line.qty });
     lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
   }
+  const ingredientNeeds = await assertIngredientsStock(db, boughtItems);
   if (subtotal < store.minOrderCents) {
     throw new Error("O pedido está abaixo do valor mínimo da loja.");
   }
@@ -1512,6 +1545,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
     await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
   }
   for (const b of boughtItems) await decrementItemStock(db, b.item, b.qty);
+  await deductIngredients(db, ingredientNeeds);
   if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
   return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount, pickupCode };
 }
@@ -2055,7 +2089,7 @@ export const Actions = {
     response: z.object({
       store: storeShape,
       categories: z.array(
-        z.object({ id: z.number(), name: z.string(), items: z.array(itemShape) }),
+        z.object({ id: z.number(), name: z.string(), available: z.boolean(), sortOrder: z.number(), items: z.array(itemShape) }),
       ),
     }),
     async handler(ctx, args) {
@@ -2126,7 +2160,7 @@ export const Actions = {
             sortOrder: it.sortOrder ?? 0,
           });
         }
-        categories.push({ id: cat.id, name: cat.name, items });
+        categories.push({ id: cat.id, name: cat.name, available: cat.available ?? true, sortOrder: cat.sortOrder ?? 0, items });
       }
       return { store: await storeRow(db, store), categories };
     },
@@ -2455,6 +2489,7 @@ export const Actions = {
         await registerStorePhoto(db, item.storeId, item.imageKey4, item.name, "item");
         await registerStorePhoto(db, item.storeId, item.imageKey5, item.name, "item");
       }
+      for (const item of categoryItems) await db.delete(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, item.id));
       await db.delete(schema.items).where(eq(schema.items.categoryId, args.id));
       await db.delete(schema.categories).where(eq(schema.categories.id, args.id));
       ctx.invalidateQueries();
@@ -2620,6 +2655,7 @@ export const Actions = {
         await registerStorePhoto(db, old.storeId, old.imageKey4, old.name, "item");
         await registerStorePhoto(db, old.storeId, old.imageKey5, old.name, "item");
       }
+      await db.delete(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, args.id));
       await db.delete(schema.items).where(eq(schema.items.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -2636,6 +2672,238 @@ export const Actions = {
       await db.update(schema.items).set({ available: args.available }).where(eq(schema.items.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
+    },
+  }),
+
+  setCategoryAvailable: defineAction({
+    description: "Ativa ou desativa um grupo do cardápio: grupo desativado some do cardápio do cliente e os itens dele não vendem em nenhum canal.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive(), available: z.boolean() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [cat] = await db.select().from(schema.categories).where(eq(schema.categories.id, args.id));
+      if (!cat || cat.storeId !== args.storeId) throw new Error("Este grupo pertence a outra loja.");
+      await db.update(schema.categories).set({ available: args.available }).where(eq(schema.categories.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  trashItem: defineAction({
+    description: "Manda um item para a lixeira (Editar Cardápio > Excluídos): some das vendas, mas pode ser restaurado.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+      if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      await db.update(schema.items).set({ deleted: true }).where(eq(schema.items.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  restoreItem: defineAction({
+    description: "Restaura um item da lixeira (Editar Cardápio > Excluídos) de volta ao cardápio.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+      if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      await db.update(schema.items).set({ deleted: false }).where(eq(schema.items.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  purgeItem: defineAction({
+    description: "Apaga definitivamente um item que já está na lixeira (Editar Cardápio > Excluídos). Item fora da lixeira não pode ser apagado por aqui.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+      if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      if (!it.deleted) throw new Error("Mande o item para a lixeira (Excluídos) antes de apagar de vez.");
+      await registerStorePhoto(db, it.storeId, it.imageKey, it.name, "item");
+      await db.delete(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, args.id));
+      await db.delete(schema.items).where(eq(schema.items.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  duplicateItem: defineAction({
+    description: "Duplica um item do cardápio (mesmas fotos, preços, opções e ficha técnica), como cópia pausada no fim do grupo.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+      if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      const siblings = await db.select().from(schema.items).where(eq(schema.items.categoryId, it.categoryId));
+      const { id: _oldId, ...fields } = it;
+      const [row] = await db.insert(schema.items).values({
+        ...fields,
+        name: `${it.name} (cópia)`.slice(0, 80),
+        available: false,
+        deleted: false,
+        sortOrder: siblings.length,
+      }).returning();
+      if (!row) throw new Error("Não foi possível duplicar o item.");
+      const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, it.id));
+      for (const ing of ings) {
+        await db.insert(schema.itemIngredients).values({ storeId: args.storeId, itemId: row.id, rawMaterialId: ing.rawMaterialId, quantityMilli: ing.quantityMilli });
+      }
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  adjustItemStock: defineAction({
+    description: "Ajusta o estoque de um item (Editar Cardápio > Estoque): define a quantidade ou soma/subtrai, ligando o controle de estoque.",
+    request: z.object({
+      id: z.number().int().positive(), storeId: z.number().int().positive(),
+      quantity: z.number().int().min(0).max(1000000).nullable().default(null),
+      delta: z.number().int().min(-1000000).max(1000000).default(0),
+    }),
+    response: z.object({ stock: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+      if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      const stock = Math.max(0, args.quantity !== null ? args.quantity : (it.stock ?? 0) + args.delta);
+      await db.update(schema.items).set({ stock, stockControlled: true }).where(eq(schema.items.id, args.id));
+      ctx.invalidateQueries();
+      return { stock };
+    },
+  }),
+
+  listRawMaterials: defineAction({
+    description: "Lista a matéria-prima (insumos) da loja com custo, estoque e em quantos itens cada insumo entra (ficha técnica).",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      materials: z.array(z.object({
+        id: z.number(), name: z.string(), unit: z.string(), costCents: z.number(),
+        stockMilli: z.number().nullable(), minStockMilli: z.number(), usedInItems: z.number(),
+      })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId)).orderBy(asc(schema.rawMaterials.name));
+      const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.storeId, args.storeId));
+      return {
+        materials: rows.map((r) => ({
+          id: r.id, name: r.name, unit: r.unit, costCents: r.costCents,
+          stockMilli: r.stockMilli ?? null, minStockMilli: r.minStockMilli ?? 0,
+          usedInItems: new Set(ings.filter((i) => i.rawMaterialId === r.id).map((i) => i.itemId)).size,
+        })),
+      };
+    },
+  }),
+
+  saveRawMaterial: defineAction({
+    description: "Cria ou edita um insumo de matéria-prima: nome, unidade, custo por unidade, estoque (vazio = sem controle) e estoque mínimo.",
+    request: z.object({
+      id: z.number().int().positive().nullable().default(null),
+      storeId: z.number().int().positive(),
+      name: z.string().trim().min(1).max(80),
+      unit: z.string().trim().min(1).max(10).default("un"),
+      costCents: z.number().int().min(0).max(100_000_00).default(0),
+      stockMilli: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
+      minStockMilli: z.number().int().min(0).max(1_000_000_000).default(0),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const fields = { name: args.name, unit: args.unit, costCents: args.costCents, stockMilli: args.stockMilli, minStockMilli: args.minStockMilli };
+      if (args.id) {
+        const [old] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.id));
+        if (!old || old.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
+        await db.update(schema.rawMaterials).set(fields).where(eq(schema.rawMaterials.id, args.id));
+        ctx.invalidateQueries();
+        return { id: args.id };
+      }
+      const [row] = await db.insert(schema.rawMaterials).values({ storeId: args.storeId, ...fields }).returning();
+      if (!row) throw new Error("Não foi possível criar o insumo.");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  deleteRawMaterial: defineAction({
+    description: "Exclui um insumo de matéria-prima e tira ele das fichas técnicas dos itens.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [old] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.id));
+      if (!old || old.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
+      await db.delete(schema.itemIngredients).where(eq(schema.itemIngredients.rawMaterialId, args.id));
+      await db.delete(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getItemRecipe: defineAction({
+    description: "Ficha técnica de um item: insumos e quantidades por unidade, com o custo calculado.",
+    request: z.object({ itemId: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({
+      ingredients: z.array(z.object({ rawMaterialId: z.number(), name: z.string(), unit: z.string(), quantityMilli: z.number(), costCents: z.number() })),
+      totalCostCents: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId));
+      if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, args.itemId));
+      const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
+      const ingredients = ings.flatMap((ing) => {
+        const raw = raws.find((r) => r.id === ing.rawMaterialId);
+        if (!raw) return [];
+        return [{ rawMaterialId: raw.id, name: raw.name, unit: raw.unit, quantityMilli: ing.quantityMilli, costCents: Math.round((ing.quantityMilli / 1000) * raw.costCents) }];
+      });
+      return { ingredients, totalCostCents: ingredients.reduce((s, i) => s + i.costCents, 0) };
+    },
+  }),
+
+  saveItemRecipe: defineAction({
+    description: "Salva a ficha técnica de um item (insumos e quantidades por unidade) e recalcula o custo do item para a lucratividade.",
+    request: z.object({
+      itemId: z.number().int().positive(), storeId: z.number().int().positive(),
+      ingredients: z.array(z.object({
+        rawMaterialId: z.number().int().positive(),
+        quantityMilli: z.number().int().min(1).max(1_000_000_000),
+      })).max(50).default([]),
+    }),
+    response: z.object({ ok: z.literal(true), totalCostCents: z.number() }),
+    async handler(ctx, args): Promise<{ ok: true; totalCostCents: number }> {
+      const db = ctx.db<typeof schema>();
+      const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId));
+      if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
+      let totalCostCents = 0;
+      const seen = new Set<number>();
+      for (const ing of args.ingredients) {
+        const raw = raws.find((r) => r.id === ing.rawMaterialId);
+        if (!raw) throw new Error("Um insumo da ficha técnica não existe nesta loja.");
+        if (seen.has(ing.rawMaterialId)) throw new Error(`O insumo ${raw.name} está repetido na ficha técnica.`);
+        seen.add(ing.rawMaterialId);
+        totalCostCents += Math.round((ing.quantityMilli / 1000) * raw.costCents);
+      }
+      await db.delete(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, args.itemId));
+      for (const ing of args.ingredients) {
+        await db.insert(schema.itemIngredients).values({ storeId: args.storeId, itemId: args.itemId, rawMaterialId: ing.rawMaterialId, quantityMilli: ing.quantityMilli });
+      }
+      if (args.ingredients.length > 0) {
+        await db.update(schema.items).set({ costCents: totalCostCents }).where(eq(schema.items.id, args.itemId));
+      }
+      ctx.invalidateQueries();
+      return { ok: true, totalCostCents };
     },
   }),
 
@@ -3460,6 +3728,8 @@ export const Actions = {
       for (const line of args.lines) {
         const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
         if (!item || item.storeId !== args.storeId) throw new Error("Um item do pedido não existe mais.");
+        if (item.deleted) throw new Error(`O item ${item.name} está na lixeira (Excluídos) — restaure antes de vender.`);
+        await assertItemGroupActive(db, item);
         if (args.orderType === "mesa" && !(item.showTable ?? true)) throw new Error(`O item ${item.name} não aparece no cardápio de Mesa.`);
         assertItemStock(item, line.qty);
         if (item.freeShipping) hasFreeShippingItem = true;
@@ -3469,6 +3739,7 @@ export const Actions = {
         boughtItems.push({ item, qty: line.qty });
         lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
       }
+      const ingredientNeeds = await assertIngredientsStock(db, boughtItems);
       let discount = args.manualDiscountCents;
       let couponUsed: typeof schema.coupons.$inferSelect | null = null;
       if (args.couponCode.trim()) {
@@ -3498,6 +3769,7 @@ export const Actions = {
       if (!order) throw new Error("Não foi possível registrar o pedido.");
       for (const row of lineRows) await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
       for (const b of boughtItems) await decrementItemStock(db, b.item, b.qty);
+      await deductIngredients(db, ingredientNeeds);
       if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
       // pedido de mesa abre/atualiza a comanda da mesa
       if (args.tableId) {

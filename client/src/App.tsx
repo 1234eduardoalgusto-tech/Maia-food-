@@ -1637,14 +1637,14 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         <input id="menu-search" className={inputCls} value={menuSearch} onChange={(e) => setMenuSearch(e.target.value)} placeholder="Ex.: bacon, refrigerante, sobremesa…" />
         {menuSearch.trim() && (
           <p role="status" className="mt-1.5 text-sm font-semibold text-[var(--dim)]">
-            {menu.data.categories.reduce((n, c) => n + c.items.filter((ci) => !ci.deleted && itemVisibleNow(ci) && (ci.name + " " + ci.description + " " + c.name).toLowerCase().includes(menuSearch.trim().toLowerCase())).length, 0)} item(ns) encontrado(s) para “{menuSearch.trim()}”.
+            {menu.data.categories.filter((c) => c.available !== false).reduce((n, c) => n + c.items.filter((ci) => !ci.deleted && itemVisibleNow(ci) && (ci.name + " " + ci.description + " " + c.name).toLowerCase().includes(menuSearch.trim().toLowerCase())).length, 0)} item(ns) encontrado(s) para “{menuSearch.trim()}”.
             <button type="button" onClick={() => setMenuSearch("")} className="ml-2 font-bold text-[var(--accent)] underline underline-offset-2">Limpar busca</button>
           </p>
         )}
       </div>
 
       {(() => {
-        const highlights = menu.data.categories.flatMap((c) => c.items).filter((ci) => !ci.deleted && ci.isHighlight && itemVisibleNow(ci));
+        const highlights = menu.data.categories.filter((c) => c.available !== false).flatMap((c) => c.items).filter((ci) => !ci.deleted && ci.isHighlight && itemVisibleNow(ci));
         if (highlights.length === 0 || menuSearch.trim()) return null;
         return (
           <section className="mt-8" aria-label="Destaques da loja">
@@ -1665,7 +1665,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
           </section>
         );
       })()}
-      {menu.data.categories.map((cat) => {
+      {menu.data.categories.filter((cat) => cat.available !== false).map((cat) => {
         const q = menuSearch.trim().toLowerCase();
         const visibleItems = cat.items.filter((ci) => !ci.deleted && itemVisibleNow(ci) && (!q || (ci.name + " " + ci.description + " " + cat.name).toLowerCase().includes(q)));
         if (q && visibleItems.length === 0) return null;
@@ -1910,6 +1910,31 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                     </li>
                   ))}
                 </ul>
+                {(() => {
+                  const inCart = new Set(lines.map((l) => l.item.id));
+                  const upsells = (menu.data?.categories ?? []).filter((c) => c.available !== false).flatMap((c) => c.items)
+                    .filter((ci) => ci.isUpsell && !ci.deleted && ci.available && itemVisibleNow(ci) && !inCart.has(ci.id)
+                      && !(ci.stockControlled && ci.stock !== null && ci.stock <= 0)).slice(0, 6);
+                  if (upsells.length === 0) return null;
+                  return (
+                    <div className="mt-4 rounded-2xl border-2 border-dashed border-[var(--gold)] bg-[var(--surface-alt)] p-3">
+                      <p className="font-display font-black">Que tal adicionar também?</p>
+                      <div className="mt-2 flex gap-2 overflow-x-auto pb-1">
+                        {upsells.map((item) => {
+                          const img = itemImage(item);
+                          return (
+                            <div key={item.id} className="w-32 shrink-0 rounded-xl bg-[var(--surface)] p-2">
+                              {img ? <img src={img} alt={item.name} className="h-16 w-full rounded-lg object-cover" loading="lazy" /> : <div className="flex h-16 items-center justify-center rounded-lg bg-[var(--surface-alt)] text-[var(--dim)]"><ShoppingBag size={22} /></div>}
+                              <p className="mt-1 truncate text-sm font-bold">{item.name}</p>
+                              <p className="font-display font-black text-[var(--accent)]">{fmt(item.priceCents)}</p>
+                              <button type="button" onClick={() => { if (itemHasOptions(item)) { setCartOpen(false); setOptItem(item); } else addSimple(item, 1); }} className="mt-1 w-full rounded-full bg-[var(--accent)] px-2 py-1.5 text-xs font-bold text-[var(--on-accent)]">Adicionar</button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 <div className="mt-4 space-y-3">
                   <div>
@@ -3917,15 +3942,208 @@ export function QuickPriceEditor({ storeId, item, onSaved }: { storeId: number; 
   );
 }
 
+function StockPanel({ storeId, menu, onChanged }: { storeId: number; menu: Menu; onChanged: () => void }) {
+  const [err, setErr] = useState("");
+  const adjust = useMutation({
+    mutationFn: async (a: { id: number; delta?: number; quantity?: number }) =>
+      api.adjustItemStock({ id: a.id, storeId, delta: a.delta ?? 0, quantity: a.quantity ?? null }),
+    onSuccess: onChanged,
+    onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao ajustar o estoque."),
+  });
+  const items = menu.categories.flatMap((c) => c.items.map((i) => ({ ...i, catName: c.name }))).filter((i) => !i.deleted);
+  const controlled = items.filter((i) => i.stockControlled || i.stock !== null);
+  const uncontrolled = items.filter((i) => !i.stockControlled && i.stock === null);
+  const row = (item: (typeof items)[number]) => (
+    <li key={item.id} className="flex flex-wrap items-center gap-2 py-2.5">
+      <div className="min-w-0 flex-1">
+        <p className="truncate font-semibold">{item.name}</p>
+        <p className="text-sm text-[var(--dim)]">{item.catName} · {fmt(item.priceCents)}{item.stock !== null && item.stock <= 5 ? " · ⚠️ estoque baixo" : ""}</p>
+      </div>
+      {item.stock === null && !item.stockControlled ? (
+        <button type="button" disabled={adjust.isPending} onClick={() => adjust.mutate({ id: item.id, quantity: 0 })} className="rounded-lg bg-purple-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Controlar estoque</button>
+      ) : (
+        <span className="inline-flex items-center gap-1.5">
+          <button type="button" aria-label={`Tirar 1 do estoque de ${item.name}`} disabled={adjust.isPending} onClick={() => adjust.mutate({ id: item.id, delta: -1 })} className="flex h-9 w-9 items-center justify-center rounded-full border border-[var(--border)] disabled:opacity-50"><Minus size={16} /></button>
+          <span className={`min-w-14 text-center font-display font-black ${(item.stock ?? 0) <= 0 ? "text-red-600" : ""}`}>{item.stock ?? 0} un.</span>
+          <button type="button" aria-label={`Somar 1 ao estoque de ${item.name}`} disabled={adjust.isPending} onClick={() => adjust.mutate({ id: item.id, delta: 1 })} className="flex h-9 w-9 items-center justify-center rounded-full bg-purple-700 text-white disabled:opacity-50"><Plus size={16} /></button>
+          <button type="button" disabled={adjust.isPending} onClick={() => adjust.mutate({ id: item.id, delta: 10 })} className="rounded-lg border border-[var(--border)] px-2 py-2 text-xs font-bold disabled:opacity-50">+10</button>
+        </span>
+      )}
+    </li>
+  );
+  return (
+    <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <p className="font-display text-lg font-black">Estoque dos itens</p>
+      <p className="text-sm text-[var(--dim)]">Item com estoque controlado baixa sozinho a cada pedido e esgota quando zera. Use − / + para conferir e repor.</p>
+      {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+      {controlled.length > 0 && <ul className="mt-2 divide-y divide-[var(--border)]">{controlled.map(row)}</ul>}
+      {controlled.length === 0 && <p className="mt-2 text-sm text-[var(--dim)]">Nenhum item com estoque controlado ainda.</p>}
+      {uncontrolled.length > 0 && (
+        <>
+          <p className="mt-4 font-display font-bold">Sem controle de estoque</p>
+          <ul className="divide-y divide-[var(--border)]">{uncontrolled.map(row)}</ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu: Menu; onChanged: () => void }) {
+  const queryClient = useQueryClient();
+  const list = useQuery({ queryKey: ["raw-materials", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
+  const [err, setErr] = useState("");
+  const [name, setName] = useState("");
+  const [unit, setUnit] = useState("un");
+  const [cost, setCost] = useState("");
+  const [stock, setStock] = useState("");
+  const [minStock, setMinStock] = useState("");
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [recipeItemId, setRecipeItemId] = useState<number | null>(null);
+  const [recipeQty, setRecipeQty] = useState<Record<number, string>>({});
+  const invalidate = () => { queryClient.invalidateQueries({ queryKey: ["raw-materials", storeId] }); onChanged(); };
+  const onErr = (e: unknown) => setErr(e instanceof Error ? e.message : "Algo deu errado.");
+  const parseQty = (raw: string) => {
+    const n = Number(raw.replace(",", "."));
+    return raw.trim() === "" || Number.isNaN(n) || n < 0 ? null : Math.round(n * 1000);
+  };
+  const save = useMutation({
+    mutationFn: async () => api.saveRawMaterial({
+      id: editingId, storeId, name: name.trim(), unit: unit.trim() || "un",
+      costCents: parseBRL(cost) ?? 0,
+      stockMilli: stock.trim() === "" ? null : parseQty(stock),
+      minStockMilli: parseQty(minStock) ?? 0,
+    }),
+    onSuccess: () => { setName(""); setCost(""); setStock(""); setMinStock(""); setEditingId(null); setErr(""); invalidate(); },
+    onError: onErr,
+  });
+  const remove = useMutation({
+    mutationFn: async (id: number) => api.deleteRawMaterial({ id, storeId }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const recipe = useQuery({
+    queryKey: ["item-recipe", recipeItemId],
+    queryFn: () => api.getItemRecipe({ itemId: recipeItemId!, storeId }),
+    enabled: recipeItemId !== null,
+  });
+  const saveRecipe = useMutation({
+    mutationFn: async (qtyMap: Record<number, string>) => {
+      const ingredients = Object.entries(qtyMap)
+        .map(([rawId, q]) => ({ rawMaterialId: Number(rawId), quantityMilli: parseQty(q) ?? 0 }))
+        .filter((i) => i.quantityMilli > 0);
+      return api.saveItemRecipe({ itemId: recipeItemId!, storeId, ingredients });
+    },
+    onSuccess: () => { setErr(""); queryClient.invalidateQueries({ queryKey: ["item-recipe", recipeItemId] }); invalidate(); },
+    onError: onErr,
+  });
+  const materials = list.data?.materials ?? [];
+  const allItems = menu.categories.flatMap((c) => c.items).filter((i) => !i.deleted);
+  const recipeCost = materials.reduce((sum, m) => sum + Math.round(((parseQty(recipeQty[m.id] ?? "") ?? 0) / 1000) * m.costCents), 0);
+  return (
+    <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+      <p className="font-display text-lg font-black">Matéria-Prima</p>
+      <p className="text-sm text-[var(--dim)]">Cadastre os insumos (pão, carne, cheddar…) com custo e estoque. Depois monte a ficha técnica de cada item: o custo do item é calculado sozinho e o estoque do insumo baixa a cada pedido.</p>
+      {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+      <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setErr("Digite o nome do insumo."); return; } save.mutate(); }}>
+        <div><label htmlFor="raw-name" className={labelCls}>Insumo *</label><input id="raw-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Hambúrguer 90g" /></div>
+        <div><label htmlFor="raw-unit" className={labelCls}>Unidade</label>
+          <select id="raw-unit" className={inputCls} value={unit} onChange={(e) => setUnit(e.target.value)}>
+            {["un", "kg", "g", "L", "ml", "pct"].map((u) => (<option key={u} value={u}>{u}</option>))}
+          </select>
+        </div>
+        <div><label htmlFor="raw-cost" className={labelCls}>Custo por unidade (R$)</label><input id="raw-cost" className={inputCls} value={cost} onChange={(e) => setCost(e.target.value)} placeholder="Ex.: 4,50" inputMode="decimal" /></div>
+        <div><label htmlFor="raw-stock" className={labelCls}>Estoque atual (vazio = sem controle)</label><input id="raw-stock" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Ex.: 100" inputMode="decimal" /></div>
+        <div><label htmlFor="raw-min" className={labelCls}>Estoque mínimo (aviso)</label><input id="raw-min" className={inputCls} value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="Ex.: 20" inputMode="decimal" /></div>
+        <div className="flex items-end gap-2">
+          <button type="submit" disabled={save.isPending} className={btnPrimary}><Plus size={16} /> {editingId ? "Salvar insumo" : "Criar insumo"}</button>
+          {editingId && <button type="button" className={btnGhost} onClick={() => { setEditingId(null); setName(""); setCost(""); setStock(""); setMinStock(""); }}>Cancelar</button>}
+        </div>
+      </form>
+      {list.isLoading ? <p className="mt-3 text-sm text-[var(--dim)]">Carregando insumos…</p> : materials.length === 0 ? (
+        <p className="mt-3 text-sm text-[var(--dim)]">Nenhum insumo cadastrado ainda.</p>
+      ) : (
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {materials.map((m) => {
+            const low = m.stockMilli !== null && m.stockMilli <= m.minStockMilli;
+            return (
+              <li key={m.id} className="flex flex-wrap items-center gap-2 py-2.5">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-semibold">{m.name}{low ? " ⚠️" : ""}</p>
+                  <p className="text-sm text-[var(--dim)]">
+                    {fmt(m.costCents)}/{m.unit}
+                    {m.stockMilli !== null ? ` · estoque ${(m.stockMilli / 1000).toString().replace(".", ",")} ${m.unit}` : " · sem controle de estoque"}
+                    {m.minStockMilli > 0 ? ` · mínimo ${(m.minStockMilli / 1000).toString().replace(".", ",")}` : ""}
+                    {` · entra em ${m.usedInItems} ${m.usedInItems === 1 ? "item" : "itens"}`}
+                  </p>
+                </div>
+                <button type="button" aria-label={`Editar insumo ${m.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]" onClick={() => { setEditingId(m.id); setName(m.name); setUnit(m.unit); setCost((m.costCents / 100).toFixed(2).replace(".", ",")); setStock(m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ",")); setMinStock(m.minStockMilli ? String(m.minStockMilli / 1000).replace(".", ",") : ""); }}>
+                  <Pencil size={16} />
+                </button>
+                <button type="button" aria-label={`Excluir insumo ${m.name}`} disabled={remove.isPending} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)] disabled:opacity-50" onClick={() => remove.mutate(m.id)}>
+                  <Trash2 size={16} />
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div className="mt-5 border-t border-[var(--border)] pt-4">
+        <p className="font-display font-black">Ficha técnica do item</p>
+        <label htmlFor="recipe-item" className={labelCls}>Item</label>
+        <select id="recipe-item" className={inputCls} value={recipeItemId ?? ""} onChange={(e) => {
+          const id = e.target.value ? Number(e.target.value) : null;
+          setRecipeItemId(id); setRecipeQty({});
+        }}>
+          <option value="">Escolha um item…</option>
+          {allItems.map((i) => (<option key={i.id} value={i.id}>{i.name}</option>))}
+        </select>
+        {recipeItemId !== null && (
+          <div className="mt-3">
+            {recipe.isLoading ? <p className="text-sm text-[var(--dim)]">Carregando ficha…</p> : materials.length === 0 ? (
+              <p className="text-sm text-[var(--dim)]">Cadastre um insumo primeiro.</p>
+            ) : (
+              <>
+                <p className="text-sm text-[var(--dim)]">Quanto de cada insumo entra em 1 unidade deste item (vazio ou 0 = não entra).</p>
+                <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                  {materials.map((m) => {
+                    const saved = recipe.data?.ingredients.find((i) => i.rawMaterialId === m.id);
+                    const value = recipeQty[m.id] ?? (saved ? String(saved.quantityMilli / 1000).replace(".", ",") : "");
+                    return (
+                      <div key={m.id}>
+                        <label htmlFor={`recipe-qty-${m.id}`} className={labelCls}>{m.name} ({m.unit})</label>
+                        <input id={`recipe-qty-${m.id}`} className={inputCls} value={value} inputMode="decimal" placeholder="0"
+                          onChange={(e) => setRecipeQty((prev) => ({ ...prev, [m.id]: e.target.value }))} />
+                      </div>
+                    );
+                  })}
+                </div>
+                <p className="mt-2 text-sm font-semibold">Custo calculado do item: {fmt(recipeCost || recipe.data?.totalCostCents || 0)}</p>
+                <button type="button" disabled={saveRecipe.isPending} className={`${btnPrimary} mt-2`} onClick={() => {
+                  // quantidades já salvas e não tocadas entram no salvamento
+                  const merged: Record<number, string> = {};
+                  for (const ing of recipe.data?.ingredients ?? []) merged[ing.rawMaterialId] = String(ing.quantityMilli / 1000);
+                  saveRecipe.mutate({ ...merged, ...recipeQty });
+                }}>Salvar ficha técnica</button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
   const [itemFilter, setItemFilter] = useState("");
   const [viewMode, setViewMode] = useState<"todos" | "upsell" | "destaques" | "estoque" | "excluidos" | "complementos" | "ordenar" | "materia">("todos");
   const [extrasItem, setExtrasItem] = useState<number | null>(null);
+  const [actionsCat, setActionsCat] = useState<number | null>(null);
   const queryClient = useQueryClient();
   const [newCategory, setNewCategory] = useState("");
   const [error, setError] = useState("");
   const [editingItem, setEditingItem] = useState<{ item: MenuItem | null; categoryId: number } | null>(null);
   const [confirmDeleteCat, setConfirmDeleteCat] = useState<number | null>(null);
+  const [confirmPurge, setConfirmPurge] = useState<number | null>(null);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["menu", storeId] });
   const onErr = (e: unknown) => setError(e instanceof Error ? e.message : "Algo deu errado. Tente de novo.");
@@ -3945,8 +4163,28 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
     onSuccess: () => { setConfirmDeleteCat(null); invalidate(); },
     onError: onErr,
   });
-  const deleteItem = useMutation({
-    mutationFn: async (id: number) => api.deleteItem({ id, storeId }),
+  const toggleCategory = useMutation({
+    mutationFn: async (a: { id: number; available: boolean }) => api.setCategoryAvailable({ id: a.id, storeId, available: a.available }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const trashItem = useMutation({
+    mutationFn: async (id: number) => api.trashItem({ id, storeId }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const restoreItem = useMutation({
+    mutationFn: async (id: number) => api.restoreItem({ id, storeId }),
+    onSuccess: invalidate,
+    onError: onErr,
+  });
+  const purgeItem = useMutation({
+    mutationFn: async (id: number) => api.purgeItem({ id, storeId }),
+    onSuccess: () => { setConfirmPurge(null); invalidate(); },
+    onError: onErr,
+  });
+  const duplicateItem = useMutation({
+    mutationFn: async (id: number) => api.duplicateItem({ id, storeId }),
     onSuccess: invalidate,
     onError: onErr,
   });
@@ -3977,93 +4215,128 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
   if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando cardápio…</p>;
   if (!menu) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o cardápio.</p>;
 
+  const totalItems = menu.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0);
+  const deletedCount = menu.categories.reduce((s, c) => s + c.items.filter((i) => i.deleted).length, 0);
+  const modeBtn = (v: typeof viewMode, label: string, bg: string) => (
+    <button key={v} type="button" aria-pressed={viewMode === v}
+      onClick={() => setViewMode(viewMode === v ? "todos" : v)}
+      className={`rounded-xl px-4 py-3.5 font-display font-black text-white ${bg} ${viewMode === v ? "ring-4 ring-black/30" : ""}`}>
+      {label}
+    </button>
+  );
+
   return (
     <section className="mt-5">
       {error && <p role="alert" className="mb-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
-      <p className="font-display text-2xl font-black">Meu cardápio</p>
-      <p className="text-sm text-[var(--dim)]">{menu.categories.length} categorias · {menu.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0)} itens vendendo</p>
-      <div className="mt-4 grid gap-3 sm:grid-cols-2">
-        <button type="button" onClick={() => document.getElementById("new-category-name")?.focus()} className="rounded-2xl bg-emerald-600 px-5 py-4 text-left font-display text-lg font-black text-white">
-          <Plus size={20} className="mr-1 inline" /> Nova categoria
-          <span className="block text-sm font-semibold opacity-90">Ex.: Lanches, Bebidas, Porções</span>
+      <p className="font-display text-2xl font-black">Editar Cardápio</p>
+      <p className="text-sm text-[var(--dim)]">Total de {menu.categories.length} {menu.categories.length === 1 ? "grupo" : "grupos"}, {totalItems} {totalItems === 1 ? "item cadastrado" : "itens cadastrados"}{deletedCount > 0 ? ` · ${deletedCount} na lixeira` : ""}</p>
+      <div className="mt-4 grid grid-cols-2 gap-2.5">
+        <button type="button" onClick={() => document.getElementById("new-category-name")?.focus()} className="rounded-xl bg-emerald-600 px-4 py-3.5 font-display font-black text-white">
+          <Plus size={18} className="mr-1 inline" /> Criar Grupo
         </button>
-        <button
-          type="button"
-          disabled={menu.categories.length === 0}
+        <button type="button" disabled={menu.categories.length === 0}
           onClick={() => { const first = menu.categories[0]; if (first) setEditingItem({ item: null, categoryId: first.id }); }}
-          className="rounded-2xl bg-[var(--accent)] px-5 py-4 text-left font-display text-lg font-black text-[var(--on-accent)] disabled:opacity-50"
-        >
-          <Plus size={20} className="mr-1 inline" /> Novo item
-          <span className="block text-sm font-semibold opacity-90">{menu.categories.length === 0 ? "Crie uma categoria primeiro" : "Nome, foto e preço — o resto é opcional"}</span>
+          className="rounded-xl bg-blue-600 px-4 py-3.5 font-display font-black text-white disabled:opacity-50">
+          <Plus size={18} className="mr-1 inline" /> Criar Item
         </button>
+        {modeBtn("upsell", "Item Upsell", "bg-red-600")}
+        {modeBtn("complementos", "Complementos", "bg-amber-500")}
+        {modeBtn("excluidos", `Excluídos${deletedCount ? ` (${deletedCount})` : ""}`, "bg-red-900")}
+        {modeBtn("estoque", "Estoque", "bg-purple-700")}
+        {modeBtn("ordenar", "Ordenar", "bg-sky-600")}
+        {modeBtn("destaques", "★ Destaques", "bg-yellow-600")}
+        {modeBtn("materia", "Matéria Prima", "bg-emerald-700")}
       </div>
-      <details className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        <summary className="cursor-pointer font-display font-bold">Buscar e filtros avançados</summary>
-        <div className="mt-3 flex flex-wrap gap-2">
-          {([["upsell", "Item Upsell"], ["complementos", "Complementos"], ["excluidos", "Excluídos"], ["estoque", "Estoque"], ["ordenar", "Ordenar"], ["destaques", "Destaques"], ["materia", "Matéria-Prima"]] as const).map(([v, label]) => (
-            <button key={v} type="button" aria-pressed={viewMode === v} onClick={() => setViewMode(viewMode === v ? "todos" : v)} className={`rounded-xl px-3 py-2 text-sm font-bold ${viewMode === v ? "bg-[var(--ink)] text-[var(--on-ink)]" : "bg-[var(--surface-alt)]"}`}>{label}</button>
-          ))}
-        </div>
-        {viewMode === "ordenar" && <p className="mt-2 text-sm text-[var(--dim)]">Ordenar: use as setas ↑ ↓ ao lado de cada categoria e de cada item para subir ou descer na ordem do cardápio do cliente.</p>}
-        {viewMode === "materia" && <p className="mt-2 text-sm text-[var(--dim)]">Matéria-prima: use o campo Complementos/Matéria-prima em “Ações” de cada item para listar os insumos do item.</p>}
-        {viewMode === "excluidos" && <p className="mt-2 text-sm text-[var(--dim)]">Excluídos: itens na lixeira aparecem abaixo — restaure em Ações do item.</p>}
-        <div className="mt-3"><label htmlFor="menu-filter" className={labelCls}>Buscar item por nome, código ou etiqueta</label><input id="menu-filter" className={inputCls} value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} placeholder="Ex.: smash, código 10, etiqueta promoção" /></div>
-      </details>
+      {viewMode !== "todos" && (
+        <button type="button" onClick={() => setViewMode("todos")} className="mt-2 text-sm font-bold text-[var(--accent)] underline underline-offset-2">← Ver cardápio inteiro</button>
+      )}
+      {viewMode === "ordenar" && <p className="mt-2 text-sm text-[var(--dim)]">Ordenar: use as setas ↑ ↓ ao lado de cada grupo e de cada item para subir ou descer na ordem do cardápio do cliente.</p>}
+      {viewMode === "upsell" && <p className="mt-2 text-sm text-[var(--dim)]">Item Upsell: estes itens são sugeridos na sacola do cliente (“Que tal adicionar também?”). Marque/desmarque em Ações de cada item.</p>}
+      {viewMode === "destaques" && <p className="mt-2 text-sm text-[var(--dim)]">Destaques: aparecem na faixa “⭐ Destaques” no topo do cardápio do cliente. Marque/desmarque em Ações de cada item.</p>}
+      {viewMode === "complementos" && <p className="mt-2 text-sm text-[var(--dim)]">Complementos: itens com listas de complementos/adicionais. Edite as listas no formulário do item (Editar) e o texto rápido em Ações.</p>}
+      {viewMode === "excluidos" && <p className="mt-2 text-sm text-[var(--dim)]">Excluídos: lixeira do cardápio — restaure o item ou apague de vez.</p>}
+      <div className="mt-3">
+        <label htmlFor="menu-filter" className={labelCls}>Filtrar</label>
+        <input id="menu-filter" className={inputCls} value={itemFilter} onChange={(e) => setItemFilter(e.target.value)} placeholder="Busca item por nome/código/etiqueta" />
+      </div>
       <form
         className="flex gap-2 mt-4"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!newCategory.trim()) { setError("Digite o nome da nova categoria."); return; }
+          if (!newCategory.trim()) { setError("Digite o nome do novo grupo."); return; }
           setError("");
           addCategory.mutate();
         }}
       >
-        <input id="new-category-name" aria-label="Nome da nova categoria" {...FIELDS.saveCategory.name} className={inputCls} value={newCategory} onChange={(e) => setNewCategory(e.target.value)} placeholder="Nome da nova categoria (ex.: Porções)" />
-        <button type="submit" disabled={addCategory.isPending} className={btnPrimary}><Plus size={16} /> Criar categoria</button>
+        <input id="new-category-name" aria-label="Nome do novo grupo" {...FIELDS.saveCategory.name} className={inputCls} value={newCategory} onChange={(e) => setNewCategory(e.target.value)} placeholder="Nome do novo grupo (ex.: Porções)" />
+        <button type="submit" disabled={addCategory.isPending} className={btnPrimary}><Plus size={16} /> Criar Grupo</button>
       </form>
 
+      {viewMode === "estoque" && <StockPanel storeId={storeId} menu={menu} onChanged={invalidate} />}
+      {viewMode === "materia" && <RawMaterialsPanel storeId={storeId} menu={menu} onChanged={invalidate} />}
+
       <div className="mt-5 space-y-6">
-        {menu.categories.map((cat, catIdx) => (
-          <div key={cat.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+        {menu.categories.map((cat, catIdx) => {
+          const visible = cat.items.filter((item) => {
+            if (viewMode === "excluidos") { if (!item.deleted) return false; }
+            else if (item.deleted) return false;
+            if (viewMode === "upsell" && !item.isUpsell) return false;
+            if (viewMode === "destaques" && !item.isHighlight) return false;
+            if (viewMode === "estoque" && item.stock === null && !item.stockControlled) return false;
+            if (viewMode === "complementos" && !item.complements && !(item.optionsJson ?? "").trim()) return false;
+            if (itemFilter.trim()) {
+              const q = itemFilter.trim().toLowerCase();
+              const tags = [item.tag, item.customTag1, item.customTag2, item.customTag3,
+                item.tagPromo ? "promoção" : "", item.tagBestSeller ? "mais vendido" : "", item.tagNew ? "novidade" : ""].join(" ").toLowerCase();
+              if (!item.name.toLowerCase().includes(q) && !item.code.toLowerCase().includes(q) && !item.pdvId.toLowerCase().includes(q) && !tags.includes(q)) return false;
+            }
+            return true;
+          });
+          if ((viewMode !== "todos" || itemFilter.trim()) && visible.length === 0) return null;
+          return (
+          <div key={cat.id} className={`rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 ${cat.available === false ? "opacity-70" : ""}`}>
             <div className="flex flex-wrap items-center gap-2">
               <CategoryNameEditor
                 name={cat.name}
                 onSave={(name) => renameCategory.mutate({ id: cat.id, name })}
               />
-              <span className="text-sm text-[var(--dim)]">{cat.items.length} itens</span>
-              <span className="flex gap-1">
-                <button type="button" aria-label={`Subir categoria ${cat.name}`} disabled={catIdx === 0 || moveCategory.isPending} onClick={() => { const other = menu.categories[catIdx - 1]; if (other) moveCategory.mutate({ catId: cat.id, catName: cat.name, catOrder: catIdx, otherId: other.id, otherName: other.name, otherOrder: catIdx - 1 }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] disabled:opacity-40"><ChevronUp size={16} /></button>
-                <button type="button" aria-label={`Descer categoria ${cat.name}`} disabled={catIdx === menu.categories.length - 1 || moveCategory.isPending} onClick={() => { const other = menu.categories[catIdx + 1]; if (other) moveCategory.mutate({ catId: cat.id, catName: cat.name, catOrder: catIdx, otherId: other.id, otherName: other.name, otherOrder: catIdx + 1 }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] disabled:opacity-40"><ChevronDown size={16} /></button>
-              </span>
-              <span className="ml-auto flex gap-2">
-                <button type="button" onClick={() => setEditingItem({ item: null, categoryId: cat.id })} className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-bold text-[var(--on-accent)]">
-                  <Plus size={14} /> Novo item
+              <span className="text-sm text-[var(--dim)]">{cat.items.filter((i) => !i.deleted).length} itens{cat.available === false ? " · grupo desativado" : ""}</span>
+              {viewMode === "ordenar" && (
+                <span className="flex gap-1">
+                  <button type="button" aria-label={`Subir grupo ${cat.name}`} disabled={catIdx === 0 || moveCategory.isPending} onClick={() => { const other = menu.categories[catIdx - 1]; if (other) moveCategory.mutate({ catId: cat.id, catName: cat.name, catOrder: catIdx, otherId: other.id, otherName: other.name, otherOrder: catIdx - 1 }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] disabled:opacity-40"><ChevronUp size={16} /></button>
+                  <button type="button" aria-label={`Descer grupo ${cat.name}`} disabled={catIdx === menu.categories.length - 1 || moveCategory.isPending} onClick={() => { const other = menu.categories[catIdx + 1]; if (other) moveCategory.mutate({ catId: cat.id, catName: cat.name, catOrder: catIdx, otherId: other.id, otherName: other.name, otherOrder: catIdx + 1 }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] disabled:opacity-40"><ChevronDown size={16} /></button>
+                </span>
+              )}
+              <span className="ml-auto flex flex-wrap items-center gap-2">
+                <button type="button" aria-label={`Novo item no grupo ${cat.name}`} onClick={() => setEditingItem({ item: null, categoryId: cat.id })} className="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--accent)] font-bold text-[var(--on-accent)]">
+                  <Plus size={16} />
                 </button>
-                {confirmDeleteCat === cat.id ? (
-                  <button type="button" onClick={() => deleteCategory.mutate(cat.id)} className="inline-flex items-center gap-1 rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white">
-                    Excluir categoria e itens?
-                  </button>
-                ) : (
-                  <button type="button" aria-label={`Excluir categoria ${cat.name}`} onClick={() => setConfirmDeleteCat(cat.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)]">
-                    <Trash2 size={16} />
-                  </button>
-                )}
+                <button type="button" aria-label={`${cat.available === false ? "Ativar" : "Desativar"} grupo ${cat.name}`} aria-pressed={cat.available !== false} disabled={toggleCategory.isPending}
+                  onClick={() => toggleCategory.mutate({ id: cat.id, available: cat.available === false })}
+                  className={`relative h-7 w-12 rounded-full transition-colors disabled:opacity-50 ${cat.available === false ? "bg-gray-300" : "bg-emerald-500"}`}>
+                  <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow ${cat.available === false ? "left-0.5" : "right-0.5"}`} />
+                </button>
+                <button type="button" aria-label={`Ações do grupo ${cat.name}`} aria-expanded={actionsCat === cat.id} onClick={() => setActionsCat(actionsCat === cat.id ? null : cat.id)} className="rounded-lg border border-[var(--border)] px-2.5 py-2 text-xs font-bold">Ações ▾</button>
               </span>
             </div>
+            {actionsCat === cat.id && (
+              <div className="mt-2 flex flex-wrap gap-2 rounded-xl bg-[var(--surface-alt)] p-3">
+                <button type="button" onClick={() => setEditingItem({ item: null, categoryId: cat.id })} className="rounded-lg bg-[var(--accent)] px-3 py-2 text-sm font-bold text-[var(--on-accent)]">Novo item neste grupo</button>
+                <button type="button" disabled={toggleCategory.isPending} onClick={() => toggleCategory.mutate({ id: cat.id, available: cat.available === false })} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-bold disabled:opacity-50">
+                  {cat.available === false ? "Ativar grupo" : "Desativar grupo"}
+                </button>
+                {confirmDeleteCat === cat.id ? (
+                  <button type="button" onClick={() => deleteCategory.mutate(cat.id)} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white">Excluir grupo e itens?</button>
+                ) : (
+                  <button type="button" onClick={() => setConfirmDeleteCat(cat.id)} className="rounded-lg border border-red-300 bg-[var(--surface)] px-3 py-2 text-sm font-bold text-red-600">Excluir grupo</button>
+                )}
+              </div>
+            )}
             <ul className="mt-3 divide-y divide-[var(--border)]">
-              {cat.items.filter((item) => {
-                if (viewMode === "excluidos") { if (!item.deleted) return false; }
-                else if (item.deleted) return false;
-                if (viewMode === "upsell" && !item.isUpsell) return false;
-                if (viewMode === "destaques" && !item.isHighlight) return false;
-                if (viewMode === "estoque" && item.stock === null) return false;
-                if (viewMode === "complementos" && !item.complements) return false;
-                if (itemFilter.trim()) { const q = itemFilter.trim().toLowerCase(); if (!item.name.toLowerCase().includes(q) && !item.code.toLowerCase().includes(q) && !item.tag.toLowerCase().includes(q) && !item.pdvId.toLowerCase().includes(q)) return false; }
-                return true;
-              }).map((item) => {
+              {visible.map((item) => {
                 const img = itemImage(item);
                 return (
-                  <li key={item.id} className="flex items-center gap-3 py-2.5">
+                  <li key={item.id} className="flex flex-wrap items-center gap-3 py-2.5">
                     {img ? (
                       <img src={img} alt="" className="h-12 w-12 rounded-lg object-cover" loading="lazy" />
                     ) : (
@@ -4072,26 +4345,69 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-semibold">{item.name}{item.isHighlight ? " ★" : ""}{item.isUpsell ? " · upsell" : ""}</p>
                       <p className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{!item.available && " · pausado"}{item.code && ` · cód. ${item.code}`}{item.tag && ` · ${item.tag}`}{item.stock !== null && ` · estoque ${item.stock}`}{item.deleted && " · excluído"}</p>
-                      {extrasItem === item.id && <ItemExtrasForm item={item} onClose={() => setExtrasItem(null)} onSaved={() => { setExtrasItem(null); invalidate(); }} />}
+                      {extrasItem === item.id && (
+                        <div>
+                          <ItemExtrasForm item={item} onClose={() => setExtrasItem(null)} onSaved={() => { setExtrasItem(null); invalidate(); }} />
+                          <div className="mt-2 flex flex-wrap gap-2">
+                            <button type="button" disabled={duplicateItem.isPending} onClick={() => duplicateItem.mutate(item.id)} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-bold disabled:opacity-50">Duplicar item</button>
+                            {item.deleted ? (
+                              <>
+                                <button type="button" disabled={restoreItem.isPending} onClick={() => restoreItem.mutate(item.id)} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Restaurar</button>
+                                {confirmPurge === item.id ? (
+                                  <button type="button" disabled={purgeItem.isPending} onClick={() => purgeItem.mutate(item.id)} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Apagar de vez?</button>
+                                ) : (
+                                  <button type="button" onClick={() => setConfirmPurge(item.id)} className="rounded-lg border border-red-300 bg-[var(--surface)] px-3 py-2 text-sm font-bold text-red-600">Apagar definitivamente</button>
+                                )}
+                              </>
+                            ) : (
+                              <button type="button" disabled={trashItem.isPending} onClick={() => trashItem.mutate(item.id)} className="rounded-lg border border-red-300 bg-[var(--surface)] px-3 py-2 text-sm font-bold text-red-600 disabled:opacity-50">Mandar para Excluídos</button>
+                            )}
+                          </div>
+                        </div>
+                      )}
                     </div>
-                    <QuickPriceEditor storeId={storeId} item={item} onSaved={invalidate} />
-                    <button type="button" aria-label={`${item.available ? "Desativar" : "Ativar"} ${item.name}`} aria-pressed={item.available} disabled={toggleAvail.isPending} onClick={() => toggleAvail.mutate({ id: item.id, available: !item.available })} className={`rounded-lg px-2.5 py-2 text-xs font-bold ${item.available ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-700"}`}>{item.available ? "Ativo" : "Inativo"}</button>
-                    <button type="button" aria-label={`Subir ${item.name}`} disabled={moveItem.isPending} onClick={() => { const sibs = cat.items.filter((x) => !x.deleted); const ix = sibs.findIndex((x) => x.id === item.id); const other = ix > 0 ? sibs[ix - 1] : undefined; if (other) moveItem.mutate({ item, other }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]"><ChevronUp size={15} /></button>
-                    <button type="button" aria-label={`Descer ${item.name}`} disabled={moveItem.isPending} onClick={() => { const sibs = cat.items.filter((x) => !x.deleted); const ix = sibs.findIndex((x) => x.id === item.id); const other = ix >= 0 && ix < sibs.length - 1 ? sibs[ix + 1] : undefined; if (other) moveItem.mutate({ item, other }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]"><ChevronDown size={15} /></button>
-                    <button type="button" aria-label={`Ações de ${item.name}`} onClick={() => setExtrasItem(extrasItem === item.id ? null : item.id)} className="rounded-lg border border-[var(--border)] px-2.5 py-2 text-xs font-bold">Ações</button>
-                    <button type="button" aria-label={`Editar ${item.name}`} onClick={() => setEditingItem({ item, categoryId: cat.id })} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]">
-                      <Pencil size={16} />
-                    </button>
-                    <button type="button" aria-label={`Excluir ${item.name}`} onClick={() => deleteItem.mutate(item.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)]">
-                      <Trash2 size={16} />
-                    </button>
+                    {!item.deleted && <QuickPriceEditor storeId={storeId} item={item} onSaved={invalidate} />}
+                    {item.deleted ? (
+                      <button type="button" disabled={restoreItem.isPending} onClick={() => restoreItem.mutate(item.id)} className="rounded-lg bg-emerald-600 px-2.5 py-2 text-xs font-bold text-white disabled:opacity-50">Restaurar</button>
+                    ) : (
+                      <button type="button" aria-label={`${item.available ? "Desativar" : "Ativar"} ${item.name}`} aria-pressed={item.available} disabled={toggleAvail.isPending} onClick={() => toggleAvail.mutate({ id: item.id, available: !item.available })}
+                        className={`relative h-7 w-12 shrink-0 rounded-full transition-colors disabled:opacity-50 ${item.available ? "bg-emerald-500" : "bg-gray-300"}`}>
+                        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow ${item.available ? "right-0.5" : "left-0.5"}`} />
+                      </button>
+                    )}
+                    {viewMode === "ordenar" && !item.deleted && (
+                      <>
+                        <button type="button" aria-label={`Subir ${item.name}`} disabled={moveItem.isPending} onClick={() => { const sibs = cat.items.filter((x) => !x.deleted); const ix = sibs.findIndex((x) => x.id === item.id); const other = ix > 0 ? sibs[ix - 1] : undefined; if (other) moveItem.mutate({ item, other }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]"><ChevronUp size={15} /></button>
+                        <button type="button" aria-label={`Descer ${item.name}`} disabled={moveItem.isPending} onClick={() => { const sibs = cat.items.filter((x) => !x.deleted); const ix = sibs.findIndex((x) => x.id === item.id); const other = ix >= 0 && ix < sibs.length - 1 ? sibs[ix + 1] : undefined; if (other) moveItem.mutate({ item, other }); }} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]"><ChevronDown size={15} /></button>
+                      </>
+                    )}
+                    <button type="button" aria-label={`Ações de ${item.name}`} aria-expanded={extrasItem === item.id} onClick={() => setExtrasItem(extrasItem === item.id ? null : item.id)} className="rounded-lg border border-[var(--border)] px-2.5 py-2 text-xs font-bold">Ações ▾</button>
+                    {!item.deleted && (
+                      <button type="button" aria-label={`Editar ${item.name}`} onClick={() => setEditingItem({ item, categoryId: cat.id })} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]">
+                        <Pencil size={16} />
+                      </button>
+                    )}
+                    {item.deleted ? (
+                      confirmPurge === item.id ? (
+                        <button type="button" disabled={purgeItem.isPending} onClick={() => purgeItem.mutate(item.id)} className="rounded-lg bg-red-600 px-2.5 py-2 text-xs font-bold text-white disabled:opacity-50">Apagar de vez?</button>
+                      ) : (
+                        <button type="button" aria-label={`Apagar definitivamente ${item.name}`} onClick={() => setConfirmPurge(item.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-red-600">
+                          <Trash2 size={16} />
+                        </button>
+                      )
+                    ) : (
+                      <button type="button" aria-label={`Excluir ${item.name}`} disabled={trashItem.isPending} onClick={() => trashItem.mutate(item.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)] disabled:opacity-50">
+                        <Trash2 size={16} />
+                      </button>
+                    )}
                   </li>
                 );
               })}
-              {cat.items.length === 0 && <li className="py-3 text-sm text-[var(--dim)]">Sem itens — toque em “Novo item” para adicionar.</li>}
+              {cat.items.length === 0 && viewMode === "todos" && !itemFilter.trim() && <li className="py-3 text-sm text-[var(--dim)]">Sem itens — toque em + para adicionar.</li>}
             </ul>
           </div>
-        ))}
+          );
+        })}
       </div>
 
       {editingItem && (

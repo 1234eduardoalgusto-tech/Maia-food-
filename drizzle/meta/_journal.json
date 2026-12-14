@@ -176,6 +176,13 @@
       "when": 1797060000000,
       "tag": "0025_item_foto5_e_linha_pedido",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "6",
+      "when": 1797070000000,
+      "tag": "0026_editar_cardapio",
+      "breakpoints": true
     }
   ]
 }
