@@ -614,24 +614,51 @@ function setOrderSoundOn(on: boolean) {
 }
 let orderAudioCtx: AudioContext | null = null;
 let orderAlarmTimer: number | null = null;
+let orderAlarmActive = false;
+let orderAlarmScheduledUntil = 0;
+const orderAlarmMasters = new Set<GainNode>();
+const ORDER_AUDIO_EVENT = "maia-food:order-audio-changed";
+function notifyOrderAudio() {
+  try { window.dispatchEvent(new Event(ORDER_AUDIO_EVENT)); } catch { /* tela atual já sabe */ }
+}
 function ensureOrderAudio(): AudioContext | null {
   try {
     if (!orderAudioCtx) {
       const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AC) return null;
       orderAudioCtx = new AC();
+      orderAudioCtx.addEventListener?.("statechange", notifyOrderAudio);
     }
-    if (orderAudioCtx.state === "suspended") void orderAudioCtx.resume();
+    if (orderAudioCtx.state === "suspended") {
+      // resume() é assíncrono: sem aguardar, o estado continua "suspended"
+      // na leitura imediata e a rajada era descartada em silêncio (PC).
+      void orderAudioCtx.resume().then(notifyOrderAudio).catch(() => undefined);
+    }
     return orderAudioCtx;
   } catch { return null; }
+}
+/** Destrava o áudio aguardando o resume — chamar dentro de um clique/toque. */
+async function unlockOrderAudio(): Promise<boolean> {
+  const ac = ensureOrderAudio();
+  if (!ac) return false;
+  try { if (ac.state !== "running") await ac.resume(); } catch { /* navegador recusou */ }
+  notifyOrderAudio();
+  return ac.state === "running";
 }
 function orderAudioReady(): boolean {
   return !!orderAudioCtx && orderAudioCtx.state === "running";
 }
-/** Uma rajada da sirene: dois tons alternados, onda quadrada, volume alto. */
-function playOrderAlarmBurst() {
+/**
+ * Rajadas da sirene agendadas na linha do tempo do áudio: dois tons
+ * alternados, onda quadrada, volume alto, repetindo a cada ~1,6s pelo
+ * tempo pedido. Agendar vários segundos de uma vez importa no PC: com a
+ * aba em segundo plano o Chrome estrangula setInterval (até 1x/minuto),
+ * mas o áudio já agendado continua tocando.
+ */
+function scheduleOrderAlarm(seconds: number) {
   const ac = ensureOrderAudio();
   if (!ac || ac.state !== "running") return;
+  if (orderAlarmScheduledUntil > ac.currentTime + 10) return; // já há sirene agendada: não dobrar
   try {
     const comp = ac.createDynamicsCompressor();
     comp.threshold.value = -12; comp.ratio.value = 12;
@@ -639,37 +666,59 @@ function playOrderAlarmBurst() {
     const master = ac.createGain();
     master.gain.value = 0.95;
     master.connect(comp);
+    orderAlarmMasters.add(master);
     const tones: [number, number][] = [[1568, 0], [1046, 0.18], [1568, 0.36], [1046, 0.54], [1568, 0.72]];
-    for (const [freq, at] of tones) {
-      const osc = ac.createOscillator();
-      const g = ac.createGain();
-      osc.type = "square";
-      osc.frequency.value = freq;
-      const t0 = ac.currentTime + at;
-      g.gain.setValueAtTime(0.0001, t0);
-      g.gain.exponentialRampToValueAtTime(0.9, t0 + 0.02);
-      g.gain.setValueAtTime(0.9, t0 + 0.13);
-      g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.17);
-      osc.connect(g); g.connect(master);
-      osc.start(t0); osc.stop(t0 + 0.2);
+    const start = ac.currentTime + 0.03;
+    orderAlarmScheduledUntil = start + seconds;
+    let lastOsc: OscillatorNode | null = null;
+    for (let base = 0; base < seconds; base += 1.6) {
+      for (const [freq, at] of tones) {
+        const osc = ac.createOscillator();
+        const g = ac.createGain();
+        osc.type = "square";
+        osc.frequency.value = freq;
+        const t0 = start + base + at;
+        g.gain.setValueAtTime(0.0001, t0);
+        g.gain.exponentialRampToValueAtTime(0.9, t0 + 0.02);
+        g.gain.setValueAtTime(0.9, t0 + 0.13);
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.17);
+        osc.connect(g); g.connect(master);
+        osc.start(t0); osc.stop(t0 + 0.2);
+        lastOsc = osc;
+      }
     }
+    if (lastOsc) lastOsc.onended = () => { orderAlarmMasters.delete(master); try { master.disconnect(); comp.disconnect(); } catch { /* já desconectado */ } };
     try { navigator.vibrate?.([220, 90, 220, 90, 320]); } catch { /* vibração opcional */ }
   } catch { /* som é opcional: o aviso visual continua */ }
 }
 function startOrderAlarm() {
-  if (orderAlarmTimer !== null) return;
-  playOrderAlarmBurst();
-  orderAlarmTimer = window.setInterval(playOrderAlarmBurst, 1600);
+  if (orderAlarmActive) return;
+  orderAlarmActive = true;
+  // Se o áudio ainda está travado, o clique de destrave chama de novo via
+  // efeito do painel (audioReady muda). Agenda 90s e renova a cada 45s.
+  void unlockOrderAudio().then((ok) => { if (ok && orderAlarmActive) scheduleOrderAlarm(90); });
+  orderAlarmTimer = window.setInterval(() => {
+    if (!orderAlarmActive) return;
+    if (orderAudioReady()) scheduleOrderAlarm(90);
+    else void unlockOrderAudio().then((ok) => { if (ok && orderAlarmActive) scheduleOrderAlarm(90); });
+  }, 45000);
 }
 function stopOrderAlarm() {
+  orderAlarmActive = false;
+  orderAlarmScheduledUntil = 0;
   if (orderAlarmTimer !== null) { window.clearInterval(orderAlarmTimer); orderAlarmTimer = null; }
+  // Corta também o áudio já agendado (senão a sirene seguiria por até 90s).
+  for (const master of orderAlarmMasters) {
+    try { master.gain.cancelScheduledValues(0); master.gain.value = 0; master.disconnect(); } catch { /* já desconectado */ }
+  }
+  orderAlarmMasters.clear();
   try { navigator.vibrate?.(0); } catch { /* nada a parar */ }
 }
-/** Testar o som (botão nas configurações): destrava o áudio e toca uma rajada. */
-function testOrderSound() {
-  ensureOrderAudio();
-  playOrderAlarmBurst();
-  window.setTimeout(playOrderAlarmBurst, 450);
+/** Testar o som (botão nas configurações): destrava aguardando e toca. */
+async function testOrderSound(): Promise<boolean> {
+  const ok = await unlockOrderAudio();
+  if (ok) scheduleOrderAlarm(3.2);
+  return ok;
 }
 
 /**
@@ -3212,14 +3261,21 @@ function PainelView({
   onExit?: () => void;
 }) {
   const [screen, setScreen] = useState<PanelScreen>("inicio");
+  // Navegação do painel (PC e celular): histórico de telas para o botão
+  // Voltar voltar UM nível por vez, e sub-telas (Configurações, Relatórios,
+  // Marketing) controladas aqui para o mesmo Voltar fechar a sub-tela antes
+  // de sair da tela — sem botão Voltar duplicado dentro de cada tela.
   useEffect(() => { window.scrollTo({ top: 0 }); }, [screen, storeId]);
   const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
   // Alarme de pedido novo em qualquer tela do painel: mesma consulta da tela
   // de Pedidos (cache compartilhado), repetindo alto enquanto houver pedido
   // "novo" esperando — para sozinho ao aceitar/recusar. O primeiro toque em
   // qualquer lugar destrava o áudio do navegador.
-  const panelOrders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000 });
-  const waitingNew = (panelOrders.data?.orders ?? []).filter((o) => o.status === "novo").length;
+  // refetchIntervalInBackground: no PC o painel fica em aba atrás de outra
+  // (WhatsApp/InstaDelivery) e, sem isto, o React Query PAUSA a consulta —
+  // o pedido nem chegava ao painel para tocar. Idem foco/visibilidade.
+  const panelOrders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000, refetchIntervalInBackground: true, refetchOnWindowFocus: true, staleTime: 0 });
+  const waitingNew = panelOrders.data?.counts?.novo ?? (panelOrders.data?.orders ?? []).filter((o) => o.status === "novo").length;
   const [soundOn, setSoundOnState] = useState(orderSoundOn);
   const [audioReady, setAudioReady] = useState(orderAudioReady);
   useEffect(() => {
@@ -3228,15 +3284,36 @@ function PainelView({
     return () => window.removeEventListener(ORDER_SOUND_EVENT, sync);
   }, []);
   useEffect(() => {
-    const unlock = () => { ensureOrderAudio(); setAudioReady(orderAudioReady()); };
+    const syncAudio = () => setAudioReady(orderAudioReady());
+    const unlock = () => { void unlockOrderAudio().then(syncAudio); };
     window.addEventListener("pointerdown", unlock);
     window.addEventListener("keydown", unlock);
-    return () => { window.removeEventListener("pointerdown", unlock); window.removeEventListener("keydown", unlock); };
-  }, []);
+    window.addEventListener("touchend", unlock);
+    window.addEventListener(ORDER_AUDIO_EVENT, syncAudio);
+    const onVisible = () => { if (!document.hidden) { void panelOrders.refetch(); unlock(); } };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+      window.removeEventListener("touchend", unlock);
+      window.removeEventListener(ORDER_AUDIO_EVENT, syncAudio);
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [storeId]);
   useEffect(() => {
     if (waitingNew > 0 && soundOn) startOrderAlarm(); else stopOrderAlarm();
     return () => stopOrderAlarm();
   }, [waitingNew, soundOn, storeId, audioReady]);
+  // Título da aba avisa mesmo com o painel atrás de outra aba no PC.
+  useEffect(() => {
+    if (waitingNew <= 0) return;
+    const original = document.title;
+    document.title = `(${waitingNew}) Pedido novo! — MaiaFood`;
+    return () => { document.title = original; };
+  }, [waitingNew]);
   const store = menu.data?.store ?? stores.find((s) => s.id === storeId);
   // Impressão automática ao receber pedido novo (Configurações de
   // Impressoras): imprime a comanda na impressora Bluetooth pareada neste
@@ -3299,8 +3376,21 @@ function PainelView({
             {store.isOpen ? "Loja aberta" : "Loja fechada"}
           </span>
         )}
+        <button
+          type="button"
+          className={`ml-auto inline-flex items-center gap-1.5 rounded-xl border-2 px-3 py-2 text-sm font-display font-black ${soundOn && audioReady ? "border-emerald-600 bg-emerald-50 text-emerald-800" : "border-red-600 bg-red-600 text-white"}`}
+          onClick={() => {
+            if (!soundOn) { setOrderSoundOn(true); void unlockOrderAudio().then(() => setAudioReady(orderAudioReady())); }
+            else if (!audioReady) { void testOrderSound().then(() => setAudioReady(orderAudioReady())); }
+            else setOrderSoundOn(false);
+          }}
+          title="Som de pedido novo neste aparelho"
+        >
+          {soundOn && audioReady ? <Volume2 size={16} /> : <BellOff size={16} />}
+          {!soundOn ? "Som silenciado — ligar" : audioReady ? "Som ligado" : "Ativar som do pedido"}
+        </button>
         {onExit && (
-          <button type="button" onClick={onExit} className="ml-auto text-sm font-semibold text-[var(--dim)] underline underline-offset-2">Sair</button>
+          <button type="button" onClick={onExit} className="text-sm font-semibold text-[var(--dim)] underline underline-offset-2">Sair</button>
         )}
       </div>
 
@@ -3330,7 +3420,7 @@ function PainelView({
             <button type="button" className="rounded-xl bg-white px-4 py-2 font-display font-black text-red-700" onClick={() => go("pedidos")}>Ver pedidos</button>
             {soundOn
               ? <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => setOrderSoundOn(false)}><BellOff size={17} /> Silenciar</button>
-              : <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => { setOrderSoundOn(true); ensureOrderAudio(); setAudioReady(orderAudioReady()); }}><Volume2 size={17} /> Ligar som</button>}
+              : <button type="button" className="inline-flex items-center gap-1.5 rounded-xl border-2 border-white px-4 py-2 font-display font-black text-white" onClick={() => { setOrderSoundOn(true); void unlockOrderAudio().then(() => setAudioReady(orderAudioReady())); }}><Volume2 size={17} /> Ligar som</button>}
           </span>
         </div>
       )}
@@ -3690,7 +3780,7 @@ function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScree
   const searchFrom = dateSearch ? new Date(`${dateSearch}T00:00:00`).toISOString() : "";
   const searchTo = dateSearch ? new Date(new Date(`${dateSearch}T00:00:00`).getTime() + 24 * 60 * 60 * 1000).toISOString() : "";
   const searching = textSearch.trim() !== "" || dateSearch !== "";
-  const orders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000 });
+  const orders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000, refetchIntervalInBackground: true, refetchOnWindowFocus: true, staleTime: 0 });
   // Busca separada no servidor (nº/nome/data, dentro dos 30 dias): o quadro
   // e os indicadores continuam com a listagem normal enquanto busca.
   const searchOrders = useQuery({
@@ -4263,7 +4353,7 @@ function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScree
             </div>
             <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
               <label className="flex items-center gap-2 text-sm font-semibold text-[var(--dim)]"><input type="checkbox" checked={soundOn} onChange={(e) => setOrderSoundOn(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Som alto de pedido novo</label>
-              <button type="button" className={btnGhost} onClick={testOrderSound}><Volume2 size={15} /> Testar som</button>
+              <button type="button" className={btnGhost} onClick={() => void testOrderSound()}><Volume2 size={15} /> Testar som</button>
             </div>
           </div>
         )}
@@ -6074,7 +6164,7 @@ function MotoboysSettings({ store }: { store: Store }) {
  */
 function OrderSoundSettings() {
   const [on, setOn] = useState(orderSoundOn);
-  const [tested, setTested] = useState(false);
+  const [tested, setTested] = useState<null | boolean>(null);
   useEffect(() => {
     const sync = () => setOn(orderSoundOn());
     window.addEventListener(ORDER_SOUND_EVENT, sync);
@@ -6092,10 +6182,11 @@ function OrderSoundSettings() {
           <input type="checkbox" aria-label="Som alto de pedido novo neste aparelho" checked={on} onChange={(e) => setOrderSoundOn(e.target.checked)} className="h-6 w-6 accent-[var(--accent)]" />
           {on ? "Som ligado neste aparelho" : "Som silenciado neste aparelho"}
         </label>
-        <button type="button" className={btnPrimary} onClick={() => { testOrderSound(); setTested(true); }}><Volume2 size={16} /> Testar som</button>
+        <button type="button" className={btnPrimary} onClick={() => void testOrderSound().then(setTested)}><Volume2 size={16} /> Testar som</button>
         {on && <button type="button" className={btnGhost} onClick={() => setOrderSoundOn(false)}><BellOff size={15} /> Silenciar</button>}
       </div>
-      {tested && <p role="status" className="mt-2 text-sm font-semibold text-red-900">Ouviu a sirene? É esse som que repete quando chega pedido. Se não ouviu, aumente o volume do aparelho e toque em Testar som de novo.</p>}
+      {tested === true && <p role="status" className="mt-2 text-sm font-semibold text-red-900">Ouviu a sirene? É esse som que repete quando chega pedido. Se não ouviu, aumente o volume do aparelho e toque em Testar som de novo.</p>}
+      {tested === false && <p role="status" className="mt-2 text-sm font-semibold text-red-900">O navegador bloqueou o som neste aparelho. No Chrome do PC, clique no cadeado ao lado do endereço → Configurações do site → Som → Permitir, recarregue a página e toque em Testar som de novo.</p>}
     </div>
   );
 }
