@@ -1215,6 +1215,53 @@ await check("sugestões/atualizações: dono publica novidade datada, lojista su
   return "novidade datada publica/edita/oculta/exclui só pelo dono; sugestão isolada por loja; dono lista e responde; loja vê a resposta";
 });
 
+await check("topo do painel: Fechar Delivery/MaiaFood+iFood/Tudo e Agendar Fechamento com efeito real", async () => {
+  const loja = await call("createStore", { name: "Loja Fechamento Teste", email: `fc-${stamp}@exemplo.com`, taxId: "99900066677", whatsapp: `43977${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Teste" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Item Fechamento", priceCents: 2000 });
+  const online = (orderType) => call("placeOrder", { storeId: loja.id, orderType, customerName: "Cliente Fecha", customerPhone: "43999999999", address: orderType === "delivery" ? "Rua Teste, 1" : "", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] });
+  const onlineErr = (orderType) => callExpectError("placeOrder", { storeId: loja.id, orderType, customerName: "Cliente Fecha", customerPhone: "43999999999", address: orderType === "delivery" ? "Rua Teste, 1" : "", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] });
+  const manual = (orderType, source = "balcao") => call("createManualOrder", { storeId: loja.id, customerName: "Cliente PDV Fecha", paymentMethod: "Pix", orderType, source, lines: [{ itemId: item.id, qty: 1 }] });
+  const manualErr = (orderType, source = "balcao") => callExpectError("createManualOrder", { storeId: loja.id, customerName: "Cliente PDV Fecha", paymentMethod: "Pix", orderType, source, lines: [{ itemId: item.id, qty: 1 }] });
+  const channels = (a) => call("setStoreChannels", { storeId: loja.id, ...a });
+  const storeNow = async () => (await call("listStores", {})).stores.find((x) => x.id === loja.id);
+
+  // Fechar Delivery: delivery recusa (online e PDV), retirada/mesa continuam
+  await channels({ isOpen: true, deliveryOpen: false, onlineOpen: true, ifoodOpen: true });
+  if (!/delivery está fechado/i.test(await onlineErr("delivery"))) throw new Error("online delivery não recusou");
+  if (!/delivery está fechado/i.test(await manualErr("delivery"))) throw new Error("PDV delivery não recusou");
+  await online("retirada"); await manual("mesa");
+  // Fechar MaiaFood+iFood: online e iFood recusam, PDV mesa/retirada continua
+  await channels({ isOpen: true, deliveryOpen: true, onlineOpen: false, ifoodOpen: false });
+  if (!/MaiaFood/i.test(await onlineErr("retirada"))) throw new Error("online não recusou com MaiaFood fechado");
+  if (!/iFood está fechado/i.test(await manualErr("delivery", "ifood"))) throw new Error("iFood não recusou");
+  await manual("retirada");
+  let st = await storeNow();
+  if (st.onlineOpen || st.ifoodOpen || !st.isOpen) throw new Error(`canais plataformas: ${JSON.stringify({ o: st.onlineOpen, i: st.ifoodOpen, open: st.isOpen })}`);
+  // Agendar fechamento valendo agora (delivery) e reabertura no passado de janela encerrada
+  const past = new Date(Date.now() - 3600e3).toISOString(); const future = new Date(Date.now() + 3600e3).toISOString();
+  await channels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, scheduledCloseAt: past, scheduledReopenAt: future, scheduledCloseScope: "delivery" });
+  st = await storeNow();
+  if (!st.scheduledCloseActive || st.deliveryOpen) throw new Error(`agendado ativo: ${JSON.stringify({ a: st.scheduledCloseActive, d: st.deliveryOpen })}`);
+  if (!/delivery está fechado/i.test(await onlineErr("delivery"))) throw new Error("agendamento não bloqueou delivery");
+  await online("retirada");
+  const badWindow = await callExpectError("setStoreChannels", { storeId: loja.id, isOpen: true, deliveryOpen: true, scheduledCloseAt: future, scheduledReopenAt: past, scheduledCloseScope: "tudo" });
+  if (!/reabertura/i.test(badWindow)) throw new Error(`janela inválida: ${badWindow}`);
+  // Janela já encerrada: volta sozinho
+  await channels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, scheduledCloseAt: new Date(Date.now() - 7200e3).toISOString(), scheduledReopenAt: past, scheduledCloseScope: "tudo" });
+  st = await storeNow();
+  if (st.scheduledCloseActive || !st.isOpen) throw new Error("janela encerrada não reabriu sozinha");
+  await online("delivery");
+  // Fechar Tudo: nada entra; Abrir Tudo volta
+  await channels({ isOpen: false, deliveryOpen: false, onlineOpen: false, ifoodOpen: false, clearScheduledClose: true });
+  if (!/fechada/i.test(await onlineErr("retirada"))) throw new Error("tudo fechado: online passou");
+  if (!/Fechar Tudo/i.test(await manualErr("mesa"))) throw new Error("tudo fechado: PDV mesa passou");
+  await channels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true });
+  await online("delivery");
+  return "delivery/plataformas/tudo recusam no servidor, mesa/retirada continuam, agendamento vale na janela e reabre sozinho";
+});
+
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

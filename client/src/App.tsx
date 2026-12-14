@@ -1916,7 +1916,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         </div>
         <div className="flex flex-col items-end gap-2">
           <span className={`rounded-full px-3 py-1.5 text-sm font-bold ${store!.isOpen ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-900 dark:text-emerald-100" : "bg-red-100 text-red-800 dark:bg-red-900 dark:text-red-100"}`}>
-            {store!.isOpen ? "Aberta agora" : "Fechada no momento"}
+            {store!.isOpen && store!.onlineOpen ? "Aberta agora" : "Fechada no momento"}
           </span>
           {feat?.showWhatsAppButton !== false && waIntlPhone(store!.whatsapp) && (
             <a href={`https://wa.me/${waIntlPhone(store!.whatsapp)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white"><MessageCircle size={15} /> Chamar no WhatsApp</a>
@@ -1932,9 +1932,14 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         </div>
       )}
 
-      {!store!.isOpen && store!.approvalStatus === "aprovada" && (
+      {(!store!.isOpen || !store!.onlineOpen) && store!.approvalStatus === "aprovada" && (
         <p className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-800 dark:bg-red-950 dark:text-red-200">
-          Esta loja não está recebendo pedidos agora. Volte no horário de funcionamento.
+          Esta loja não está recebendo pedidos pelo MaiaFood agora.{store!.isOpen && !store!.onlineOpen ? " Mesa e retirada continuam na loja." : " Volte no horário de funcionamento."}
+        </p>
+      )}
+      {store!.isOpen && store!.onlineOpen && !store!.deliveryOpen && store!.approvalStatus === "aprovada" && (
+        <p className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+          O delivery está fechado no momento — mesa e retirada continuam funcionando.
         </p>
       )}
 
@@ -1963,7 +1968,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                     {img ? <img src={img} alt={item.name} className="h-24 w-full rounded-xl object-cover" loading="lazy" /> : <div className="flex h-24 items-center justify-center rounded-xl bg-[var(--surface-alt)] text-[var(--dim)]"><ShoppingBag size={28} /></div>}
                     <h3 className="mt-2 font-display font-bold leading-tight">{item.name}</h3>
                     <p className="font-display font-black text-[var(--accent)]">{item.priceFromCents ? `a partir de ${fmt(item.priceFromCents)}` : fmt(item.priceCents)}{item.priceByKg ? " /kg" : ""}</p>
-                    <button type="button" onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} disabled={!store!.isOpen || !item.available} className="mt-2 w-full rounded-full bg-[var(--accent)] px-3 py-2 font-display text-sm font-bold text-[var(--on-accent)] disabled:opacity-40">Adicionar</button>
+                    <button type="button" onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} disabled={!store!.isOpen || !store!.onlineOpen || !item.available} className="mt-2 w-full rounded-full bg-[var(--accent)] px-3 py-2 font-display text-sm font-bold text-[var(--on-accent)] disabled:opacity-40">Adicionar</button>
                   </article>
                 );
               })}
@@ -1982,7 +1987,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
             {visibleItems.map((item) => {
               const img = itemImage(item);
               const outOfStock = item.stockControlled && item.stock !== null && item.stock <= 0;
-              const blocked = !store!.isOpen || !item.available || outOfStock || store!.approvalStatus !== "aprovada";
+              const blocked = !store!.isOpen || !store!.onlineOpen || !item.available || outOfStock || store!.approvalStatus !== "aprovada";
               return (
                 <article key={item.id} className={`flex gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-3 ${!item.available ? "opacity-60" : ""}`}>
                   {img ? (
@@ -2452,7 +2457,6 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
   const healthOpen = (health.data?.events ?? []).filter((e) => e.status === "aberto").length;
   const qc = useQueryClient();
   const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedMsg, setCopiedMsg] = useState(false);
   const [copyMsg, setCopyMsg] = useState("");
   const [msg, setMsg] = useState("");
   const [busca, setBusca] = useState("");
@@ -2465,11 +2469,21 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
     QRCode.toDataURL(link, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
     return () => { alive = false; };
   }, [showQr, link]);
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [schedScope, setSchedScope] = useState<"tudo" | "delivery" | "plataformas">(store.scheduledCloseScope);
+  const [schedClose, setSchedClose] = useState(store.scheduledCloseAt ? store.scheduledCloseAt.slice(0, 16) : "");
+  const [schedReopen, setSchedReopen] = useState(store.scheduledReopenAt ? store.scheduledReopenAt.slice(0, 16) : "");
+  const [okMsg, setOkMsg] = useState("");
+  type ChannelsArgs = { isOpen: boolean; deliveryOpen: boolean; onlineOpen: boolean; ifoodOpen: boolean; scheduledCloseAt?: string; scheduledReopenAt?: string; scheduledCloseScope?: "tudo" | "delivery" | "plataformas"; clearScheduledClose?: boolean };
   const channels = useMutation({
-    mutationFn: async (a: { isOpen: boolean; deliveryOpen: boolean }) => api.setStoreChannels({ storeId: store.id, isOpen: a.isOpen, deliveryOpen: a.deliveryOpen, scheduledPause: store.scheduledPause }),
+    mutationFn: async (a: ChannelsArgs) => api.setStoreChannels({ storeId: store.id, scheduledPause: store.scheduledPause, ...a }),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
     onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
   });
+  const cur = { isOpen: store.isOpen, deliveryOpen: store.deliveryOpen, onlineOpen: store.onlineOpen, ifoodOpen: store.ifoodOpen };
+  const doChannels = (a: ChannelsArgs, ok: string) => { setMsg(""); setOkMsg(ok); channels.mutate(a); };
+  const fmtWhen = (iso: string) => iso ? new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
+  const scopeLabel = (sc: string) => sc === "tudo" ? "Tudo" : sc === "delivery" ? "Delivery" : "MaiaFood + iFood";
   const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
   const checklist: { label: string; done: boolean; action: () => void; cta: string }[] = [
     { label: "Nome e WhatsApp da loja confirmados", done: Boolean(store.name.trim() && store.whatsapp.trim()), action: () => onTab("config"), cta: "Conferir" },
@@ -2516,27 +2530,21 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       { key: "parceiros", label: "Parceiros", icon: <Users size={22} />, bg: "#14b8a6" },
     ]},
   ];
-  const q = busca.trim().toLowerCase();
-  const visibleGroups = groups.map((g) => ({ ...g, buttons: g.buttons.filter((b) => !q || b.label.toLowerCase().includes(q)) })).filter((g) => g.buttons.length > 0);
+  const norm = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const q = norm(busca.trim());
+  const visibleGroups = groups.map((g) => ({ ...g, buttons: g.buttons.filter((b) => !q || norm(b.label).includes(q) || norm(g.title).includes(q)) })).filter((g) => g.buttons.length > 0);
   const totalVisible = visibleGroups.reduce((s, g) => s + g.buttons.length, 0);
 
   const shareText = storeShareText(store.name, store.slug);
-  const waShareHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
   const doCopyLink = async () => {
     const ok = await copyTextToClipboard(link);
     setCopiedLink(ok);
     setCopyMsg(ok ? "" : "A cópia automática foi bloqueada neste aparelho. A mensagem pronta está logo abaixo: toque nela, selecione tudo e copie — ou use o botão Compartilhar.");
   };
-  const doCopyMessage = async () => {
-    const ok = await copyTextToClipboard(shareText);
-    setCopiedMsg(ok);
-    setCopyMsg(ok ? "" : "A cópia automática foi bloqueada neste aparelho. Toque na mensagem, selecione tudo e copie na mão.");
-  };
   const doShare = () => {
     void shareTextNative(`Cardápio da ${store.name} no MaiaFood`, shareText).then((r) => {
       if (r === "shared" || r === "cancelled") { setCopyMsg(""); return; }
       const copied = copyTextSync(shareText);
-      setCopiedMsg(copied);
       setCopyMsg(copied
         ? "A folha de compartilhar não abre dentro deste aplicativo — já copiei a mensagem pronta da sua loja. Abra o WhatsApp, escolha a conversa e cole."
         : "A folha de compartilhar não abre dentro deste aplicativo e a cópia automática também foi bloqueada. Toque na mensagem pronta abaixo, selecione tudo e copie na mão.");
@@ -2544,46 +2552,83 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
   };
 
   return (
-    <section className="mt-4 space-y-4">
-      {/* Topo da loja */}
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="font-display text-xl font-black leading-tight">{store.name}</h2>
-        <span className={`rounded-full px-3 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{store.isOpen ? "Loja aberta" : "Loja fechada"}</span>
-        <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : true })} className={`ml-auto rounded-xl px-4 py-2.5 font-display text-sm font-black text-white ${store.isOpen ? "bg-red-600" : "bg-emerald-600"}`}>{store.isOpen ? "Fechar loja" : "Abrir loja"}</button>
+    <section className="mt-4 space-y-3">
+      {/* Topo igual ao print: nome + Aberto!/Fechado!, link embaixo tocável */}
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <div className="flex items-center gap-2">
+          <h2 className="min-w-0 flex-1 truncate font-display text-2xl font-black leading-tight">{store.name}</h2>
+          <span className={`shrink-0 rounded-lg px-3 py-1.5 font-display text-base font-black text-white ${store.isOpen ? "bg-emerald-500" : "bg-red-600"}`}>{store.isOpen ? "Aberto!" : "Fechado!"}</span>
+        </div>
+        <button type="button" onClick={onLoja} aria-label={`Abrir o cardápio da loja ${store.name} pelo link ${link}`} className="mt-1 block max-w-full truncate text-left text-lg font-semibold text-[#2563eb] underline underline-offset-2">
+          {link}
+        </button>
+        <div className="mt-3 flex items-stretch gap-2">
+          <button type="button" onClick={() => { void doCopyLink(); }} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display text-base font-bold text-white">
+            <Copy size={19} /> {copiedLink ? "Link copiado!" : "Copiar Link"}
+          </button>
+          <button type="button" onClick={() => { void doShare(); }} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1faa55] px-3 py-3 font-display text-base font-bold text-white">
+            <MessageCircle size={19} /> Compartilhar
+          </button>
+          <button type="button" onClick={() => setShowQr(true)} aria-label="Ver QR Code da loja" className="flex w-12 items-center justify-center rounded-xl bg-[#1a1a1a] text-white">
+            <QrCode size={22} />
+          </button>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-1.5 text-xs font-bold">
+          <span className={`rounded-full px-2.5 py-1 ${store.deliveryOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>Delivery {store.deliveryOpen ? "aberto" : "fechado"}</span>
+          <span className={`rounded-full px-2.5 py-1 ${store.onlineOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>MaiaFood {store.onlineOpen ? "aberto" : "fechado"}</span>
+          <span className={`rounded-full px-2.5 py-1 ${store.ifoodOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>iFood {store.ifoodOpen ? "aberto" : "fechado"}{store.ifoodStatus !== "conectado" ? " (não conectado)" : ""}</span>
+        </div>
       </div>
       {msg && <p role="alert" className="text-sm font-semibold text-red-600">{msg}</p>}
-
-      {/* Copiar Link / Compartilhar / QR — igual ao print */}
-      <div className="flex items-stretch gap-2">
-        <button type="button" onClick={() => { void doCopyLink(); }} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display text-base font-bold text-white">
-          <Copy size={19} /> {copiedLink ? "Link copiado!" : "Copiar Link"}
-        </button>
-        <button type="button" onClick={() => { void doShare(); }} className="flex flex-1 items-center justify-center gap-2 rounded-xl bg-[#1faa55] px-3 py-3 font-display text-base font-bold text-white">
-          <Share2 size={19} /> Compartilhar
-        </button>
-        <button type="button" onClick={() => setShowQr(true)} aria-label="Ver QR Code da loja" className="flex w-12 items-center justify-center rounded-xl bg-[#1a1a1a] text-white">
-          <QrCode size={22} />
-        </button>
-      </div>
+      {okMsg && !msg && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{okMsg}</p>}
       {copyMsg && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{copyMsg}</p>}
-      {/* O link completo da loja bem visível, numa caixa própria — tocar nela ENTRA direto no cardápio */}
-      <button type="button" onClick={onLoja} aria-label={`Abrir o cardápio da loja ${store.name} pelo link ${link}`} className="block w-full rounded-2xl border-2 border-[#14201b] bg-white px-4 py-3.5 text-left">
-        <span className="flex items-center gap-1.5 text-xs font-black uppercase tracking-wide text-[#5c6b62]"><Link2 size={14} /> Link da sua loja — toque para entrar no cardápio</span>
-        <span className="mt-0.5 flex items-center gap-2 break-all font-display text-2xl font-black leading-tight text-[#14201b]"><span className="min-w-0 break-all">{link}</span><ExternalLink size={22} className="shrink-0 text-[#d92323]" /></span>
-        <span className="mt-0.5 block text-xs font-semibold text-[#d92323]">Toque no link para abrir seu cardápio agora →</span>
-      </button>
-      <p className="text-xs text-[#5c6b62]">Tocou no link, entrou direto no seu cardápio — igual ao que o cliente vê. Para copiar o link, use o botão Copiar Link aqui em cima. Na tela <button type="button" onClick={() => onNavigate("meulink")} className="font-bold text-[#d92323] underline underline-offset-2">Meu Link</button> você vê o QR Code e pode trocar o final do link.</p>
-      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3">
-        <label htmlFor="inicio-msg-compartilhar" className="text-xs font-black uppercase tracking-wide text-[#5c6b62]">Mensagem pronta para mandar aos clientes</label>
-        <textarea id="inicio-msg-compartilhar" readOnly rows={3} value={shareText} onFocus={(e) => e.target.select()} className="mt-1.5 w-full rounded-xl border border-[#d8d8d2] bg-[#f6f6f3] px-3 py-2.5 text-sm text-[#14201b] outline-none" />
-        <div className="mt-2 flex flex-wrap gap-2">
-          <button type="button" onClick={() => { void doCopyMessage(); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-2.5 font-display text-sm font-bold text-white">
-            <Copy size={16} /> {copiedMsg ? "Mensagem copiada!" : "Copiar mensagem"}
-          </button>
-          <a href={waShareHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-3 py-2.5 font-display text-sm font-bold text-white">
-            <MessageCircle size={16} /> Mandar no WhatsApp
-          </a>
-        </div>
+
+      {/* Fechamentos igual ao print — efeito real nos pedidos */}
+      <div className="space-y-2">
+        <button type="button" disabled={channels.isPending} onClick={() => store.isOpen ? doChannels({ isOpen: false, deliveryOpen: false, onlineOpen: false, ifoodOpen: false, clearScheduledClose: true }, "Loja fechada: tudo parado (delivery, mesa, retirada, MaiaFood e iFood).") : doChannels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true }, "Loja aberta: tudo funcionando de novo.")} className="flex w-full items-center gap-3 rounded-xl bg-[#dd3b3b] px-4 py-4 text-left font-display text-lg font-bold text-white disabled:opacity-50">
+          <Home size={22} className="shrink-0" /><span className="flex-1">{store.isOpen ? "Fechar Tudo" : "Abrir Tudo"}</span><ChevronRight size={22} />
+        </button>
+        <button type="button" disabled={channels.isPending} onClick={() => doChannels({ ...cur, isOpen: true, deliveryOpen: !store.deliveryOpen, clearScheduledClose: store.scheduledCloseActive }, store.deliveryOpen ? "Delivery fechado — mesa e retirada continuam funcionando." : "Delivery aberto de novo.")} className="flex w-full items-center gap-3 rounded-xl bg-[#f59e0b] px-4 py-4 text-left font-display text-lg font-bold text-white disabled:opacity-50">
+          <Home size={22} className="shrink-0" />
+          <span className="flex-1">{store.deliveryOpen ? "Fechar Delivery" : "Abrir Delivery"}<span className="block text-sm font-semibold opacity-95">(mesa e retirada continuam funcionando)</span></span>
+          <ChevronRight size={22} />
+        </button>
+        <button type="button" disabled={channels.isPending} onClick={() => { const open = !(store.onlineOpen && store.ifoodOpen); doChannels({ ...cur, isOpen: true, onlineOpen: open, ifoodOpen: open, clearScheduledClose: store.scheduledCloseActive }, open ? "MaiaFood e iFood abertos de novo." : "MaiaFood e iFood fechados — mesa, retirada e PDV continuam."); }} className="flex w-full items-center gap-3 rounded-xl bg-[#2c3e50] px-4 py-4 text-left font-display text-lg font-bold text-white disabled:opacity-50">
+          <Store size={22} className="shrink-0" /><span className="flex-1">{store.onlineOpen && store.ifoodOpen ? "Fechar MaiaFood + iFood" : "Abrir MaiaFood + iFood"}</span><ChevronRight size={22} />
+        </button>
+        <button type="button" onClick={() => setShowSchedule((v) => !v)} aria-expanded={showSchedule} className="flex w-full items-center gap-3 rounded-xl bg-[#3b9eff] px-4 py-4 text-left font-display text-lg font-bold text-white">
+          <Clock size={22} className="shrink-0" /><span className="flex-1">Agendar Fechamento</span><ChevronRight size={22} className={showSchedule ? "rotate-90" : ""} />
+        </button>
+        {store.scheduledCloseAt && (
+          <p role="status" className="rounded-xl bg-blue-50 px-3 py-2.5 text-sm font-semibold text-blue-900">
+            {store.scheduledCloseActive ? "Fechamento agendado valendo agora" : "Fechamento agendado"}: {scopeLabel(store.scheduledCloseScope)} fecha {fmtWhen(store.scheduledCloseAt)}{store.scheduledReopenAt ? ` e reabre ${fmtWhen(store.scheduledReopenAt)}` : " (sem reabertura automática)"}.
+          </p>
+        )}
+        {showSchedule && (
+          <form className="space-y-3 rounded-2xl border border-[#e7e7e0] bg-white p-4" onSubmit={(e) => { e.preventDefault(); if (!schedClose) { setMsg("Escolha o dia e a hora do fechamento."); return; } doChannels({ ...cur, scheduledCloseAt: new Date(schedClose).toISOString(), scheduledReopenAt: schedReopen ? new Date(schedReopen).toISOString() : "", scheduledCloseScope: schedScope }, `Fechamento agendado: ${scopeLabel(schedScope)} fecha ${fmtWhen(new Date(schedClose).toISOString())}${schedReopen ? ` e reabre ${fmtWhen(new Date(schedReopen).toISOString())}` : ""}.`); }}>
+            <div>
+              <label htmlFor="agendar-alcance" className="text-sm font-semibold">O que vai fechar?</label>
+              <select id="agendar-alcance" className="mt-1 w-full rounded-xl border border-[#d8d8d2] bg-white px-3 py-3 text-base" value={schedScope} onChange={(e) => setSchedScope(e.target.value as "tudo" | "delivery" | "plataformas")}>
+                <option value="tudo">Tudo (loja inteira)</option>
+                <option value="delivery">Só o Delivery (mesa e retirada continuam)</option>
+                <option value="plataformas">MaiaFood + iFood (mesa, retirada e PDV continuam)</option>
+              </select>
+            </div>
+            <div>
+              <label htmlFor="agendar-fecha" className="text-sm font-semibold">Fecha em</label>
+              <input id="agendar-fecha" type="datetime-local" required className="mt-1 w-full rounded-xl border border-[#d8d8d2] bg-white px-3 py-3 text-base" value={schedClose} onChange={(e) => setSchedClose(e.target.value)} />
+            </div>
+            <div>
+              <label htmlFor="agendar-reabre" className="text-sm font-semibold">Reabre em (opcional)</label>
+              <input id="agendar-reabre" type="datetime-local" className="mt-1 w-full rounded-xl border border-[#d8d8d2] bg-white px-3 py-3 text-base" value={schedReopen} onChange={(e) => setSchedReopen(e.target.value)} />
+              <p className="mt-1 text-xs text-[#5c6b62]">Sem reabertura, fica fechado até você abrir no botão aqui em cima.</p>
+            </div>
+            <button type="submit" disabled={channels.isPending} className="w-full rounded-xl bg-[#3b9eff] px-4 py-3.5 font-display font-black text-white disabled:opacity-50">Salvar agendamento</button>
+            {store.scheduledCloseAt && (
+              <button type="button" disabled={channels.isPending} onClick={() => { setSchedClose(""); setSchedReopen(""); doChannels({ ...cur, clearScheduledClose: true }, "Agendamento cancelado."); }} className="w-full rounded-xl border border-[#d8d8d2] bg-white px-4 py-3 font-display font-bold text-[#14201b] disabled:opacity-50">Cancelar agendamento</button>
+            )}
+          </form>
+        )}
       </div>
 
       {showQr && (
@@ -2610,6 +2655,25 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
         <input id="home-busca" className="min-w-0 flex-1 rounded-xl border border-[#d8d8d2] bg-white px-4 py-3 text-base text-[#14201b] placeholder:text-[#8a968e]" value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar Funcionalidade" />
         <button type="submit" aria-label="Buscar" className="flex w-12 items-center justify-center rounded-xl bg-[#2c3e50] text-white"><Search size={21} /></button>
       </form>
+
+      {/* Grade colorida — cada grupo no seu cantinho, igual ao print */}
+      {totalVisible === 0 && <p className="rounded-2xl border border-dashed border-[#d8d8d2] p-5 text-center text-[#5c6b62]">Nenhuma funcionalidade encontrada para “{busca}”. Limpe a busca para ver tudo de novo.</p>}
+      <div className="grid grid-cols-2 items-start gap-3">
+        {visibleGroups.map((group) => (
+          <div key={group.title} className="rounded-2xl border border-[#e7e7e0] bg-white p-2.5">
+            <h3 className="px-1 pb-2 font-display text-lg font-black leading-tight text-[#14201b]">{group.title}</h3>
+            <div className="flex flex-col gap-2">
+              {group.buttons.map((b) => (
+                <button key={b.key + b.label} type="button" onClick={() => onNavigate(b.key)} style={{ backgroundColor: b.bg, color: b.text ?? "#ffffff" }} className="relative flex min-h-[64px] w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left shadow-sm">
+                  <span className="shrink-0">{b.icon}</span>
+                  <span className="min-w-0 flex-1 text-center font-display text-[15px] font-bold leading-tight">{b.label}</span>
+                  {b.badge && <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-[#d92323] px-1.5 text-xs font-black text-white ring-2 ring-white">{b.badge}</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+        ))}
+      </div>
 
       {/* Resumo rápido da loja */}
       <div className="grid grid-cols-3 gap-2">
@@ -2642,24 +2706,6 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
         </details>
       )}
 
-      {/* Grade colorida — cada grupo no seu cantinho, igual ao print */}
-      {totalVisible === 0 && <p className="rounded-2xl border border-dashed border-[#d8d8d2] p-5 text-center text-[#5c6b62]">Nenhuma funcionalidade encontrada para “{busca}”. Limpe a busca para ver tudo de novo.</p>}
-      <div className="grid grid-cols-2 items-start gap-3">
-        {visibleGroups.map((group) => (
-          <div key={group.title} className="rounded-2xl border border-[#e7e7e0] bg-white p-2.5">
-            <h3 className="px-1 pb-2 font-display text-lg font-black leading-tight text-[#14201b]">{group.title}</h3>
-            <div className="flex flex-col gap-2">
-              {group.buttons.map((b) => (
-                <button key={b.key + b.label} type="button" onClick={() => onNavigate(b.key)} style={{ backgroundColor: b.bg, color: b.text ?? "#ffffff" }} className="relative flex min-h-[64px] w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left shadow-sm">
-                  <span className="shrink-0">{b.icon}</span>
-                  <span className="min-w-0 flex-1 text-center font-display text-[15px] font-bold leading-tight">{b.label}</span>
-                  {b.badge && <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-[#d92323] px-1.5 text-xs font-black text-white ring-2 ring-white">{b.badge}</span>}
-                </button>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
 
       {/* Mais da sua loja — funções que não estão na grade do print */}
       {!q && (
@@ -2841,7 +2887,7 @@ function FecharTab({ store }: { store: Store }) {
   const [msg, setMsg] = useState("");
   const [ok, setOk] = useState("");
   const channels = useMutation({
-    mutationFn: async (a: { isOpen: boolean; deliveryOpen: boolean }) => api.setStoreChannels({ storeId: store.id, isOpen: a.isOpen, deliveryOpen: a.deliveryOpen, scheduledPause: store.scheduledPause }),
+    mutationFn: async (a: { isOpen: boolean; deliveryOpen: boolean; onlineOpen?: boolean; ifoodOpen?: boolean; clearScheduledClose?: boolean }) => api.setStoreChannels({ storeId: store.id, scheduledPause: store.scheduledPause, ...a }),
     onSuccess: () => { setOk("Pronto — o status da loja foi atualizado."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
     onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
   });
@@ -2857,9 +2903,10 @@ function FecharTab({ store }: { store: Store }) {
       <div className="grid gap-2">
         <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: false, deliveryOpen: false }); }} className="rounded-xl bg-[#dd3b3b] px-4 py-3.5 text-left font-display font-bold text-white">Fechar a loja temporariamente<span className="block text-xs font-semibold opacity-90">para tudo: delivery, mesa e retirada</span></button>
         <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: false }); }} className="rounded-xl bg-amber-500 px-4 py-3.5 text-left font-display font-bold text-white">Fechar só o delivery<span className="block text-xs font-semibold opacity-90">mesa e retirada continuam funcionando</span></button>
-        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: true }); }} className="rounded-xl bg-emerald-600 px-4 py-3.5 text-left font-display font-bold text-white">Reabrir tudo</button>
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: store.deliveryOpen, onlineOpen: false, ifoodOpen: false }); }} className="rounded-xl bg-[#2c3e50] px-4 py-3.5 text-left font-display font-bold text-white">Fechar MaiaFood + iFood<span className="block text-xs font-semibold opacity-90">mesa, retirada e PDV continuam funcionando</span></button>
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true }); }} className="rounded-xl bg-emerald-600 px-4 py-3.5 text-left font-display font-bold text-white">Reabrir tudo</button>
       </div>
-      <p className="text-sm text-[#5c6b62]">Para agendar um fechamento com data (férias, feriado), abra Configurações → Horários de Funcionamento.</p>
+      <p className="text-sm text-[#5c6b62]">Para agendar um fechamento com data e hora (férias, feriado), use <strong>Agendar Fechamento</strong> no Início do painel, logo abaixo do nome da loja.</p>
     </section>
   );
 }

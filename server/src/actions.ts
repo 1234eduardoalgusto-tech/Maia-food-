@@ -717,6 +717,26 @@ const optionalFeaturesShape = z.object({
   nightSurchargeCents: z.number(), observationsLabel: z.string(),
 });
 
+/** Canais efetivos da loja agora, já aplicando o fechamento agendado
+ * (Agendar Fechamento no topo do painel): dentro da janela, o alcance
+ * escolhido fecha de verdade; fora dela, valem os interruptores manuais. */
+export function effectiveChannels(row: typeof schema.stores.$inferSelect, now = new Date()) {
+  let isOpen = row.isOpen;
+  let deliveryOpen = row.deliveryOpen ?? true;
+  let onlineOpen = row.onlineOpen ?? true;
+  let ifoodOpen = row.ifoodOpen ?? true;
+  const closeAt = row.scheduledCloseAt ? new Date(row.scheduledCloseAt) : null;
+  const reopenAt = row.scheduledReopenAt ? new Date(row.scheduledReopenAt) : null;
+  const scheduledCloseActive = Boolean(closeAt && !Number.isNaN(closeAt.getTime()) && now >= closeAt && (!reopenAt || Number.isNaN(reopenAt.getTime()) || now < reopenAt));
+  if (scheduledCloseActive) {
+    const scope = row.scheduledCloseScope ?? "tudo";
+    if (scope === "tudo") { isOpen = false; deliveryOpen = false; onlineOpen = false; ifoodOpen = false; }
+    else if (scope === "delivery") deliveryOpen = false;
+    else { onlineOpen = false; ifoodOpen = false; }
+  }
+  return { isOpen, deliveryOpen, onlineOpen, ifoodOpen, scheduledCloseActive };
+}
+
 const storeShape = z.object({
   id: z.number(),
   name: z.string(),
@@ -757,6 +777,12 @@ const storeShape = z.object({
   couponsTextEnabled: z.boolean(),
   showInactiveCoupons: z.boolean(),
   deliveryOpen: z.boolean(),
+  onlineOpen: z.boolean(),
+  ifoodOpen: z.boolean(),
+  scheduledCloseAt: z.string(),
+  scheduledReopenAt: z.string(),
+  scheduledCloseScope: z.enum(["tudo", "delivery", "plataformas"]),
+  scheduledCloseActive: z.boolean(),
   acceptsDelivery: z.boolean(),
   acceptsPickup: z.boolean(),
   optionalFeatures: optionalFeaturesShape,
@@ -936,6 +962,7 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
   const normalizedPlan = normalizePlan(row.plan as string);
   const billingInvoices = await db.select({ dueDate: schema.invoices.dueDate, status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.storeId, row.id));
   const billingBlocked = billingInvoices.some((i) => isInvoiceBlockingAt(i.dueDate, i.status, billingNow()));
+  const channels = effectiveChannels(row);
   return {
     id: row.id,
     name: row.name,
@@ -951,7 +978,7 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     hours: row.hours,
     deliveryFeeCents: row.deliveryFeeCents,
     minOrderCents: row.minOrderCents,
-    isOpen: row.isOpen,
+    isOpen: channels.isOpen,
     plan: normalizedPlan as "gratis" | "essencial" | "profissional" | "sob_consulta",
     monthlyFeeCents: row.monthlyFeeCents,
     subscriptionStatus: billingBlocked && row.subscriptionStatus !== "suspensa" ? "bloqueada" as const : row.subscriptionStatus,
@@ -975,7 +1002,13 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     loyaltyMode: (row.loyaltyMode ?? "desativado") as "desativado" | "fidelidade" | "cashback",
     couponsTextEnabled: row.couponsTextEnabled ?? true,
     showInactiveCoupons: row.showInactiveCoupons ?? true,
-    deliveryOpen: row.deliveryOpen ?? true,
+    deliveryOpen: channels.deliveryOpen,
+    onlineOpen: channels.onlineOpen,
+    ifoodOpen: channels.ifoodOpen,
+    scheduledCloseAt: row.scheduledCloseAt ?? "",
+    scheduledReopenAt: row.scheduledReopenAt ?? "",
+    scheduledCloseScope: (row.scheduledCloseScope ?? "tudo") as "tudo" | "delivery" | "plataformas",
+    scheduledCloseActive: channels.scheduledCloseActive,
     acceptsDelivery: row.acceptsDelivery ?? true,
     acceptsPickup: row.acceptsPickup ?? true,
     optionalFeatures: publicOptionalFeatures(row),
@@ -1499,6 +1532,10 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   if (orderType === "delivery" && !accepted.delivery) throw new Error("Esta loja não trabalha com entrega — o pedido é só para retirada na loja.");
   if (orderType === "retirada" && !accepted.retirada) throw new Error("Esta loja trabalha só com entrega (delivery) — não tem retirada na loja. Informe o endereço de entrega.");
   if (orderType === "delivery" && !input.address.trim()) throw new Error("Informe o endereço de entrega para fechar o pedido.");
+  const channels = effectiveChannels(store);
+  if (!channels.isOpen) throw new Error("A loja está fechada no momento.");
+  if (!channels.onlineOpen) throw new Error("A loja fechou o MaiaFood no momento — mesa e retirada continuam na loja.");
+  if (orderType === "delivery" && !channels.deliveryOpen) throw new Error("O delivery está fechado no momento — mesa e retirada continuam funcionando.");
   let subtotal = 0;
   let hasFreeShippingItem = false;
   const boughtItems: { item: typeof schema.items.$inferSelect; qty: number }[] = [];
@@ -2328,7 +2365,7 @@ export const Actions = {
       const store = await requireStore(db, args.storeId);
       if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Esta loja não está recebendo pedidos de clientes no momento (suspensa ou recusada pelo Maia Food).");
       await assertStoreCanReceiveOrders(db, store);
-      if (!store.isOpen) throw new Error("A loja está fechada no momento.");
+      if (!effectiveChannels(store).isOpen) throw new Error("A loja está fechada no momento.");
       const result = await createOnlineOrder(db, store, args);
       ctx.invalidateQueries();
       return result;
@@ -3887,6 +3924,11 @@ export const Actions = {
       const acceptedTypes = acceptedOrderTypes(store);
       if ((args.orderType === "delivery" || args.orderType === "express") && !acceptedTypes.delivery) throw new Error("Esta loja não trabalha com entrega — desligue o Delivery em Configurações > Tipos de Pedido ou escolha Retirada/Mesa.");
       if (args.orderType === "retirada" && !acceptedTypes.retirada) throw new Error("Esta loja não aceita retirada — ela trabalha só com delivery. Ligue a Retirada em Configurações > Tipos de Pedido ou escolha Delivery.");
+      const channels = effectiveChannels(store);
+      if (!channels.isOpen) throw new Error("A loja está fechada (Fechar Tudo) — toque em Abrir Tudo no Início do painel para lançar pedidos.");
+      if (args.source === "ifood" && !channels.ifoodOpen) throw new Error("O iFood está fechado nesta loja (Fechar MaiaFood + iFood) — reabra no Início do painel.");
+      if (args.source === "online" && !channels.onlineOpen) throw new Error("O MaiaFood está fechado nesta loja — reabra no Início do painel.");
+      if ((args.orderType === "delivery" || args.orderType === "express") && !channels.deliveryOpen) throw new Error("O delivery está fechado — mesa e retirada continuam. Reabra o delivery no Início do painel para lançar entrega.");
       let subtotal = 0;
       let hasFreeShippingItem = false;
       const boughtItems: { item: typeof schema.items.$inferSelect; qty: number }[] = [];
@@ -4733,13 +4775,34 @@ export const Actions = {
 
 
   setStoreChannels: defineAction({
-    description: "Abre/fecha canais da loja: tudo, só delivery, ou agenda fechamento (texto salvo em pausa programada).",
-    request: z.object({ storeId: z.number().int().positive(), isOpen: z.boolean(), deliveryOpen: z.boolean(), scheduledPause: z.string().trim().max(200).default("") }),
+    description: "Abre/fecha canais da loja pelo topo do painel: Fechar Tudo, Fechar Delivery (mesa/retirada continuam), Fechar MaiaFood+iFood (plataformas) e Agendar Fechamento com início, reabertura opcional e alcance — tudo com efeito real nos pedidos.",
+    request: z.object({
+      storeId: z.number().int().positive(), isOpen: z.boolean(), deliveryOpen: z.boolean(),
+      onlineOpen: z.boolean().optional(), ifoodOpen: z.boolean().optional(),
+      scheduledPause: z.string().trim().max(200).default(""),
+      scheduledCloseAt: z.string().trim().max(40).optional(),
+      scheduledReopenAt: z.string().trim().max(40).optional(),
+      scheduledCloseScope: z.enum(["tudo", "delivery", "plataformas"]).optional(),
+      clearScheduledClose: z.boolean().default(false),
+    }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
-      await db.update(schema.stores).set({ isOpen: args.isOpen, deliveryOpen: args.deliveryOpen, scheduledPause: args.scheduledPause }).where(eq(schema.stores.id, args.storeId));
+      const store = await requireStore(db, args.storeId);
+      const closeAt = args.scheduledCloseAt !== undefined ? args.scheduledCloseAt : (store.scheduledCloseAt ?? "");
+      const reopenAt = args.scheduledReopenAt !== undefined ? args.scheduledReopenAt : (store.scheduledReopenAt ?? "");
+      if (closeAt && Number.isNaN(new Date(closeAt).getTime())) throw new Error("Data/hora de fechamento inválida.");
+      if (reopenAt && Number.isNaN(new Date(reopenAt).getTime())) throw new Error("Data/hora de reabertura inválida.");
+      if (closeAt && reopenAt && new Date(reopenAt) <= new Date(closeAt)) throw new Error("A reabertura precisa ser depois do fechamento.");
+      await db.update(schema.stores).set({
+        isOpen: args.isOpen, deliveryOpen: args.deliveryOpen,
+        onlineOpen: args.onlineOpen ?? store.onlineOpen ?? true,
+        ifoodOpen: args.ifoodOpen ?? store.ifoodOpen ?? true,
+        scheduledPause: args.scheduledPause,
+        scheduledCloseAt: args.clearScheduledClose ? "" : closeAt,
+        scheduledReopenAt: args.clearScheduledClose ? "" : reopenAt,
+        scheduledCloseScope: args.scheduledCloseScope ?? store.scheduledCloseScope ?? "tudo",
+      }).where(eq(schema.stores.id, args.storeId));
       ctx.invalidateQueries(); return { ok: true };
     },
   }),
@@ -6146,7 +6209,7 @@ export const Actions = {
           try {
             if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("a loja não está recebendo pedidos de clientes no momento (suspensa ou recusada).");
             await assertStoreCanReceiveOrders(db, store);
-            if (!store.isOpen) throw new Error("a loja está fechada neste momento.");
+            if (!effectiveChannels(store).isOpen || !effectiveChannels(store).onlineOpen) throw new Error("a loja está fechada neste momento.");
             const result = await createOnlineOrder(db, store, {
               orderType: cleanDraft.orderType === "retirada" ? "retirada" : "delivery",
               customerName: cleanDraft.customerName.trim() || chat.customerName || "Cliente",

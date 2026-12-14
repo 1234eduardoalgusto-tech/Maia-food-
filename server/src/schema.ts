@@ -44,6 +44,14 @@ export const stores = sqliteTable("stores", {
   couponsTextEnabled: integer("coupons_text_enabled", { mode: "boolean" }).notNull().default(true),
   showInactiveCoupons: integer("show_inactive_coupons", { mode: "boolean" }).notNull().default(true),
   deliveryOpen: integer("delivery_open", { mode: "boolean" }).notNull().default(true),
+  // Canais do topo do painel (layout da referência): Fechar MaiaFood+iFood
+  // fecha as plataformas sem fechar mesa/retirada; agendamento com início,
+  // reabertura opcional e alcance (tudo/delivery/plataformas).
+  onlineOpen: integer("online_open", { mode: "boolean" }).notNull().default(true),
+  ifoodOpen: integer("ifood_open", { mode: "boolean" }).notNull().default(true),
+  scheduledCloseAt: text("scheduled_close_at").notNull().default(""),
+  scheduledReopenAt: text("scheduled_reopen_at").notNull().default(""),
+  scheduledCloseScope: text("scheduled_close_scope", { enum: ["tudo", "delivery", "plataformas"] }).notNull().default("tudo"),
   // Tipos de pedido que a loja aceita (Configurações > Tipos de Pedido):
   // pelo menos um ligado — ex.: Brangus é só delivery, sem retirada.
   acceptsDelivery: integer("accepts_delivery", { mode: "boolean" }).notNull().default(true),

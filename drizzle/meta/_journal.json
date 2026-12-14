@@ -225,6 +225,13 @@
       "when": 1797130000000,
       "tag": "0032_sugestoes_e_atualizacoes",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1797140000000,
+      "tag": "0033_fechamentos_topo_painel",
+      "breakpoints": true
     }
   ]
 }
