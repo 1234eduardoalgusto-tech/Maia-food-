@@ -1671,7 +1671,7 @@ export function App() {
           </p>
         )}
         {view.kind === "home" && (
-          <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={referralLanding || panelAccess.kind === "equipe" ? null : savedStore} referralLanding={referralLanding} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} onEquipe={() => { setView({ kind: "equipe" }); window.scrollTo({ top: 0 }); }} />
+          <HomeView onPainel={goPainel} onStoreCreated={goPainel} savedStore={referralLanding || panelAccess.kind === "equipe" ? null : savedStore} referralLanding={referralLanding} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} onEquipe={() => { setView({ kind: "equipe" }); window.scrollTo({ top: 0 }); }} />
         )}
         {view.kind === "loja" && <LojaView key={view.storeId} storeId={view.storeId} onLojaStore={goLoja} onAtendimento={() => { setView({ kind: "atendimento", storeId: view.storeId }); window.scrollTo({ top: 0 }); }} />}
         {view.kind === "atendimento" && <AiChatView storeId={view.storeId} onBack={() => goLoja(view.storeId)} />}
@@ -1696,9 +1696,6 @@ export function App() {
 }
 
 /* ---------------------------------- Home ---------------------------------- */
-
-const MODULES_NOW = ["Cardápio online com fotos", "Sacola e pedido pelo WhatsApp", "Painel de pedidos + PDV para criar pedido manual", "Mesas, caixa e relatórios da loja", "Cupons, fidelidade/cashback e disparos WhatsApp", "Configurações completas + área de integração iFood", "Várias lojas, cada uma com seu link"];
-const MODULES_SOON = ["Conexão real com iFood (requer conta parceiro/API)", "App na Play Store e publicação no Google"];
 
 export const PLAN_TIERS = [
   { key: "gratis" as const, label: "Grátis", rangeLabel: "Até R$ 2.000/mês de faturamento", feeCents: 0 as number | null, features: ["Cardápio online com link próprio", "Sacola e pedido pelo WhatsApp", "Painel de pedidos e pausar itens"] },
@@ -2029,10 +2026,12 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
   );
 }
 
+/* Home enxuta (pedido do Eduardo): só a parte de cima — entrada/login
+   (com Sou Entregador, Esqueci a Senha, Suporte e Sou da equipe) e o
+   cadastro da loja logo abaixo. Sem explicação/marketing embaixo: as
+   lojas da cidade o cliente vê no cardápio ("Todas as lojas de [cidade]")
+   e cada loja divulga o link dela. */
 function HomeView({
-  stores,
-  loading,
-  onLoja,
   onPainel,
   onStoreCreated,
   savedStore,
@@ -2041,9 +2040,6 @@ function HomeView({
   onMotoboy,
   onEquipe,
 }: {
-  stores: Store[];
-  loading: boolean;
-  onLoja: (id: number) => void;
   onPainel: (id: number) => void;
   onStoreCreated: (id: number) => void;
   savedStore?: Store | null;
@@ -2054,48 +2050,6 @@ function HomeView({
   onMotoboy?: () => void;
   onEquipe?: () => void;
 }) {
-  const [storeSearch, setStoreSearch] = useState("");
-  const [segmentFilter, setSegmentFilter] = useState<"Todos" | StoreSegment>("Todos");
-  // Marketplace por cidade (multicidade): o cliente escolhe a cidade dele e
-  // vê SÓ as lojas daquela cidade — Rolândia não mistura com São Paulo. A
-  // escolha fica salva neste aparelho. Loja sem cidade cadastrada não entra
-  // na lista de cidade nenhuma (o link direto dela continua abrindo só ela).
-  const approvedStores = stores.filter((st) => st.approvalStatus === "aprovada");
-  const marketCities = (() => {
-    const byKey = new Map<string, { key: string; label: string; count: number }>();
-    for (const st of approvedStores) {
-      if (!st.city) continue;
-      const key = cityKeyOf(st.city, st.state);
-      const cur = byKey.get(key);
-      if (cur) cur.count += 1;
-      else byKey.set(key, { key, label: st.cityLabel || st.city, count: 1 });
-    }
-    return [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
-  })();
-  const [cityChoice, setCityChoice] = useState<string>(() => {
-    try { return window.localStorage.getItem("maia-food:marketplace-city") ?? ""; } catch { return ""; }
-  });
-  const [citySearch, setCitySearch] = useState("");
-  const chooseCity = (key: string) => {
-    setCityChoice(key);
-    try { if (key) window.localStorage.setItem("maia-food:marketplace-city", key); else window.localStorage.removeItem("maia-food:marketplace-city"); } catch { /* sem armazenamento: vale nesta visita */ }
-  };
-  // Uma cidade só com loja: já entra nela. Várias: o cliente escolhe antes
-  // de ver loja (nada de lista misturada). Nenhuma loja com cidade ainda
-  // (cadastros antigos): mostra todas, como antes, até informarem a cidade.
-  const effectiveCityKey = marketCities.length === 0 ? ""
-    : marketCities.some((c) => c.key === cityChoice) ? cityChoice
-    : marketCities.length === 1 ? marketCities[0]!.key
-    : "";
-  const chosenCity = marketCities.find((c) => c.key === effectiveCityKey) ?? null;
-  const cityStores = marketCities.length === 0 ? approvedStores
-    : effectiveCityKey ? approvedStores.filter((st) => st.city && cityKeyOf(st.city, st.state) === effectiveCityKey)
-    : [];
-  const visibleStores = cityStores
-    .filter((st) => segmentFilter === "Todos" || st.segment === segmentFilter)
-    .filter((st) => { const q = foldText(storeSearch.trim()); return !q || foldText(st.name).includes(q) || foldText(st.description).includes(q) || foldText(st.segment).includes(q); });
-  const citySearchFold = foldText(citySearch.trim());
-  const searchedCityHasStore = !citySearchFold || marketCities.some((c) => foldText(c.label).includes(citySearchFold));
   return (
     <div>
       {savedStore && (
@@ -2139,39 +2093,6 @@ function HomeView({
         <p className="mt-4 text-center text-xs text-[var(--dim)]">Depois de entrar uma vez, você fica conectado neste aparelho e cai direto no painel — só pede login de novo se tocar em Sair.</p>
       </section>
       )}
-      <section className="mt-4 overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)]">
-        <div className="grid gap-0 md:grid-cols-2">
-          <div className="p-6 sm:p-8">
-            <p className="font-display text-sm font-bold uppercase tracking-widest text-[var(--accent)]">Maia Food</p>
-            <h1 className="mt-3 font-display text-4xl font-black leading-[1.05] sm:text-5xl">
-              O delivery da sua loja, com a sua cara — e sem taxa por pedido.
-            </h1>
-            <p className="mt-4 text-base leading-relaxed text-[var(--dim)]">
-              Cardápio online com fotos, sacola, pedido direto no seu WhatsApp e um painel completo para cuidar da
-              loja. Você paga só a mensalidade e vende pelo seu próprio link.
-            </p>
-            <div className="mt-6 flex flex-wrap gap-3">
-              <button
-                type="button"
-                onClick={() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" })}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--gold)] px-5 py-3 font-display text-base font-black text-[var(--ink)]"
-              >
-                Criar minha loja
-              </button>
-            </div>
-            <div className="mt-6 flex flex-wrap gap-2 text-sm font-semibold">
-              <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5">Grátis até {fmt(200000)} de vendas/mês</span>
-              <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5">{fmt(6000)}/mês até {fmt(500000)}</span>
-              <span className="rounded-full bg-[var(--gold)] px-3 py-1.5 text-[var(--ink)]">{fmt(10000)}/mês até {fmt(10000000)}</span>
-            </div>
-            <p className="mt-2 text-xs text-[var(--dim)]">A mensalidade acompanha o faturamento do mês da sua loja no Maia Food. Acima de R$ 100.000/mês, valor a combinar.</p>
-          </div>
-          <div className="relative block min-h-56" aria-hidden="true">
-            <img src={smashImg} alt="" className="absolute inset-0 h-full w-full object-cover" />
-          </div>
-        </div>
-      </section>
-
       <section id="criar-loja" className="mt-8 scroll-mt-24 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-6 sm:p-8">
         <h2 className="font-display text-2xl font-black sm:text-3xl">Criar minha loja</h2>
         <p className="mt-1 max-w-xl text-[var(--dim)]">
@@ -2180,175 +2101,6 @@ function HomeView({
         <div className="mt-5 max-w-xl">
           <CreateStoreForm onCreated={onStoreCreated} />
         </div>
-      </section>
-
-      <section className="mt-10">
-        <h2 className="font-display text-2xl font-black">Como funciona</h2>
-        <ol className="mt-4 grid gap-4 sm:grid-cols-3">
-          {[
-            ["1", "Cadastre sua loja", "Nome da loja, cidade/UF, e-mail, CPF ou CNPJ, WhatsApp da loja e uma senha. Nada além disso para criar."],
-            ["2", "Monte o cardápio", "Categorias, fotos, preços e descrições. Pausou um item? Ele some das vendas na hora, sem excluir."],
-            ["3", "Receba pedidos", "O cliente monta a sacola e o pedido chega no seu WhatsApp e no painel de pedidos da loja."],
-          ].map(([n, title, text]) => (
-            <li key={n} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-              <span className="font-display text-3xl font-black text-[var(--accent)]">{n}</span>
-              <h3 className="mt-2 font-display text-lg font-bold">{title}</h3>
-              <p className="mt-1 text-sm leading-relaxed text-[var(--dim)]">{text}</p>
-            </li>
-          ))}
-        </ol>
-      </section>
-
-      {!referralLanding && (
-      <section className="mt-10">
-        <h2 className="font-display text-2xl font-black">Marketplace — lojas no MaiaFood</h2>
-        <p className="mt-1 text-[var(--dim)]">Escolha a sua cidade e veja só as lojas de lá — sem misturar com loja de outra cidade. Toque em uma loja para ver o cardápio e pedir.</p>
-        {marketCities.length > 0 && (
-          <div className="mt-4 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-4">
-            <label htmlFor="market-city" className={labelCls}>Qual é a sua cidade?</label>
-            <input
-              id="market-city"
-              className={inputCls}
-              value={citySearch}
-              onChange={(e) => setCitySearch(e.target.value)}
-              placeholder="Digite sua cidade… ex.: Rolândia"
-              list="market-city-list"
-              autoComplete="address-level2"
-            />
-            <datalist id="market-city-list">
-              {marketCities.map((c) => (<option key={c.key} value={c.label} />))}
-            </datalist>
-            <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Escolher a cidade para ver as lojas">
-              {marketCities
-                .filter((c) => !citySearchFold || foldText(c.label).includes(citySearchFold))
-                .map((c) => (
-                  <button
-                    key={c.key}
-                    type="button"
-                    role="radio"
-                    aria-checked={effectiveCityKey === c.key}
-                    onClick={() => { chooseCity(c.key); setCitySearch(""); }}
-                    className={effectiveCityKey === c.key
-                      ? "rounded-full bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]"
-                      : "rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 font-display text-sm font-bold text-[var(--text)]"}
-                  >
-                    {c.label} · {c.count} {c.count === 1 ? "loja" : "lojas"}
-                  </button>
-                ))}
-            </div>
-            {citySearchFold && !searchedCityHasStore && (
-              <p role="status" className="mt-3 rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">
-                Ainda não tem loja do MaiaFood em “{citySearch.trim()}”. Escolha uma das cidades acima — ou, se você tem loja aí, crie a sua aqui na página e seja a primeira da cidade.
-              </p>
-            )}
-            {chosenCity && (
-              <p role="status" className="mt-3 text-sm font-semibold">
-                Mostrando só as lojas de <strong>{chosenCity.label}</strong>.{" "}
-                {marketCities.length > 1 && (
-                  <button type="button" className="font-bold text-[var(--accent)] underline underline-offset-2" onClick={() => chooseCity("")}>Trocar de cidade</button>
-                )}
-              </p>
-            )}
-            {!chosenCity && marketCities.length > 1 && (
-              <p role="status" className="mt-3 text-sm font-semibold">Toque na sua cidade para ver as lojas dela.</p>
-            )}
-          </div>
-        )}
-        {chosenCity || marketCities.length === 0 ? (<>
-        <div className="mt-3 max-w-md">
-          <label htmlFor="market-search" className={labelCls}>Buscar restaurante ou tipo de comida{chosenCity ? ` em ${chosenCity.label}` : ""}</label>
-          <input id="market-search" className={inputCls} value={storeSearch} onChange={(e) => setStoreSearch(e.target.value)} placeholder="Ex.: burger, pizza, nome da loja…" />
-        </div>
-        <div className="-mx-1 mt-3 flex gap-2 overflow-x-auto px-1 pb-1" role="radiogroup" aria-label="Filtrar lojas por tipo de comida">
-          {((["Todos", ...STORE_SEGMENTS.filter((seg) => seg === segmentFilter || cityStores.some((st) => st.segment === seg))]) as const).map((seg) => (
-            <button
-              key={seg}
-              type="button"
-              role="radio"
-              aria-checked={segmentFilter === seg}
-              onClick={() => setSegmentFilter(seg)}
-              className={segmentFilter === seg
-                ? "shrink-0 whitespace-nowrap rounded-full bg-[var(--accent)] px-3.5 py-2 text-sm font-black text-[var(--on-accent)]"
-                : "shrink-0 whitespace-nowrap rounded-full border border-[var(--border)] bg-[var(--surface)] px-3.5 py-2 text-sm font-semibold text-[var(--text)]"}
-            >
-              {seg}
-            </button>
-          ))}
-        </div>
-        {loading && <p className="mt-4 text-[var(--dim)]">Carregando lojas…</p>}
-        {!loading && approvedStores.length === 0 && <p className="mt-4 text-[var(--dim)]">Nenhuma loja ainda. Crie a sua acima — ela já nasce aprovada e aparece aqui automaticamente.</p>}
-        {!loading && approvedStores.length > 0 && visibleStores.length === 0 && (
-          <p role="status" className="mt-4 rounded-xl bg-[var(--surface-alt)] px-4 py-3 font-semibold">
-            {chosenCity
-              ? `Nenhuma loja${segmentFilter !== "Todos" ? ` de ${segmentFilter}` : ""}${storeSearch.trim() ? ` com “${storeSearch.trim()}”` : ""} em ${chosenCity.label} por enquanto. Tente outro tipo de comida ou troque de cidade acima.`
-              : "Nenhuma loja com essa busca. Apague a busca para ver todas."}
-          </p>
-        )}
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {visibleStores.map((store) => (
-            <article key={store.id} className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
-              <div className="flex items-start justify-between gap-2">
-                <h3 className="font-display text-lg font-black">{store.name}</h3>
-                <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"}`}>{store.isOpen ? "Aberta" : "Fechada"}</span>
-              </div>
-              <p className="mt-1 flex flex-wrap gap-1.5">
-                <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store.segment}</span>
-                {store.cityLabel && <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]"><MapPin size={12} /> {store.cityLabel}</span>}
-              </p>
-              <p className="mt-1 line-clamp-2 flex-1 text-sm text-[var(--dim)]">{store.description || "Cardápio digital desta loja no MaiaFood."}</p>
-              <p className="mt-2 text-sm text-[var(--dim)]">{store.itemCount} {store.itemCount === 1 ? "item" : "itens"} no cardápio · Entrega {store.deliveryFeeCents === 0 ? "grátis" : fmt(store.deliveryFeeCents)}</p>
-              <div className="mt-4">
-                <button type="button" onClick={() => onLoja(store.id)} className="w-full rounded-xl bg-[var(--accent)] px-3 py-2.5 font-display text-sm font-bold text-[var(--on-accent)]">Ver cardápio</button>
-              </div>
-            </article>
-          ))}
-        </div>
-        </>) : null}
-      </section>
-      )}
-
-      <section className="mt-10 grid gap-4 md:grid-cols-2">
-        <div className="rounded-2xl bg-[var(--surface-alt)] p-6">
-          <h2 className="font-display text-xl font-black">Já funciona hoje</h2>
-          <ul className="mt-3 space-y-2 text-sm">
-            {MODULES_NOW.map((m) => (
-              <li key={m} className="flex gap-2"><Check size={16} className="mt-0.5 shrink-0 text-[var(--accent)]" /> {m}</li>
-            ))}
-          </ul>
-        </div>
-        <div className="rounded-2xl border border-dashed border-[var(--border)] p-6">
-          <h2 className="font-display text-xl font-black">No roteiro do sistema</h2>
-          <p className="mt-1 text-sm text-[var(--dim)]">Os próximos módulos, na ordem em que serão construídos:</p>
-          <div className="mt-3 flex flex-wrap gap-2">
-            {MODULES_SOON.map((m) => (
-              <span key={m} className="rounded-full border border-[var(--border)] px-3 py-1.5 text-sm font-semibold text-[var(--dim)]">{m}</span>
-            ))}
-          </div>
-        </div>
-      </section>
-
-      <section className="mt-10">
-        <h2 className="font-display text-2xl font-black">Planos por faturamento</h2>
-        <p className="mt-1 max-w-2xl text-sm text-[var(--dim)]">Você só paga conforme vende. A faixa é calculada pelas vendas do mês da loja no Maia Food (pedidos não cancelados). Se passar de R$ 100.000/mês, o valor é combinado com você.</p>
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {PLAN_TIERS.map((tier) => (
-            <div key={tier.key} className={`rounded-2xl p-6 ${tier.key === "profissional" ? "bg-[var(--ink)] text-[var(--on-ink)]" : "border border-[var(--border)] bg-[var(--surface)]"}`}>
-              <h3 className="font-display text-lg font-bold">{tier.label}</h3>
-              <p className={`mt-0.5 text-xs font-semibold ${tier.key === "profissional" ? "opacity-80" : "text-[var(--dim)]"}`}>{tier.rangeLabel}</p>
-              {tier.feeCents === null ? (
-                <p className="mt-2 font-display text-2xl font-black leading-tight">A combinar<span className="block text-sm font-bold opacity-70">valor definido pelo dono</span></p>
-              ) : tier.feeCents === 0 ? (
-                <p className="mt-2 font-display text-3xl font-black">Grátis</p>
-              ) : (
-                <p className="mt-2 font-display text-3xl font-black">{fmt(tier.feeCents)}<span className={`text-base font-bold ${tier.key === "profissional" ? "opacity-70" : "text-[var(--dim)]"}`}>/mês</span></p>
-              )}
-              <ul className={`mt-3 space-y-1.5 text-sm ${tier.key === "profissional" ? "opacity-85" : "text-[var(--dim)]"}`}>
-                {tier.features.map((f) => <li key={f}>{f}</li>)}
-              </ul>
-            </div>
-          ))}
-        </div>
-        <p className="mt-3 text-xs text-[var(--dim)]">Exemplo: vendeu R$ 1.800 no mês → Grátis. Vendeu R$ 3.400 → R$ 60/mês. Vendeu R$ 12.000 → R$ 100/mês.</p>
       </section>
     </div>
   );
