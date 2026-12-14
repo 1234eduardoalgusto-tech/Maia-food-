@@ -4150,7 +4150,9 @@ function PainelView({
         </div>
       )}
 
-      {store && !store.city && screen !== "config" && (
+      {/* Aviso de cidade (Multi Cidades) só na tela inicial: cada função no
+          seu lugar, sem misturar com Estoque/Insumos e outras telas. */}
+      {store && !store.city && screen === "inicio" && (
         <div className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4" role="status">
           <MapPin size={24} className="shrink-0 text-amber-700" />
           <p className="min-w-0 flex-1 font-semibold text-amber-900">
