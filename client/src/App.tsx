@@ -2026,11 +2026,13 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
   );
 }
 
-/* Home enxuta (pedido do Eduardo): só a parte de cima — entrada/login
-   (com Sou Entregador, Esqueci a Senha, Suporte e Sou da equipe) e o
-   cadastro da loja logo abaixo. Sem explicação/marketing embaixo: as
-   lojas da cidade o cliente vê no cardápio ("Todas as lojas de [cidade]")
-   e cada loja divulga o link dela. */
+/* Home enxuta (pedido do Eduardo): só a entrada/login (com Sou
+   Entregador, Esqueci a Senha, Suporte e Sou da equipe). O cadastro
+   "Criar minha loja" NÃO aparece embaixo direto: só abre depois de
+   clicar em "Criar conta gratuita" (no convite, em "Criar minha loja").
+   Sem explicação/marketing embaixo: as lojas da cidade o cliente vê
+   no cardápio ("Todas as lojas de [cidade]") e cada loja divulga o
+   link dela. */
 function HomeView({
   onPainel,
   onStoreCreated,
@@ -2050,6 +2052,12 @@ function HomeView({
   onMotoboy?: () => void;
   onEquipe?: () => void;
 }) {
+  const [showCreate, setShowCreate] = useState(false);
+  const openCreate = () => {
+    setShowCreate(true);
+    // Espera a seção do cadastro entrar na tela para rolar até ela.
+    window.setTimeout(() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" }), 50);
+  };
   return (
     <div>
       {savedStore && (
@@ -2064,8 +2072,8 @@ function HomeView({
       {referralLanding && (
         <section className="mt-4 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-5">
           <h2 className="font-display text-2xl font-black">Você foi convidado para o MaiaFood 🎉</h2>
-          <p className="mt-1 text-[var(--dim)]">Crie a <strong>sua</strong> loja aqui embaixo, com os <strong>seus</strong> dados e a <strong>sua</strong> senha. Ela nasce aprovada, com link próprio, e você cai direto no painel dela — sem acesso à loja de quem te indicou.</p>
-          <button type="button" onClick={() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" })} className="mt-3 inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-3 font-display text-base font-black text-[var(--on-accent)]">
+          <p className="mt-1 text-[var(--dim)]">Toque no botão abaixo e crie a <strong>sua</strong> loja, com os <strong>seus</strong> dados e a <strong>sua</strong> senha. Ela nasce aprovada, com link próprio, e você cai direto no painel dela — sem acesso à loja de quem te indicou.</p>
+          <button type="button" onClick={openCreate} className="mt-3 inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-3 font-display text-base font-black text-[var(--on-accent)]">
             Criar minha loja <ArrowRight size={18} />
           </button>
           <p className="mt-3 text-sm text-[var(--dim)]">Este link de convite é só para o <strong>primeiro acesso</strong>. Depois que criar a sua loja, você fica conectado neste aparelho e entra direto no painel pelo link normal, <strong>maiafood.com.br</strong>. Não precisa usar este link de novo.</p>
@@ -2087,13 +2095,15 @@ function HomeView({
             onEnter={onPainel}
             onMotoboy={onMotoboy}
             onEquipe={onEquipe}
-            onCreateStore={() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" })}
+            onCreateStore={openCreate}
           />
         </div>
         <p className="mt-4 text-center text-xs text-[var(--dim)]">Depois de entrar uma vez, você fica conectado neste aparelho e cai direto no painel — só pede login de novo se tocar em Sair.</p>
       </section>
       )}
+      {showCreate && (
       <section id="criar-loja" className="mt-8 scroll-mt-24 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-6 sm:p-8">
+        <button type="button" onClick={() => { setShowCreate(false); window.scrollTo({ top: 0, behavior: "smooth" }); }} className="mb-3 text-sm font-semibold text-[var(--dim)] underline underline-offset-2">← Voltar para entrar</button>
         <h2 className="font-display text-2xl font-black sm:text-3xl">Criar minha loja</h2>
         <p className="mt-1 max-w-xl text-[var(--dim)]">
           Preencha os campos abaixo — nome, cidade/UF, e-mail, CPF ou CNPJ, WhatsApp e uma senha — e pronto: sua loja nasce no plano Grátis e você cai direto no painel dela para montar o cardápio.
@@ -2102,6 +2112,7 @@ function HomeView({
           <CreateStoreForm onCreated={onStoreCreated} />
         </div>
       </section>
+      )}
     </div>
   );
 }
