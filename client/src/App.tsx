@@ -262,12 +262,18 @@ const REFERRAL_CODE_KEY = "maia-food:referral-code";
  * #/?r=<código>). Fica guardado no aparelho para o vínculo valer mesmo se a
  * pessoa navegar antes de criar a loja; é apagado depois do cadastro.
  */
-export function referralCodeFromAddress(): string {
+/** Código de indicação presente NESTE endereço (link que a pessoa acabou de abrir), sem olhar o guardado no aparelho. */
+export function referralCodeInAddress(): string {
   try {
     const fromSearch = new URLSearchParams(window.location.search).get("r") ?? "";
     const hashQuery = window.location.hash.includes("?") ? window.location.hash.slice(window.location.hash.indexOf("?") + 1) : "";
     const fromHash = new URLSearchParams(hashQuery).get("r") ?? "";
-    const code = (fromSearch || fromHash).trim().toLowerCase();
+    return (fromSearch || fromHash).trim().toLowerCase();
+  } catch { return ""; }
+}
+export function referralCodeFromAddress(): string {
+  try {
+    const code = referralCodeInAddress();
     if (code) {
       try { window.localStorage.setItem(REFERRAL_CODE_KEY, code); } catch { /* sem armazenamento: vale o endereço */ }
       return code;
@@ -1419,6 +1425,10 @@ export function App() {
     } catch { /* sem URL editável neste ambiente */ }
   }, []);
   const [view, setView] = useState<View>({ kind: "home" });
+  // Link de indicação aberto agora (/?r=<código>): página isolada do
+  // indicado — ele só cria a loja DELE. Nada de sessão salva, login de loja
+  // existente, Painel do dono ou cardápio/painel de quem indicou nesta visita.
+  const [referralLanding] = useState(() => Boolean(referralCodeInAddress()));
   const [panelAccess, setPanelAccess] = useState<PanelAccess>(OWNER_ACCESS);
   const [restored, setRestored] = useState(false);
   const stores = useQuery({ queryKey: ["stores"], queryFn: () => api.listStores({}) });
@@ -1603,7 +1613,7 @@ export function App() {
           >
             <Megaphone size={16} /> Rede social
           </button>
-          {view.kind === "home" && (
+          {view.kind === "home" && !referralLanding && (
           <button
             type="button"
             onClick={() => setView({ kind: "dono" })}
@@ -1624,7 +1634,7 @@ export function App() {
           </p>
         )}
         {view.kind === "home" && (
-          <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={panelAccess.kind === "equipe" ? null : savedStore} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} onEquipe={() => { setView({ kind: "equipe" }); window.scrollTo({ top: 0 }); }} />
+          <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={referralLanding || panelAccess.kind === "equipe" ? null : savedStore} referralLanding={referralLanding} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} onEquipe={() => { setView({ kind: "equipe" }); window.scrollTo({ top: 0 }); }} />
         )}
         {view.kind === "loja" && <LojaView storeId={view.storeId} onAtendimento={() => { setView({ kind: "atendimento", storeId: view.storeId }); window.scrollTo({ top: 0 }); }} />}
         {view.kind === "atendimento" && <AiChatView storeId={view.storeId} onBack={() => goLoja(view.storeId)} />}
@@ -1722,7 +1732,7 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
     if (newPassword.length < 4) { setRecoveryMsg("A senha nova precisa de pelo menos 4 caracteres."); return; }
     setRecoveryBusy(true);
     try {
-      await api.setStorePassword({ storeId: recoveryStore.id, password: newPassword });
+      await api.setStorePassword({ storeId: recoveryStore.id, password: newPassword, adminToken: readOwnerToken() });
       onEnter(recoveryStore.id);
     } catch (e) {
       setRecoveryMsg(e instanceof Error ? e.message : "Não foi possível salvar a senha nova.");
@@ -1823,7 +1833,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
       const sameStore = [...seen.values()].find((st) => foldText(st.name) === foldText(name.trim()) && cityKeyOf(st.city, st.state) === cityKeyOf(city, state));
       if (sameStore) {
         setDuplicate({ id: sameStore.id, name: sameStore.name });
-        setError(`Esta loja já existe: ${sameStore.name}${sameStore.city ? ` (${sameStore.city}${sameStore.state ? `/${sameStore.state}` : ""})` : ""}. Você não precisa criar de novo — entre nela pelo botão abaixo. Se é outra loja sua, em outra cidade, informe a cidade dela aqui em cima.`);
+        setError(`Esta loja já existe: ${sameStore.name}${sameStore.city ? ` (${sameStore.city}${sameStore.state ? `/${sameStore.state}` : ""})` : ""}. Você não precisa criar de novo — entre nela com a sua senha, em "Já tenho loja — entrar" na página inicial (abra maiafood.com.br direto, sem link de indicação). Se é outra loja sua, em outra cidade, informe a cidade dela aqui em cima.`);
         return;
       }
       create.mutate();
@@ -1884,9 +1894,9 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
       {error && <p role="alert" className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
       <SegmentPicker value={segment} onChange={setSegment} label="O que a sua loja vende? (segmento)" />
       {duplicate && (
-        <button type="button" onClick={() => onCreated(duplicate.id)} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3.5 font-display text-base font-black text-[var(--on-accent)]">
-          Entrar na minha loja: {duplicate.name}
-        </button>
+        <p role="status" className="rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">
+          A loja {duplicate.name} já existe e o painel dela só abre com a senha do dono dela. Se ela é sua, entre em maiafood.com.br → "Já tenho loja — entrar", com seu e-mail/WhatsApp e sua senha.
+        </p>
       )}
       <button type="submit" disabled={create.isPending || checking} className={`${btnPrimary} w-full py-3.5 text-base`}>
         {create.isPending || checking ? "Criando sua loja…" : "Criar minha loja — é grátis"}
@@ -1903,6 +1913,7 @@ function HomeView({
   onPainel,
   onStoreCreated,
   savedStore,
+  referralLanding,
   onExit,
   onMotoboy,
   onEquipe,
@@ -1913,11 +1924,14 @@ function HomeView({
   onPainel: (id: number) => void;
   onStoreCreated: (id: number) => void;
   savedStore?: Store | null;
+  // Visita pelo link de indicação: indicado só cria a loja dele — sem login
+  // de loja existente, sem equipe/motoboy, sem marketplace/demo de outra loja.
+  referralLanding?: boolean;
   onExit?: () => void;
   onMotoboy?: () => void;
   onEquipe?: () => void;
 }) {
-  const demo = stores.find((s) => s.approvalStatus === "aprovada") ?? stores[0];
+  const demo = referralLanding ? undefined : (stores.find((s) => s.approvalStatus === "aprovada") ?? stores[0]);
   const [storeSearch, setStoreSearch] = useState("");
   const [segmentFilter, setSegmentFilter] = useState<"Todos" | StoreSegment>("Todos");
   // Marketplace por cidade (multicidade): o cliente escolhe a cidade dele e
@@ -1971,6 +1985,17 @@ function HomeView({
           {onExit && <button type="button" onClick={onExit} className="mt-2 text-sm font-semibold text-[var(--dim)] underline underline-offset-2">Sair desta loja neste aparelho</button>}
         </section>
       )}
+      {referralLanding && (
+        <section className="mt-4 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-5">
+          <h2 className="font-display text-2xl font-black">Você foi convidado para o MaiaFood 🎉</h2>
+          <p className="mt-1 text-[var(--dim)]">Crie a <strong>sua</strong> loja aqui embaixo, com os <strong>seus</strong> dados e a <strong>sua</strong> senha. Ela nasce aprovada, com link próprio, e você cai direto no painel dela — sem acesso à loja de quem te indicou.</p>
+          <button type="button" onClick={() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" })} className="mt-3 inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-3 font-display text-base font-black text-[var(--on-accent)]">
+            Criar minha loja <ArrowRight size={18} />
+          </button>
+          <p className="mt-3 text-xs text-[var(--dim)]">Já é lojista no MaiaFood? Para entrar na sua loja, abra maiafood.com.br direto, sem este link de indicação.</p>
+        </section>
+      )}
+      {!referralLanding && (
       <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
         <h2 className="font-display text-2xl font-black">Já tenho loja — entrar</h2>
         <p className="mt-1 max-w-xl text-[var(--dim)]">Já criou sua loja uma vez? Entre com o e-mail, o WhatsApp ou o CPF/CNPJ do cadastro e a sua senha — você volta direto para o painel dela. E depois de entrar uma vez, você fica conectado neste aparelho: pode fechar o aplicativo e abrir quando quiser, que cai direto no painel, sem digitar tudo de novo. Só pede o login outra vez se você tocar em Sair.</p>
@@ -1978,7 +2003,8 @@ function HomeView({
           <EnterStoreForm onEnter={onPainel} />
         </div>
       </section>
-      {onEquipe && (
+      )}
+      {!referralLanding && onEquipe && (
         <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <div className="flex flex-wrap items-center gap-3">
             <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--gold)] text-[var(--ink)]"><Users size={26} /></span>
@@ -1992,7 +2018,7 @@ function HomeView({
           </button>
         </section>
       )}
-      {onMotoboy && (
+      {!referralLanding && onMotoboy && (
         <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
           <div className="flex flex-wrap items-center gap-3">
             <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--gold)] text-[var(--ink)]"><Bike size={26} /></span>
@@ -2076,6 +2102,7 @@ function HomeView({
         </ol>
       </section>
 
+      {!referralLanding && (
       <section className="mt-10">
         <h2 className="font-display text-2xl font-black">Marketplace — lojas no MaiaFood</h2>
         <p className="mt-1 text-[var(--dim)]">Escolha a sua cidade e veja só as lojas de lá — sem misturar com loja de outra cidade. Toque em uma loja para ver o cardápio e pedir.</p>
@@ -2181,6 +2208,7 @@ function HomeView({
         </div>
         </>) : null}
       </section>
+      )}
 
       <section className="mt-10 grid gap-4 md:grid-cols-2">
         <div className="rounded-2xl bg-[var(--surface-alt)] p-6">
@@ -11821,6 +11849,7 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
   const [state, setState] = useState(store.state);
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
+  const [currentPassword, setCurrentPassword] = useState("");
   const [msg, setMsg] = useState("");
   const saveProfile = useMutation({
     mutationFn: async () => api.updateStoreSettingsFull({
@@ -11837,9 +11866,9 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
     mutationFn: async () => {
       if (password.length < 4) throw new Error("A senha precisa de pelo menos 4 caracteres.");
       if (password !== password2) throw new Error("As senhas não são iguais.");
-      return api.setStorePassword({ storeId: store.id, password });
+      return api.setStorePassword({ storeId: store.id, password, currentPassword, adminToken: readOwnerToken() });
     },
-    onSuccess: () => { setPassword(""); setPassword2(""); setMsg("Senha salva! Use ela no próximo login."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onSuccess: () => { setPassword(""); setPassword2(""); setCurrentPassword(""); setMsg("Senha salva! Use ela no próximo login."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
     onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível salvar a senha."),
   });
   const approvalLabel = store.approvalStatus === "aprovada" ? "Aprovada — aparece no marketplace e recebe pedidos" : store.approvalStatus === "aguardando" ? "Aguardando aprovação do Maia Food" : store.approvalStatus === "recusada" ? "Recusada pelo Maia Food" : "Suspensa no marketplace";
@@ -11869,6 +11898,12 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
       <form className="grid gap-3 rounded-2xl border border-[var(--border)] bg-white p-4" onSubmit={(e) => { e.preventDefault(); savePassword.mutate(); }}>
         <p className="font-display font-black">{store.hasPassword ? "Trocar a senha" : "Criar a senha da loja"}</p>
         {!store.hasPassword && <p className="text-sm text-[var(--dim)]">Sua loja foi criada antes da senha existir. Crie uma agora para proteger seu painel — o login passa a pedir e-mail/WhatsApp + senha.</p>}
+        {store.hasPassword && (
+          <div>
+            <label htmlFor="pf-pass-atual" className={labelCls}>Senha atual</label>
+            <input id="pf-pass-atual" type="password" className={inputCls} value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} placeholder="A senha que você usa hoje para entrar" autoComplete="current-password" />
+          </div>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <div><label htmlFor="pf-pass" className={labelCls}>Senha nova</label><input id="pf-pass" {...FIELDS.setStorePassword.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /></div>
           <div><label htmlFor="pf-pass2" className={labelCls}>Repita a senha nova</label><input id="pf-pass2" type="password" className={inputCls} value={password2} onChange={(e) => setPassword2(e.target.value)} autoComplete="new-password" /></div>

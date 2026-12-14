@@ -4648,9 +4648,9 @@ export const Actions = {
   }),
 
   findStoresForLogin: defineAction({
-    description: "Encontra lojas já cadastradas pelo e-mail, WhatsApp/telefone ou CPF/CNPJ, para o lojista voltar ao painel da loja sem recadastrar e sem senha.",
+    description: "Encontra lojas já cadastradas pelo e-mail, WhatsApp/telefone ou CPF/CNPJ, só para avisar cadastro repetido da mesma loja. NÃO devolve e-mail, WhatsApp nem CPF/CNPJ da loja (dado do dono dela) e NÃO dá acesso ao painel — entrar continua exigindo a senha no loginStore.",
     request: z.object({ identifier: z.string().trim().min(3).max(120) }),
-    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), email: z.string(), whatsapp: z.string(), taxId: z.string(), city: z.string(), state: z.string(), cityLabel: z.string() })) }),
+    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), city: z.string(), state: z.string(), cityLabel: z.string() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const raw = args.identifier.trim();
@@ -4669,7 +4669,7 @@ export const Actions = {
         if (!raw.includes("@") && digits.length < 10 && (s.email ?? "").trim().toLowerCase() === emailNorm) return true;
         return false;
       });
-      return { stores: matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug, email: s.email ?? "", whatsapp: s.whatsapp ?? "", taxId: s.taxId ?? "", city: normalizeCity(s.city), state: normalizeUf(s.state), cityLabel: cityLabelOf(s) })) };
+      return { stores: matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug, city: normalizeCity(s.city), state: normalizeUf(s.state), cityLabel: cityLabelOf(s) })) };
     },
   }),
 
@@ -4707,12 +4707,17 @@ export const Actions = {
   }),
 
   setStorePassword: defineAction({
-    description: "Define ou troca a senha da loja (salva só o hash). Usado no Perfil e na primeira senha de lojas antigas.",
-    request: z.object({ storeId: z.number().int().positive(), password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72) }),
+    description: "Define ou troca a senha da loja (salva só o hash). Loja que JÁ tem senha: só troca com a senha atual correta ou com a sessão do dono da plataforma — ninguém troca a senha da loja dos outros (ex.: pelo link de indicação) para depois entrar no painel dela. Primeira senha de loja antiga continua pelo Perfil.",
+    request: z.object({ storeId: z.number().int().positive(), password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72), currentPassword: z.string().max(72).default(""), adminToken: z.string().max(300).default("") }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
+      const store = await requireStore(db, args.storeId);
+      if (store.passwordHash) {
+        const byOwner = Boolean(args.adminToken) && (await isOwnerTokenValid(args.adminToken));
+        const byCurrent = Boolean(args.currentPassword) && (await verifyPassword(args.currentPassword, store.passwordHash));
+        if (!byOwner && !byCurrent) throw new Error("Para trocar a senha desta loja, digite a senha atual dela. Sem a senha atual, fale com o suporte do Maia Food.");
+      }
       await db.update(schema.stores).set({ passwordHash: await hashPassword(args.password) }).where(eq(schema.stores.id, args.storeId));
       ctx.invalidateQueries(); return { ok: true };
     },

@@ -497,9 +497,22 @@ await check("indique e ganhe: link individual vincula a loja indicada a quem ind
     taxId: "22233344455",
     whatsapp: `43955${String(Date.now() % 1000000).padStart(6, "0")}`,
     referralCode: referrer.referralCode,
+    password: "indicada1234",
     createdByOwner: false,
   });
   if (d.referredByStoreId !== storeId) throw new Error(`vínculo não aplicado: ${JSON.stringify(d)}`);
+  if (d.id === storeId) throw new Error("indicado caiu na loja de quem indicou");
+  // isolamento do indicado: login dele abre SÓ a loja dele; sem a senha de
+  // quem indicou ele não entra no painel do indicador, não troca a senha
+  // dele e a busca de cadastro não vaza e-mail/WhatsApp/CPF do indicador.
+  const ownLogin = await call("loginStore", { identifier: `indicada-${stamp}@exemplo.com`, password: "indicada1234" });
+  if (ownLogin.stores.length !== 1 || ownLogin.stores[0].id !== d.id) throw new Error(`login do indicado abriu outra loja: ${JSON.stringify(ownLogin.stores)}`);
+  await callExpectError("loginStore", { identifier: referrer.email, password: "indicada1234" });
+  await callExpectError("loginStore", { identifier: referrer.email, password: "" });
+  await callExpectError("setStorePassword", { storeId, password: "invadida1234" });
+  const found = await call("findStoresForLogin", { identifier: referrer.email });
+  const leaked = found.stores.find((s) => s.id === storeId);
+  if (!leaked || "email" in leaked || "whatsapp" in leaked || "taxId" in leaked) throw new Error(`busca vazou dados do indicador: ${JSON.stringify(leaked)}`);
   globalThis.__indicatedId = d.id;
   const refs = await call("listReferrals", { storeId });
   if (refs.referralLinkPath !== `/?r=${referrer.referralCode}`) throw new Error(`link individual: ${refs.referralLinkPath}`);
