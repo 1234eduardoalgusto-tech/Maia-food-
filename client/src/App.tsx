@@ -1747,7 +1747,7 @@ export function MaiaFoodLogo({ large }: { large?: boolean }) {
 
 /** Entrada resumida e completa: e-mail do usuário + senha (com olhinho),
    Entrar, Esqueci a senha, Suporte no WhatsApp, Sou entregador (motoboy
-   entra com o mesmo e-mail/senha dele) e, embaixo e menor, Cadastrar sua loja. */
+   entra com o mesmo e-mail/senha dele) e, embaixo e menor, Criar conta gratuita. */
 export function EnterStoreForm({ onEnter, onMotoboy, onEquipe, onCreateStore }: {
   onEnter: (id: number) => void;
   onMotoboy?: () => void;
@@ -1889,8 +1889,8 @@ export function EnterStoreForm({ onEnter, onMotoboy, onEquipe, onCreateStore }: 
         </div>
       )}
       {onCreateStore && (
-        <button type="button" onClick={onCreateStore} className="mx-auto mt-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white">
-          Cadastrar sua loja
+        <button type="button" onClick={onCreateStore} className="mx-auto mt-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-sm font-bold text-white">
+          Criar conta gratuita
         </button>
       )}
       {onEquipe && (
