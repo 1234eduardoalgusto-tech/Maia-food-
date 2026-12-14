@@ -443,10 +443,10 @@ async function refreshBillingBlock(db: Db, storeId: number, now = billingNow()):
   return { blocked: Boolean(blocking), blockingInvoiceId: blocking?.id ?? null };
 }
 
-async function assertStoreCanReceiveOrders(db: Db, store: typeof schema.stores.$inferSelect) {
+async function assertStoreCanReceiveOrders(db: Db, store: typeof schema.stores.$inferSelect, customerFacing = false) {
   const { blocked } = await refreshBillingBlock(db, store.id);
   if (blocked) {
-    throw new Error("Esta loja está bloqueada por mensalidade vencida (venceu dia 10 e bloqueou à meia-noite do dia 13). O lojista libera na hora pagando o PIX em Suporte > Pagamento Mensalidade no painel da loja.");
+    throw new Error(customerFacing ? `${store.name} não está recebendo pedidos agora.` : `${store.name} não está recebendo pedidos agora (mensalidade vencida: venceu dia 10 e bloqueou à meia-noite do dia 13). O lojista libera na hora pagando o PIX em Suporte > Pagamento Mensalidade no painel da loja.`);
   }
 }
 
@@ -858,9 +858,9 @@ export function storeClosedMessage(row: typeof schema.stores.$inferSelect): stri
   const channels = effectiveChannels(row);
   if (channels.hoursOpen === false && channels.manualIsOpen) {
     const label = openingHoursLabel(row.openingHoursJson);
-    return `A loja está fechada no momento — fora do horário de funcionamento${label ? ` (${label})` : ""}.`;
+    return `${row.name} não está recebendo pedidos agora — fora do horário de funcionamento${label ? ` (${label})` : ""}.`;
   }
-  return "A loja está fechada no momento.";
+  return `${row.name} não está recebendo pedidos agora.`;
 }
 
 const storeShape = z.object({
@@ -1805,8 +1805,8 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   if (orderType === "delivery" && !input.address.trim()) throw new Error("Informe o endereço de entrega para fechar o pedido.");
   const channels = effectiveChannels(store);
   if (!channels.isOpen) throw new Error(storeClosedMessage(store));
-  if (!channels.onlineOpen) throw new Error("A loja fechou o MaiaFood no momento — mesa e retirada continuam na loja.");
-  if (orderType === "delivery" && !channels.deliveryOpen) throw new Error("O delivery está fechado no momento — mesa e retirada continuam funcionando.");
+  if (!channels.onlineOpen) throw new Error(`${store.name} não está recebendo pedidos agora — mesa e retirada continuam na loja.`);
+  if (orderType === "delivery" && !channels.deliveryOpen) throw new Error(`O delivery da ${store.name} está fechado no momento — mesa e retirada continuam funcionando.`);
   let subtotal = 0;
   let hasFreeShippingItem = false;
   const boughtItems: { item: typeof schema.items.$inferSelect; qty: number }[] = [];
@@ -2636,8 +2636,8 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
-      if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("Esta loja não está recebendo pedidos de clientes no momento (suspensa ou recusada pelo Maia Food).");
-      await assertStoreCanReceiveOrders(db, store);
+      if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error(`${store.name} não está recebendo pedidos agora.`);
+      await assertStoreCanReceiveOrders(db, store, true);
       if (!effectiveChannels(store).isOpen) throw new Error(storeClosedMessage(store));
       const result = await createOnlineOrder(db, store, args);
       ctx.invalidateQueries();
@@ -6423,7 +6423,7 @@ export const Actions = {
       const transcript = history.slice(-14).map((m) => `${m.role === "cliente" ? "CLIENTE" : "ATENDENTE IA"}: ${m.text}`).join("\n");
       const payMethods = (store.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim()).filter(Boolean).join(", ");
       const system = [
-        `Você é o atendente virtual da loja "${store.name}" dentro do aplicativo MaiaFood. Responda SEMPRE em português brasileiro simples, curto e educado (no máximo 3 parágrafos curtos ou uma lista curta).`,
+        `Você é o atendente virtual da loja "${store.name}". Responda SEMPRE em português brasileiro simples, curto e educado (no máximo 3 parágrafos curtos ou uma lista curta).`,
         `REGRAS QUE VOCÊ NUNCA PODE QUEBRAR:`,
         `1. Use SOMENTE os dados reais abaixo. NUNCA invente item, preço, desconto, prazo, endereço, taxa ou status. Se algo não estiver nos dados, diga que não tem essa informação e ofereça chamar o lojista.`,
         `2. STATUS DE PEDIDO: use apenas a seção PEDIDOS DESTE CLIENTE, onde o status já vem traduzido pelo sistema (ex.: "AINDA NÃO saiu", "JÁ SAIU"). Nunca chute um status nem um tempo que não esteja lá; as únicas estimativas válidas são os tempos de preparo e entrega da loja, citados como estimativa.`,
@@ -6433,7 +6433,7 @@ export const Actions = {
         `6. RESUMO E CONFIRMAÇÃO: antes de criar, mostre o RESUMO COMPLETO (itens com quantidades e opções, endereço ou retirada, pagamento, troco, taxa de entrega e TOTAL — use os valores do RASCUNHO calculados pelo sistema) e pergunte se pode confirmar. Só marque createOrder=true quando o cliente confirmar explicitamente (ex.: "confirmo", "pode fechar", "isso mesmo", "ok"). Nunca crie pedido sem essa confirmação. Com createOrder=true, sua reply deve ser curta ("Perfeito! Fechando seu pedido agora…") — quem anuncia o número e o total final é o sistema.`,
         `7. ATENDIMENTO HUMANO: marque needsHuman=true, com handoffReason curto, quando: o cliente pedir para falar com uma pessoa/o dono/a loja; houver reclamação ou problema com um pedido; o cliente quiser cancelar ou alterar um pedido JÁ criado; você não entender o que o cliente quer depois de tentar esclarecer; ou valer alguma regra do lojista abaixo. Nesses casos, avise na reply que chamou o lojista e que ele vai continuar o atendimento por aqui, com todo o histórico da conversa.`,
         `8. RASCUNHO (campo draft): devolva SEMPRE o rascunho atualizado com tudo que já foi coletado (itens com itemId do cardápio, quantidades, opções pelos nomes exatos do cardápio, nome, endereço, tipo, pagamento, troco). Nunca coloque no rascunho item ou opção que não esteja no cardápio. Se o cliente desistir do pedido, devolva o rascunho vazio (linhas vazias e campos vazios).`,
-        `9. Este atendimento funciona DENTRO do MaiaFood. Não prometa contato por WhatsApp automático: se o cliente quiser, ele pode chamar a loja no WhatsApp ${store.whatsapp || "(não informado)"}.`,
+        `9. Este atendimento é da loja ${store.name} por aqui. Não prometa contato por WhatsApp automático: se o cliente quiser, ele pode chamar a loja no WhatsApp ${store.whatsapp || "(não informado)"}.`,
         store.aiHandoffRules?.trim() ? `REGRAS DO LOJISTA PARA CHAMAR ATENDIMENTO HUMANO (além das acima): ${store.aiHandoffRules.trim()}` : "",
         `DADOS REAIS DA LOJA: nome=${store.name}; agora ela está ${effectiveChannels(store).isOpen ? "ABERTA" : "FECHADA"}; horário de funcionamento: ${openingHoursLabel(store.openingHoursJson) || store.hours || "(não informado)"} (faixa que vira a madrugada, ex. 18:00–03:00, fica aberta até 3h da manhã do dia seguinte); endereço da loja: ${store.address || "(não informado)"}; taxa de entrega: ${fmtBRLServer(store.deliveryFeeCents)}; pedido mínimo: ${fmtBRLServer(store.minOrderCents)}; formas de pagamento aceitas: ${payMethods}; tempo de preparo estimado: ~${store.prepTimeMin} min; tempo de entrega estimado: ~${store.deliveryTimeMin} min. Cliente desta conversa: nome=${chat.customerName || "(não informado)"}, telefone=${chat.customerPhone || "(não informado)"}.`,
         menuContext,
@@ -6483,9 +6483,9 @@ export const Actions = {
           await sayAsIa(`Antes de fechar o pedido, só falta confirmar: ${missing.join("; ")}. Pode me passar? Assim eu crio seu pedido certinho, sem erro.`);
         } else {
           try {
-            if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error("a loja não está recebendo pedidos de clientes no momento (suspensa ou recusada).");
-            await assertStoreCanReceiveOrders(db, store);
-            if (!effectiveChannels(store).isOpen || !effectiveChannels(store).onlineOpen) throw new Error("a loja está fechada neste momento.");
+            if ((store.approvalStatus ?? "aprovada") !== "aprovada") throw new Error(`${store.name} não está recebendo pedidos agora.`);
+            await assertStoreCanReceiveOrders(db, store, true);
+            if (!effectiveChannels(store).isOpen || !effectiveChannels(store).onlineOpen) throw new Error(`${store.name} não está recebendo pedidos agora.`);
             const result = await createOnlineOrder(db, store, {
               orderType: cleanDraft.orderType === "retirada" ? "retirada" : "delivery",
               customerName: cleanDraft.customerName.trim() || chat.customerName || "Cliente",

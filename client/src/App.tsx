@@ -2189,7 +2189,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
     event.preventDefault();
     setFormError("");
     if (store && store.approvalStatus !== "aprovada") {
-      setFormError("Esta loja não está recebendo pedidos pelo Maia Food no momento (recusada ou suspensa).");
+      setFormError(`${store.name} não está recebendo pedidos agora.`);
       return;
     }
     if (needsSchedule && !scheduledAt.trim()) { setFormError("Este pedido tem item que só pode ser pedido com agendamento — escolha o dia e o horário."); return; }
@@ -2247,20 +2247,20 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
 
       {store!.approvalStatus !== "aprovada" && (
         <div role="status" className="mt-4 rounded-xl border-2 border-amber-300 bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-100">
-          {store!.approvalStatus === "aguardando" && <p>Você chegou pelo link desta loja, mas ela está <strong>aguardando aprovação do Maia Food</strong>. Dá para ver o cardápio, mas ela ainda não recebe pedidos — volte depois da aprovação.</p>}
-          {store!.approvalStatus === "suspensa" && <p>Você chegou pelo link desta loja, mas ela está <strong>suspensa no Maia Food</strong> e não está recebendo pedidos no momento.</p>}
-          {store!.approvalStatus === "recusada" && <p>Você chegou pelo link desta loja, mas ela <strong>não foi aprovada no Maia Food</strong> e não recebe pedidos.</p>}
+          {store!.approvalStatus === "aguardando" && <p><strong>{store!.name}</strong> está aguardando aprovação e ainda não recebe pedidos. Dá para ver o cardápio — volte depois da aprovação.</p>}
+          {store!.approvalStatus === "suspensa" && <p><strong>{store!.name}</strong> não está recebendo pedidos agora.</p>}
+          {store!.approvalStatus === "recusada" && <p><strong>{store!.name}</strong> não está recebendo pedidos agora.</p>}
         </div>
       )}
 
       {(!store!.isOpen || !store!.onlineOpen) && store!.approvalStatus === "aprovada" && (
         <p className="mt-4 rounded-xl bg-red-50 px-4 py-3 text-sm font-semibold text-red-800 dark:bg-red-950 dark:text-red-200">
-          Esta loja não está recebendo pedidos pelo MaiaFood agora.{store!.hoursOpen === false && store!.manualIsOpen ? ` Fora do horário de funcionamento${store!.hoursLabel ? ` (${store!.hoursLabel})` : ""}.` : store!.isOpen && !store!.onlineOpen ? " Mesa e retirada continuam na loja." : " Volte no horário de funcionamento."}
+          {store!.name} não está recebendo pedidos agora.{store!.hoursOpen === false && store!.manualIsOpen ? ` Fora do horário de funcionamento${store!.hoursLabel ? ` (${store!.hoursLabel})` : ""}.` : store!.isOpen && !store!.onlineOpen ? " Mesa e retirada continuam na loja." : " Volte no horário de funcionamento."}
         </p>
       )}
       {store!.isOpen && store!.onlineOpen && !store!.deliveryOpen && store!.approvalStatus === "aprovada" && (
         <p className="mt-4 rounded-xl bg-amber-50 px-4 py-3 text-sm font-semibold text-amber-900 dark:bg-amber-950 dark:text-amber-100">
-          O delivery está fechado no momento — mesa e retirada continuam funcionando.
+          O delivery da {store!.name} está fechado no momento — mesa e retirada continuam funcionando.
         </p>
       )}
 
@@ -2388,7 +2388,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
       {store && store.aiSupportEnabled && (
         <section className="mt-8 rounded-3xl border-2 border-[#7c3aed] bg-[var(--surface)] p-5">
           <h2 className="flex items-center gap-2 font-display text-xl font-black"><Bot size={22} className="text-[#7c3aed]" /> Atendimento da loja</h2>
-          <p className="mt-1 text-sm text-[var(--dim)]">Converse com o atendimento virtual desta loja aqui dentro do MaiaFood: ele conhece o cardápio e os preços de verdade, monta seu pedido pela conversa e acompanha o status do seu pedido. Se precisar, ele chama o lojista para te atender.</p>
+          <p className="mt-1 text-sm text-[var(--dim)]">Converse com o atendimento virtual da {store.name}: ele conhece o cardápio e os preços de verdade, monta seu pedido pela conversa e acompanha o status do seu pedido. Se precisar, ele chama o lojista para te atender.</p>
           <button type="button" onClick={onAtendimento} className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#7c3aed] px-4 py-3.5 font-display text-base font-black text-white">
             <MessageCircle size={20} /> Conversar com a loja
           </button>
@@ -9967,7 +9967,7 @@ export function AiChatView({ storeId, onBack }: { storeId: number; onBack: () =>
       </button>
       <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
         <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Bot size={26} className="text-[#7c3aed]" /> Atendimento {store ? `— ${store.name}` : ""}</h1>
-        <p className="mt-1 text-sm text-[var(--dim)]">Atendimento virtual desta loja, aqui dentro do MaiaFood. Ele responde com o cardápio, os preços e os pedidos reais da loja — e monta seu pedido pela conversa. Se precisar de uma pessoa, é só pedir: ele chama o lojista, que vê toda a conversa.</p>
+        <p className="mt-1 text-sm text-[var(--dim)]">Atendimento virtual{store ? ` da ${store.name}` : " da loja"}. Ele responde com o cardápio, os preços e os pedidos reais da loja — e monta seu pedido pela conversa. Se precisar de uma pessoa, é só pedir: ele chama o lojista, que vê toda a conversa.</p>
 
         {!started ? (
           <div className="mt-4 grid gap-3">
@@ -10013,7 +10013,7 @@ export function AiChatView({ storeId, onBack }: { storeId: number; onBack: () =>
                 <Send size={17} /> Enviar
               </button>
             </form>
-            <p className="mt-2 text-xs text-[var(--dim)]">Este atendimento funciona dentro do MaiaFood. Responder direto no seu WhatsApp depende da integração oficial do WhatsApp Business, que ainda não está conectada — nada é enviado para o seu WhatsApp por aqui.</p>
+            <p className="mt-2 text-xs text-[var(--dim)]">Este atendimento é da {store?.name ?? "loja"} por aqui. Responder direto no seu WhatsApp depende da integração oficial do WhatsApp Business, que ainda não está conectada — nada é enviado para o seu WhatsApp por aqui.</p>
           </>
         )}
       </div>
@@ -10109,7 +10109,7 @@ export function OrderTracking({ orderId, phone }: { orderId: number; phone: stri
           {data.reviewStars !== null && rateMsg && <p role="status" className="text-sm font-bold">{rateMsg}</p>}
         </div>
       )}
-      <p className="mt-3 text-xs text-[var(--dim)]">Esta tela atualiza sozinha a cada poucos segundos — não precisa recarregar. Notificação push fora do aplicativo ainda não está ativa no MaiaFood; o aviso aparece aqui dentro, na hora da mudança.</p>
+      <p className="mt-3 text-xs text-[var(--dim)]">Esta tela atualiza sozinha a cada poucos segundos — não precisa recarregar. Notificação push fora do aplicativo ainda não está ativa; o aviso aparece aqui dentro, na hora da mudança.</p>
     </div>
   );
 }
