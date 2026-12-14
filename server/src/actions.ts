@@ -5,7 +5,7 @@
 // `demo:<key>` image keys that the client maps to bundled photos.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
-import { asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 
 function getDb(ctx: Ctx) {
@@ -2051,6 +2051,28 @@ async function notifyCustomerWhatsApp(db: Db, orderId: number, kind: "aceito" | 
       }
     } catch { /* registrar a falha nunca pode travar o pedido */ }
     return `Aviso automático não enviado (${msg}). Use o botão manual de WhatsApp no pedido.`;
+  }
+}
+
+
+// Cadastro de categorias/fornecedores das contas: nome digitado numa conta
+// (ou já existente em conta antiga, só como texto) entra no cadastro da loja.
+async function ensureBillNames(db: Db, storeId: number, categories: string[], suppliers: string[]) {
+  const catRows = await db.select().from(schema.billCategories).where(eq(schema.billCategories.storeId, storeId));
+  const knownCats = new Set(catRows.map((r) => r.name.toLowerCase()));
+  for (const raw of categories) {
+    const name = raw.trim();
+    if (!name || knownCats.has(name.toLowerCase())) continue;
+    knownCats.add(name.toLowerCase());
+    await db.insert(schema.billCategories).values({ storeId, name });
+  }
+  const supRows = await db.select().from(schema.billSuppliers).where(eq(schema.billSuppliers.storeId, storeId));
+  const knownSups = new Set(supRows.map((r) => r.name.toLowerCase()));
+  for (const raw of suppliers) {
+    const name = raw.trim();
+    if (!name || knownSups.has(name.toLowerCase())) continue;
+    knownSups.add(name.toLowerCase());
+    await db.insert(schema.billSuppliers).values({ storeId, name });
   }
 }
 
@@ -4655,38 +4677,151 @@ export const Actions = {
   }),
 
   listBills: defineAction({
-    description: "Lista contas a pagar e a receber de uma loja, com filtros de período, categoria, fornecedor e pagamento.",
+    description: "Lista contas a pagar e a receber de uma loja (filtro de período/pagamento/categoria/fornecedor é aplicado na tela ao tocar em Gerar), com o cadastro de categorias e fornecedores da loja e as formas de pagamento já usadas.",
     request: z.object({ storeId: z.number().int().positive(), includeDeleted: z.boolean().default(false) }),
-    response: z.object({ bills: z.array(z.object({ id: z.number(), kind: z.enum(["pagar", "receber"]), description: z.string(), category: z.string(), supplier: z.string(), amountCents: z.number(), dueDate: z.string(), paid: z.boolean(), deleted: z.boolean(), paymentMethod: z.string() })) }),
+    response: z.object({
+      bills: z.array(z.object({ id: z.number(), kind: z.enum(["pagar", "receber"]), description: z.string(), category: z.string(), supplier: z.string(), amountCents: z.number(), dueDate: z.string(), paid: z.boolean(), paidAt: z.string(), deleted: z.boolean(), paymentMethod: z.string() })),
+      categories: z.array(z.object({ id: z.number(), name: z.string(), billCount: z.number() })),
+      suppliers: z.array(z.object({ id: z.number(), name: z.string(), billCount: z.number() })),
+      paymentMethods: z.array(z.string()),
+    }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
       const rows = await db.select().from(schema.bills).where(eq(schema.bills.storeId, args.storeId)).orderBy(desc(schema.bills.id));
-      return { bills: rows.filter((r) => args.includeDeleted || !r.deleted).map((r) => ({ id: r.id, kind: r.kind, description: r.description, category: r.category, supplier: r.supplier, amountCents: r.amountCents, dueDate: r.dueDate, paid: r.paid, deleted: r.deleted, paymentMethod: r.paymentMethod })) };
+      // Conta antiga guardava categoria/fornecedor só como texto: entra no
+      // cadastro sozinha, para aparecer nos filtros e em Editar categorias.
+      await ensureBillNames(db, args.storeId, rows.map((r) => r.category), rows.map((r) => r.supplier));
+      const cats = await db.select().from(schema.billCategories).where(eq(schema.billCategories.storeId, args.storeId)).orderBy(asc(schema.billCategories.name));
+      const sups = await db.select().from(schema.billSuppliers).where(eq(schema.billSuppliers.storeId, args.storeId)).orderBy(asc(schema.billSuppliers.name));
+      const live = rows.filter((r) => !r.deleted);
+      const countBy = (pick: (r: (typeof rows)[number]) => string, name: string) => live.filter((r) => pick(r).toLowerCase() === name.toLowerCase()).length;
+      return {
+        bills: rows.filter((r) => args.includeDeleted || !r.deleted).map((r) => ({ id: r.id, kind: r.kind, description: r.description, category: r.category, supplier: r.supplier, amountCents: r.amountCents, dueDate: r.dueDate, paid: r.paid, paidAt: r.paidAt ?? "", deleted: r.deleted, paymentMethod: r.paymentMethod })),
+        categories: cats.map((c) => ({ id: c.id, name: c.name, billCount: countBy((r) => r.category, c.name) })),
+        suppliers: sups.map((c) => ({ id: c.id, name: c.name, billCount: countBy((r) => r.supplier, c.name) })),
+        paymentMethods: [...new Set(live.map((r) => r.paymentMethod.trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, "pt-BR")),
+      };
     },
   }),
 
   saveBill: defineAction({
-    description: "Cria ou edita uma conta a pagar/receber da loja.",
+    description: "Cria ou edita uma conta a pagar/receber da loja. Baixar (paid) grava a data da baixa; reabrir limpa. Categoria/fornecedor digitados entram no cadastro da loja.",
     request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), kind: z.enum(["pagar", "receber"]), description: z.string().trim().min(1).max(120), category: z.string().trim().max(60).default(""), supplier: z.string().trim().max(80).default(""), amountCents: z.number().int().positive().max(100000000), dueDate: z.string().trim().max(20).default(""), paid: z.boolean().default(false), paymentMethod: z.string().trim().max(30).default("") }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
-      if (args.id) { await db.update(schema.bills).set({ kind: args.kind, description: args.description, category: args.category, supplier: args.supplier, amountCents: args.amountCents, dueDate: args.dueDate, paid: args.paid, paymentMethod: args.paymentMethod }).where(eq(schema.bills.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
-      const [row] = await db.insert(schema.bills).values({ storeId: args.storeId, kind: args.kind, description: args.description, category: args.category, supplier: args.supplier, amountCents: args.amountCents, dueDate: args.dueDate, paid: args.paid, paymentMethod: args.paymentMethod }).returning();
+      await ensureBillNames(db, args.storeId, [args.category], [args.supplier]);
+      const today = new Date().toISOString().slice(0, 10);
+      if (args.id) {
+        const [existing] = await db.select().from(schema.bills).where(and(eq(schema.bills.id, args.id), eq(schema.bills.storeId, args.storeId)));
+        if (!existing) throw new Error("Conta não encontrada nesta loja.");
+        const paidAt = args.paid ? (existing.paid && existing.paidAt ? existing.paidAt : today) : "";
+        await db.update(schema.bills).set({ kind: args.kind, description: args.description, category: args.category, supplier: args.supplier, amountCents: args.amountCents, dueDate: args.dueDate, paid: args.paid, paidAt, paymentMethod: args.paymentMethod }).where(and(eq(schema.bills.id, args.id), eq(schema.bills.storeId, args.storeId)));
+        ctx.invalidateQueries(); return { id: args.id };
+      }
+      const [row] = await db.insert(schema.bills).values({ storeId: args.storeId, kind: args.kind, description: args.description, category: args.category, supplier: args.supplier, amountCents: args.amountCents, dueDate: args.dueDate, paid: args.paid, paidAt: args.paid ? today : "", paymentMethod: args.paymentMethod }).returning();
       if (!row) throw new Error("Não foi possível salvar a conta.");
       ctx.invalidateQueries(); return { id: row.id };
     },
   }),
 
   setBillDeleted: defineAction({
-    description: "Exclui (soft) ou restaura uma conta a pagar/receber.",
-    request: z.object({ id: z.number().int().positive(), deleted: z.boolean() }),
+    description: "Exclui (soft) ou restaura uma conta a pagar/receber da loja.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive().nullable().default(null), deleted: z.boolean() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.bills).where(eq(schema.bills.id, args.id));
+      if (!existing || (args.storeId != null && existing.storeId !== args.storeId)) throw new Error("Conta não encontrada nesta loja.");
       await db.update(schema.bills).set({ deleted: args.deleted }).where(eq(schema.bills.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  saveBillCategory: defineAction({
+    description: "Cria ou renomeia uma categoria das Contas a Pagar/Receber da loja. Renomear atualiza as contas que usam o nome antigo.",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), name: z.string().trim().min(1).max(60) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.billCategories).where(eq(schema.billCategories.storeId, args.storeId));
+      const dup = rows.find((r) => r.id !== args.id && r.name.toLowerCase() === args.name.toLowerCase());
+      if (dup) throw new Error(`Já existe a categoria "${dup.name}".`);
+      if (args.id) {
+        const existing = rows.find((r) => r.id === args.id);
+        if (!existing) throw new Error("Categoria não encontrada nesta loja.");
+        await db.update(schema.billCategories).set({ name: args.name }).where(and(eq(schema.billCategories.id, args.id), eq(schema.billCategories.storeId, args.storeId)));
+        const bills = await db.select().from(schema.bills).where(eq(schema.bills.storeId, args.storeId));
+        for (const b of bills.filter((b) => b.category.toLowerCase() === existing.name.toLowerCase())) {
+          await db.update(schema.bills).set({ category: args.name }).where(eq(schema.bills.id, b.id));
+        }
+        ctx.invalidateQueries(); return { id: args.id };
+      }
+      const [row] = await db.insert(schema.billCategories).values({ storeId: args.storeId, name: args.name }).returning();
+      if (!row) throw new Error("Não foi possível salvar a categoria.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deleteBillCategory: defineAction({
+    description: "Exclui uma categoria das Contas a Pagar/Receber. Categoria em uso numa conta não exclui (renomeie ou troque a categoria das contas antes).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [existing] = await db.select().from(schema.billCategories).where(and(eq(schema.billCategories.id, args.id), eq(schema.billCategories.storeId, args.storeId)));
+      if (!existing) throw new Error("Categoria não encontrada nesta loja.");
+      const bills = await db.select().from(schema.bills).where(eq(schema.bills.storeId, args.storeId));
+      const inUse = bills.filter((b) => !b.deleted && b.category.toLowerCase() === existing.name.toLowerCase()).length;
+      if (inUse > 0) throw new Error(`A categoria "${existing.name}" está em uso em ${inUse} conta(s). Troque a categoria dessas contas antes de excluir.`);
+      await db.delete(schema.billCategories).where(and(eq(schema.billCategories.id, args.id), eq(schema.billCategories.storeId, args.storeId)));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+  saveBillSupplier: defineAction({
+    description: "Cria ou renomeia um fornecedor das Contas a Pagar/Receber da loja. Renomear atualiza as contas que usam o nome antigo.",
+    request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), name: z.string().trim().min(1).max(80) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.billSuppliers).where(eq(schema.billSuppliers.storeId, args.storeId));
+      const dup = rows.find((r) => r.id !== args.id && r.name.toLowerCase() === args.name.toLowerCase());
+      if (dup) throw new Error(`Já existe o fornecedor "${dup.name}".`);
+      if (args.id) {
+        const existing = rows.find((r) => r.id === args.id);
+        if (!existing) throw new Error("Fornecedor não encontrado nesta loja.");
+        await db.update(schema.billSuppliers).set({ name: args.name }).where(and(eq(schema.billSuppliers.id, args.id), eq(schema.billSuppliers.storeId, args.storeId)));
+        const bills = await db.select().from(schema.bills).where(eq(schema.bills.storeId, args.storeId));
+        for (const b of bills.filter((b) => b.supplier.toLowerCase() === existing.name.toLowerCase())) {
+          await db.update(schema.bills).set({ supplier: args.name }).where(eq(schema.bills.id, b.id));
+        }
+        ctx.invalidateQueries(); return { id: args.id };
+      }
+      const [row] = await db.insert(schema.billSuppliers).values({ storeId: args.storeId, name: args.name }).returning();
+      if (!row) throw new Error("Não foi possível salvar o fornecedor.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  deleteBillSupplier: defineAction({
+    description: "Exclui um fornecedor das Contas a Pagar/Receber. Fornecedor em uso numa conta não exclui (renomeie ou troque o fornecedor das contas antes).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [existing] = await db.select().from(schema.billSuppliers).where(and(eq(schema.billSuppliers.id, args.id), eq(schema.billSuppliers.storeId, args.storeId)));
+      if (!existing) throw new Error("Fornecedor não encontrado nesta loja.");
+      const bills = await db.select().from(schema.bills).where(eq(schema.bills.storeId, args.storeId));
+      const inUse = bills.filter((b) => !b.deleted && b.supplier.toLowerCase() === existing.name.toLowerCase()).length;
+      if (inUse > 0) throw new Error(`O fornecedor "${existing.name}" está em uso em ${inUse} conta(s). Troque o fornecedor dessas contas antes de excluir.`);
+      await db.delete(schema.billSuppliers).where(and(eq(schema.billSuppliers.id, args.id), eq(schema.billSuppliers.storeId, args.storeId)));
       ctx.invalidateQueries(); return { ok: true };
     },
   }),

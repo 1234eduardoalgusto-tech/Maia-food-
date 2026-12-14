@@ -991,6 +991,56 @@ await check("relatórios: menu detalhado, visitantes, auditoria item/pagamento, 
   return "visitantes 2 (dedupe), auditoria item/pagamento sem PIX, DRE, cliente/fidelidade, bairro Centro, agendado, cupom, fiado, matéria-prima 600 ok";
 });
 
+await check("contas a pagar/receber: categorias/fornecedores CRUD, baixar, excluir/restaurar", async () => {
+  const loja = await call("createStore", { name: "Loja Contas Teste", email: `contas-${stamp}@exemplo.com`, taxId: "99900022233", whatsapp: `43944${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const now = new Date();
+  const due = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-10`;
+  // categoria/fornecedor digitados na conta entram no cadastro
+  const bill = await call("saveBill", { storeId: loja.id, kind: "pagar", description: "Pães da semana", category: "Insumos", supplier: "Padaria Central", amountCents: 45000, dueDate: due, paid: false, paymentMethod: "Pix" });
+  const rec = await call("saveBill", { storeId: loja.id, kind: "receber", description: "Evento empresa", category: "Eventos", amountCents: 80000, dueDate: due, paid: false, paymentMethod: "Boleto" });
+  let d = await call("listBills", { storeId: loja.id, includeDeleted: false });
+  const catInsumos = d.categories.find((c) => c.name === "Insumos");
+  const supPadaria = d.suppliers.find((c) => c.name === "Padaria Central");
+  if (!catInsumos || catInsumos.billCount !== 1 || !supPadaria || supPadaria.billCount !== 1) throw new Error(`cadastro automático: ${JSON.stringify([d.categories, d.suppliers])}`);
+  if (!d.paymentMethods.includes("Pix") || !d.paymentMethods.includes("Boleto")) throw new Error(`formas de pagamento: ${JSON.stringify(d.paymentMethods)}`);
+  // CRUD direto + duplicado recusado
+  const catNova = await call("saveBillCategory", { storeId: loja.id, name: "Energia" });
+  const dupErr = await callExpectError("saveBillCategory", { storeId: loja.id, name: "energia" });
+  if (!/Já existe/.test(dupErr)) throw new Error(`duplicado: ${dupErr}`);
+  const supNovo = await call("saveBillSupplier", { storeId: loja.id, name: "Mercado Bom" });
+  // renomear propaga para as contas
+  await call("saveBillCategory", { id: catInsumos.id, storeId: loja.id, name: "Insumos e descartáveis" });
+  await call("saveBillSupplier", { id: supPadaria.id, storeId: loja.id, name: "Padaria Central LTDA" });
+  d = await call("listBills", { storeId: loja.id, includeDeleted: false });
+  const b1 = d.bills.find((b) => b.id === bill.id);
+  if (b1.category !== "Insumos e descartáveis" || b1.supplier !== "Padaria Central LTDA") throw new Error(`renomear não propagou: ${JSON.stringify(b1)}`);
+  // excluir em uso recusa; sem uso exclui
+  const inUseErr = await callExpectError("deleteBillCategory", { id: catInsumos.id, storeId: loja.id });
+  if (!/em uso/.test(inUseErr)) throw new Error(`excluir em uso: ${inUseErr}`);
+  await call("deleteBillCategory", { id: catNova.id, storeId: loja.id });
+  await call("deleteBillSupplier", { id: supNovo.id, storeId: loja.id });
+  // baixar grava data; reabrir limpa
+  await call("saveBill", { id: bill.id, storeId: loja.id, kind: "pagar", description: b1.description, category: b1.category, supplier: b1.supplier, amountCents: b1.amountCents, dueDate: b1.dueDate, paid: true, paymentMethod: b1.paymentMethod });
+  d = await call("listBills", { storeId: loja.id, includeDeleted: false });
+  const baixada = d.bills.find((b) => b.id === bill.id);
+  if (!baixada.paid || !baixada.paidAt) throw new Error(`baixa sem data: ${JSON.stringify(baixada)}`);
+  await call("saveBill", { id: bill.id, storeId: loja.id, kind: "pagar", description: b1.description, category: b1.category, supplier: b1.supplier, amountCents: b1.amountCents, dueDate: b1.dueDate, paid: false, paymentMethod: b1.paymentMethod });
+  // excluir some da lista normal, aparece em excluídas e restaura; outra loja não mexe
+  await call("setBillDeleted", { id: rec.id, storeId: loja.id, deleted: true });
+  d = await call("listBills", { storeId: loja.id, includeDeleted: false });
+  if (d.bills.some((b) => b.id === rec.id)) throw new Error("excluída apareceu na lista normal");
+  d = await call("listBills", { storeId: loja.id, includeDeleted: true });
+  if (!d.bills.find((b) => b.id === rec.id)?.deleted) throw new Error("excluída não apareceu em Exibir excluídas");
+  const isoErr = await callExpectError("setBillDeleted", { id: rec.id, storeId: storeId, deleted: false });
+  if (!/não encontrada/.test(isoErr)) throw new Error(`isolamento: ${isoErr}`);
+  await call("setBillDeleted", { id: rec.id, storeId: loja.id, deleted: false });
+  d = await call("listBills", { storeId: loja.id, includeDeleted: false });
+  const restored = d.bills.find((b) => b.id === rec.id);
+  const reopened = d.bills.find((b) => b.id === bill.id);
+  if (!restored || restored.deleted || reopened.paid || reopened.paidAt) throw new Error(`restaurar/reabrir: ${JSON.stringify([restored, reopened])}`);
+  return "cadastro automático, CRUD, renomear propaga, em uso não exclui, baixa com data, excluir/restaurar e isolamento ok";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

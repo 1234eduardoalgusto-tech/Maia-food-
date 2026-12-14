@@ -330,6 +330,24 @@ export const bills = sqliteTable("bills", {
   paid: integer("paid", { mode: "boolean" }).notNull().default(false),
   deleted: integer("deleted", { mode: "boolean" }).notNull().default(false),
   paymentMethod: text("payment_method").notNull().default(""),
+  paidAt: text("paid_at").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Categorias e fornecedores das Contas a Pagar/Receber: cadastro próprio da
+// loja (criar/renomear/excluir). A conta guarda o nome; renomear aqui
+// atualiza as contas da loja que usam o nome antigo.
+export const billCategories = sqliteTable("bill_categories", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const billSuppliers = sqliteTable("bill_suppliers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 

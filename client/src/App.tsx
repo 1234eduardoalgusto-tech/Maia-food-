@@ -6971,58 +6971,273 @@ function MarketingTab({ store }: { storeId: number; store: Store }) {
 
 function ContasTab({ storeId }: { storeId: number }) {
   const qc = useQueryClient();
+  // Período padrão: mês atual inteiro, igual à referência (01 até o último dia).
+  const now = new Date();
+  const monthStart = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-01`;
+  const monthEnd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate()).padStart(2, "0")}`;
+  const [fStart, setFStart] = useState(monthStart);
+  const [fEnd, setFEnd] = useState(monthEnd);
+  const [fPay, setFPay] = useState("");
+  const [fCategory, setFCategory] = useState("");
+  const [fSupplier, setFSupplier] = useState("");
   const [showDeleted, setShowDeleted] = useState(false);
-  const q = useQuery({ queryKey: ["bills", storeId, showDeleted], queryFn: () => api.listBills({ storeId, includeDeleted: showDeleted }) });
-  const [desc, setDesc] = useState(""); const [kind, setKind] = useState<"pagar" | "receber">("pagar"); const [amount, setAmount] = useState(""); const [due, setDue] = useState(""); const [category, setCategory] = useState(""); const [supplier, setSupplier] = useState(""); const [payMethod, setPayMethod] = useState("");
-  const [fStart, setFStart] = useState(""); const [fEnd, setFEnd] = useState(""); const [fCategory, setFCategory] = useState(""); const [fSupplier, setFSupplier] = useState(""); const [fPay, setFPay] = useState("");
+  // Filtro só vale ao tocar em Gerar (igual à referência).
+  const [applied, setApplied] = useState({ start: monthStart, end: monthEnd, pay: "", category: "", supplier: "", showDeleted: false });
+  const q = useQuery({ queryKey: ["bills", storeId, applied.showDeleted], queryFn: () => api.listBills({ storeId, includeDeleted: applied.showDeleted }) });
   const [err, setErr] = useState("");
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [desc, setDesc] = useState(""); const [kind, setKind] = useState<"pagar" | "receber">("pagar"); const [amount, setAmount] = useState(""); const [due, setDue] = useState(""); const [category, setCategory] = useState(""); const [supplier, setSupplier] = useState(""); const [payMethod, setPayMethod] = useState(""); const [paidForm, setPaidForm] = useState(false);
+  const [editCats, setEditCats] = useState(false);
+  const [editSups, setEditSups] = useState(false);
+  const [newCat, setNewCat] = useState("");
+  const [newSup, setNewSup] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
   const inv = () => qc.invalidateQueries({ queryKey: ["bills", storeId] });
-  const save = useMutation({ mutationFn: async () => api.saveBill({ id: null, storeId, kind, description: desc.trim(), category: category.trim(), supplier: supplier.trim(), amountCents: parseBRL(amount) ?? 0, dueDate: due, paid: false, paymentMethod: payMethod.trim() }), onSuccess: () => { setDesc(""); setAmount(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar conta.") });
-  const togglePaid = useMutation({ mutationFn: async (b: { id: number; kind: "pagar" | "receber"; description: string; category: string; supplier: string; amountCents: number; dueDate: string; paid: boolean; paymentMethod: string }) => api.saveBill({ id: b.id, storeId, kind: b.kind, description: b.description, category: b.category, supplier: b.supplier, amountCents: b.amountCents, dueDate: b.dueDate, paid: !b.paid, paymentMethod: b.paymentMethod }), onSuccess: inv });
-  const del = useMutation({ mutationFn: async (a: { id: number; deleted: boolean }) => api.setBillDeleted(a), onSuccess: inv });
-  const all = q.data?.bills ?? [];
-  const filtered = all.filter((b) => (!fStart || (b.dueDate && b.dueDate >= fStart)) && (!fEnd || (b.dueDate && b.dueDate <= fEnd)) && (!fCategory || b.category.toLowerCase().includes(fCategory.toLowerCase())) && (!fSupplier || b.supplier.toLowerCase().includes(fSupplier.toLowerCase())) && (!fPay || b.paymentMethod.toLowerCase().includes(fPay.toLowerCase())));
-  const cats = [...new Set(all.map((b) => b.category).filter(Boolean))];
-  const sups = [...new Set(all.map((b) => b.supplier).filter(Boolean))];
-  const renderList = (k: "pagar" | "receber") => (
-    <div className="mt-3 space-y-2">{filtered.filter((b) => b.kind === k).map((b) => (
-      <article key={b.id} className={`flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 ${b.deleted ? "opacity-50" : ""}`}>
-        <strong>{b.description}</strong><span className="text-sm text-[var(--dim)]">{b.category}{b.supplier ? ` · ${b.supplier}` : ""}{b.dueDate ? ` · vence ${b.dueDate}` : ""}</span>
-        <strong className="font-display">{fmt(b.amountCents)}</strong>
-        <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${b.paid ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{b.paid ? "Pago" : "Em aberto"}</span>
-        <span className="ml-auto flex gap-2"><button type="button" onClick={() => togglePaid.mutate(b)} className={btnGhost}>{b.paid ? "Reabrir" : "Marcar pago"}</button>
-        <button type="button" onClick={() => del.mutate({ id: b.id, deleted: !b.deleted })} className={btnGhost}>{b.deleted ? "Restaurar" : "Excluir"}</button></span>
-      </article>))}
-      {filtered.filter((b) => b.kind === k).length === 0 && <p className="text-sm text-[var(--dim)]">Nenhuma conta neste filtro.</p>}
-    </div>
-  );
-  return (
-    <section className="mt-5">
-      <h3 className="font-display text-xl font-black">Contas a Pagar e Receber</h3>
-      <form className="mt-3 grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); setErr(""); if (!desc.trim()) { setErr("Descreva a conta."); return; } if ((parseBRL(amount) ?? 0) <= 0) { setErr("Digite um valor válido."); return; } save.mutate(); }}>
-        <div><label htmlFor="bill-desc" className={labelCls}>Nova conta — descrição *</label><input id="bill-desc" {...FIELDS.saveBill.description} className={inputCls} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Ex.: Aluguel, Fornecedor de pães" /></div>
-        <div><label htmlFor="bill-kind" className={labelCls}>Tipo</label><select id="bill-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}><option value="pagar">A pagar</option><option value="receber">A receber</option></select></div>
-        <div><label htmlFor="bill-amount" className={labelCls}>Valor (R$) *</label><input id="bill-amount" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0,00" /></div>
-        <div><label htmlFor="bill-due" className={labelCls}>Vencimento</label><input id="bill-due" type="date" className={inputCls} value={due} onChange={(e) => setDue(e.target.value)} /></div>
-        <div><label htmlFor="bill-cat" className={labelCls}>Categoria</label><input id="bill-cat" {...FIELDS.saveBill.category} className={inputCls} value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Ex.: Insumos" list="bill-cats" /><datalist id="bill-cats">{cats.map((c) => <option key={c} value={c} />)}</datalist></div>
-        <div><label htmlFor="bill-sup" className={labelCls}>Fornecedor</label><input id="bill-sup" {...FIELDS.saveBill.supplier} className={inputCls} value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Nome do fornecedor" list="bill-sups" /><datalist id="bill-sups">{sups.map((s) => <option key={s} value={s} />)}</datalist></div>
-        <div><label htmlFor="bill-pay" className={labelCls}>Forma de pagamento</label><input id="bill-pay" {...FIELDS.saveBill.paymentMethod} className={inputCls} value={payMethod} onChange={(e) => setPayMethod(e.target.value)} placeholder="Pix, boleto…" /></div>
-        <button type="submit" disabled={save.isPending} className={`${btnPrimary} sm:col-span-2`}>Criar nova conta</button>
-        {err && <p role="alert" className="text-sm font-semibold text-red-600 sm:col-span-3">{err}</p>}
-        <p className="text-xs text-[var(--dim)] sm:col-span-3">Categorias e fornecedores são criados ao digitar em uma conta nova e ficam sugeridos aqui para as próximas (editar = usar o mesmo nome).</p>
-      </form>
-      <div className="mt-4 grid gap-3 rounded-2xl bg-[var(--surface-alt)] p-4 sm:grid-cols-5">
-        <div><label htmlFor="bf-start" className={labelCls}>Período início</label><input id="bf-start" type="date" className={inputCls} value={fStart} onChange={(e) => setFStart(e.target.value)} /></div>
-        <div><label htmlFor="bf-end" className={labelCls}>Período fim</label><input id="bf-end" type="date" className={inputCls} value={fEnd} onChange={(e) => setFEnd(e.target.value)} /></div>
-        <div><label htmlFor="bf-cat" className={labelCls}>Categoria</label><input id="bf-cat" className={inputCls} value={fCategory} onChange={(e) => setFCategory(e.target.value)} /></div>
-        <div><label htmlFor="bf-sup" className={labelCls}>Fornecedor</label><input id="bf-sup" className={inputCls} value={fSupplier} onChange={(e) => setFSupplier(e.target.value)} /></div>
-        <div><label htmlFor="bf-pay" className={labelCls}>Pagamento</label><input id="bf-pay" className={inputCls} value={fPay} onChange={(e) => setFPay(e.target.value)} /></div>
-        <label className="flex items-center gap-2 text-sm font-semibold sm:col-span-5"><input type="checkbox" checked={showDeleted} onChange={(e) => setShowDeleted(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Exibir contas excluídas</label>
+  const onErr = (e: unknown) => setErr(e instanceof Error ? e.message : "Não foi possível salvar. Tente de novo.");
+  const save = useMutation({
+    mutationFn: async () => api.saveBill({ id: editingId, storeId, kind, description: desc.trim(), category: category.trim(), supplier: supplier.trim(), amountCents: parseBRL(amount) ?? 0, dueDate: due, paid: paidForm, paymentMethod: payMethod.trim() }),
+    onSuccess: () => { setShowForm(false); setEditingId(null); setDesc(""); setAmount(""); setPaidForm(false); inv(); },
+    onError: onErr,
+  });
+  type Bill = { id: number; kind: "pagar" | "receber"; description: string; category: string; supplier: string; amountCents: number; dueDate: string; paid: boolean; paidAt: string; deleted: boolean; paymentMethod: string };
+  const togglePaid = useMutation({
+    mutationFn: async (b: Bill) => api.saveBill({ id: b.id, storeId, kind: b.kind, description: b.description, category: b.category, supplier: b.supplier, amountCents: b.amountCents, dueDate: b.dueDate, paid: !b.paid, paymentMethod: b.paymentMethod }),
+    onSuccess: inv, onError: onErr,
+  });
+  const del = useMutation({ mutationFn: async (a: { id: number; deleted: boolean }) => api.setBillDeleted({ ...a, storeId }), onSuccess: inv, onError: onErr });
+  const saveCat = useMutation({ mutationFn: async (a: { id: number | null; name: string }) => api.saveBillCategory({ ...a, storeId }), onSuccess: () => { setNewCat(""); inv(); }, onError: onErr });
+  const delCat = useMutation({ mutationFn: async (id: number) => api.deleteBillCategory({ id, storeId }), onSuccess: inv, onError: onErr });
+  const saveSup = useMutation({ mutationFn: async (a: { id: number | null; name: string }) => api.saveBillSupplier({ ...a, storeId }), onSuccess: () => { setNewSup(""); inv(); }, onError: onErr });
+  const delSup = useMutation({ mutationFn: async (id: number) => api.deleteBillSupplier({ id, storeId }), onSuccess: inv, onError: onErr });
+
+  const all: Bill[] = q.data?.bills ?? [];
+  const categories = q.data?.categories ?? [];
+  const suppliers = q.data?.suppliers ?? [];
+  const paymentMethods = q.data?.paymentMethods ?? [];
+  const filtered = all.filter((b) =>
+    (!applied.start || (b.dueDate && b.dueDate >= applied.start)) &&
+    (!applied.end || (b.dueDate && b.dueDate <= applied.end)) &&
+    (!applied.category || b.category.toLowerCase() === applied.category.toLowerCase()) &&
+    (!applied.supplier || b.supplier.toLowerCase() === applied.supplier.toLowerCase()) &&
+    (!applied.pay || b.paymentMethod.toLowerCase() === applied.pay.toLowerCase()));
+  const pending = fStart !== applied.start || fEnd !== applied.end || fPay !== applied.pay || fCategory !== applied.category || fSupplier !== applied.supplier || showDeleted !== applied.showDeleted;
+  const todayIso = new Date().toISOString().slice(0, 10);
+  const fmtDate = (d: string) => d ? d.split("-").reverse().join("/") : "sem vencimento";
+  const totals = (k: "pagar" | "receber") => {
+    const rows = filtered.filter((b) => b.kind === k && !b.deleted);
+    return {
+      count: rows.length,
+      open: rows.filter((b) => !b.paid).reduce((s, b) => s + b.amountCents, 0),
+      paid: rows.filter((b) => b.paid).reduce((s, b) => s + b.amountCents, 0),
+      total: rows.reduce((s, b) => s + b.amountCents, 0),
+    };
+  };
+  const startNew = () => {
+    setEditingId(null); setDesc(""); setKind("pagar"); setAmount(""); setDue(""); setCategory(""); setSupplier(""); setPayMethod(""); setPaidForm(false); setErr("");
+    setShowForm(true);
+  };
+  const startEdit = (b: Bill) => {
+    setEditingId(b.id); setDesc(b.description); setKind(b.kind); setAmount((b.amountCents / 100).toFixed(2).replace(".", ",")); setDue(b.dueDate);
+    setCategory(b.category); setSupplier(b.supplier); setPayMethod(b.paymentMethod); setPaidForm(b.paid); setErr("");
+    setShowForm(true);
+  };
+  const cardCls = "rounded-3xl bg-[var(--surface-alt)] p-4";
+  const innerCls = "rounded-2xl bg-[var(--surface)] p-3";
+  const selectCls = "w-full rounded-xl border-2 border-teal-700 bg-[var(--surface)] px-3 py-3 text-center font-display font-bold text-teal-800 outline-none";
+  const navyBtn = "w-full rounded-xl bg-[#24425e] px-4 py-3.5 font-display text-base font-bold text-white disabled:opacity-50";
+  const grayBtn = "flex-1 rounded-xl bg-[#7a7a7a] px-3 py-3 font-display font-bold text-white";
+
+  const renderEditor = (which: "cat" | "sup") => {
+    const items = which === "cat" ? categories : suppliers;
+    const noun = which === "cat" ? "categoria" : "fornecedor";
+    const newValue = which === "cat" ? newCat : newSup;
+    const setNewValue = which === "cat" ? setNewCat : setNewSup;
+    const saveMut = which === "cat" ? saveCat : saveSup;
+    const delMut = which === "cat" ? delCat : delSup;
+    return (
+      <div className={`${innerCls} mt-3`}>
+        <p className="font-display font-black">{which === "cat" ? "Categorias cadastradas" : "Fornecedores cadastrados"}</p>
+        <p className="mt-0.5 text-xs text-[var(--dim)]">Renomear atualiza as contas que usam o nome antigo. {which === "cat" ? "Categoria" : "Fornecedor"} em uso numa conta não exclui.</p>
+        <div className="mt-2 space-y-2">
+          {items.map((it) => {
+            const key = `${which}-${it.id}`;
+            const value = drafts[key] ?? it.name;
+            return (
+              <div key={it.id} className="flex flex-wrap items-center gap-2">
+                <input aria-label={`Nome do ${noun} ${it.name}`} className={`${inputCls} min-w-40 flex-1`} value={value} onChange={(e) => setDrafts((d) => ({ ...d, [key]: e.target.value }))} />
+                <span className="text-xs text-[var(--dim)]">{it.billCount} conta(s)</span>
+                <button type="button" className={btnGhost} disabled={saveMut.isPending || !value.trim() || value.trim() === it.name} onClick={() => { setErr(""); saveMut.mutate({ id: it.id, name: value.trim() }); }}>Salvar</button>
+                <button type="button" className={btnGhost} disabled={delMut.isPending} onClick={() => { setErr(""); delMut.mutate(it.id); }}>Excluir</button>
+              </div>
+            );
+          })}
+          {items.length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum {noun} cadastrado ainda.</p>}
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <input aria-label={`Novo ${noun}`} className={`${inputCls} min-w-40 flex-1`} value={newValue} onChange={(e) => setNewValue(e.target.value)} placeholder={which === "cat" ? "Ex.: Insumos, Aluguel, Energia" : "Nome do fornecedor"} />
+          <button type="button" className={btnPrimary} disabled={saveMut.isPending || !newValue.trim()} onClick={() => { setErr(""); saveMut.mutate({ id: null, name: newValue.trim() }); }}>Adicionar</button>
+        </div>
       </div>
-      <h4 className="mt-5 font-display text-lg font-black">Contas a pagar — total em aberto {fmt(filtered.filter((b) => b.kind === "pagar" && !b.paid && !b.deleted).reduce((s, b) => s + b.amountCents, 0))}</h4>
-      {renderList("pagar")}
-      <h4 className="mt-5 font-display text-lg font-black">Contas a receber — total em aberto {fmt(filtered.filter((b) => b.kind === "receber" && !b.paid && !b.deleted).reduce((s, b) => s + b.amountCents, 0))}</h4>
-      {renderList("receber")}
+    );
+  };
+
+  const renderList = (k: "pagar" | "receber", title: string) => {
+    const rows = filtered.filter((b) => b.kind === k);
+    const t = totals(k);
+    return (
+      <section className={cardCls} aria-label={title}>
+        <h4 className="text-center font-display text-2xl font-black">{title}</h4>
+        <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
+          <div className={innerCls}><dt className="text-xs font-bold text-[var(--dim)]">Em aberto</dt><dd className="font-display font-black">{fmt(t.open)}</dd></div>
+          <div className={innerCls}><dt className="text-xs font-bold text-[var(--dim)]">Baixado</dt><dd className="font-display font-black">{fmt(t.paid)}</dd></div>
+          <div className={innerCls}><dt className="text-xs font-bold text-[var(--dim)]">Total ({t.count})</dt><dd className="font-display font-black">{fmt(t.total)}</dd></div>
+        </dl>
+        <div className="mt-3 space-y-2">
+          {rows.map((b) => {
+            const overdue = !b.paid && !b.deleted && b.dueDate && b.dueDate < todayIso;
+            return (
+              <article key={b.id} className={`${innerCls} ${b.deleted ? "opacity-55" : ""}`}>
+                <div className="flex flex-wrap items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <strong className="font-display">{b.description}</strong>
+                    <p className="text-sm text-[var(--dim)]">
+                      {[b.category, b.supplier].filter(Boolean).join(" · ") || "Sem categoria/fornecedor"}
+                      {" · "}vence {fmtDate(b.dueDate)}
+                      {b.paymentMethod ? ` · ${b.paymentMethod}` : ""}
+                      {b.paid && b.paidAt ? ` · baixada em ${fmtDate(b.paidAt)}` : ""}
+                    </p>
+                  </div>
+                  <strong className="font-display text-lg font-black">{fmt(b.amountCents)}</strong>
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${b.deleted ? "bg-slate-200 text-slate-700" : b.paid ? "bg-emerald-100 text-emerald-800" : overdue ? "bg-red-100 text-red-800" : "bg-amber-100 text-amber-800"}`}>
+                    {b.deleted ? "Excluída" : b.paid ? "Baixada" : overdue ? "Vencida" : "Em aberto"}
+                  </span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {!b.deleted && (
+                    <button type="button" className={b.paid ? btnGhost : btnPrimary} disabled={togglePaid.isPending} onClick={() => { setErr(""); togglePaid.mutate(b); }}>
+                      {b.paid ? "Reabrir" : k === "pagar" ? "Baixar / Pagar" : "Baixar / Receber"}
+                    </button>
+                  )}
+                  {!b.deleted && <button type="button" className={btnGhost} onClick={() => startEdit(b)}>Editar</button>}
+                  <button type="button" className={btnGhost} disabled={del.isPending} onClick={() => { setErr(""); del.mutate({ id: b.id, deleted: !b.deleted }); }}>
+                    {b.deleted ? "Restaurar" : "Excluir"}
+                  </button>
+                </div>
+              </article>
+            );
+          })}
+          {rows.length === 0 && (
+            <div className="py-6 text-center text-[var(--dim)]">
+              <Menu size={28} className="mx-auto" aria-hidden />
+              <p className="mt-1 font-semibold">Lista vazia</p>
+              <p className="text-sm">Nenhuma conta neste período/filtro. Ajuste as datas e toque em Gerar.</p>
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  };
+
+  return (
+    <section className="mt-5 max-w-3xl space-y-4">
+      <div className={cardCls}>
+        <div className="space-y-4">
+          <div>
+            <label htmlFor="bf-start" className="font-display text-lg font-black">Data início</label>
+            <div className={`${innerCls} mt-1`}>
+              <span className="font-display font-black">Data</span>
+              <input id="bf-start" type="date" className={`${inputCls} mt-1`} value={fStart} onChange={(e) => setFStart(e.target.value)} />
+            </div>
+          </div>
+          <div>
+            <label htmlFor="bf-end" className="font-display text-lg font-black">Data fim</label>
+            <div className={`${innerCls} mt-1`}>
+              <span className="font-display font-black">Data</span>
+              <input id="bf-end" type="date" className={`${inputCls} mt-1`} value={fEnd} onChange={(e) => setFEnd(e.target.value)} />
+            </div>
+          </div>
+          <button type="button" className={navyBtn} onClick={() => { setErr(""); if (fStart && fEnd && fStart > fEnd) { setErr("A data início está depois da data fim."); return; } setApplied({ start: fStart, end: fEnd, pay: fPay, category: fCategory, supplier: fSupplier, showDeleted }); }}>
+            Gerar
+          </button>
+          {pending && <p className="text-center text-sm font-semibold text-amber-700">Filtro alterado — toque em Gerar para aplicar.</p>}
+          <div className={innerCls}>
+            <p className="font-display text-lg font-black">Opções</p>
+            <div className="mt-2 flex items-center justify-between gap-3 border-t border-[var(--border)] pt-3">
+              <span className="font-display font-bold">Exibir excluídas</span>
+              <button type="button" role="switch" aria-checked={showDeleted} aria-label="Exibir excluídas" onClick={() => setShowDeleted(!showDeleted)} className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${showDeleted ? "bg-teal-600" : "bg-slate-300"}`}>
+                <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${showDeleted ? "left-7" : "left-1"}`} />
+              </button>
+            </div>
+          </div>
+          <div>
+            <label htmlFor="bf-pay" className="font-display text-lg font-black">Filtro por Pagamento</label>
+            <div className={`${innerCls} mt-1`}>
+              <select id="bf-pay" className={selectCls} value={fPay} onChange={(e) => setFPay(e.target.value)}>
+                <option value="">Selecionar opção</option>
+                {paymentMethods.map((m) => <option key={m} value={m}>{m}</option>)}
+              </select>
+              {paymentMethods.length === 0 && <p className="mt-1 text-center text-sm text-[var(--dim)]">Sem opções disponíveis — lance uma conta com forma de pagamento.</p>}
+            </div>
+          </div>
+          <div>
+            <label htmlFor="bf-cat" className="font-display text-lg font-black">Filtro por Categoria</label>
+            <div className={`${innerCls} mt-1`}>
+              {categories.length === 0 && <p className="mb-2 text-center text-[var(--dim)]">Sem opções disponíveis</p>}
+              <select id="bf-cat" className={selectCls} value={fCategory} onChange={(e) => setFCategory(e.target.value)}>
+                <option value="">Selecionar opção</option>
+                {categories.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+              </select>
+            </div>
+          </div>
+          <div>
+            <label htmlFor="bf-sup" className="font-display text-lg font-black">Filtro por Fornecedor</label>
+            <div className={`${innerCls} mt-1`}>
+              {suppliers.length === 0 && <p className="mb-2 text-center text-[var(--dim)]">Sem opções disponíveis</p>}
+              <select id="bf-sup" className={selectCls} value={fSupplier} onChange={(e) => setFSupplier(e.target.value)}>
+                <option value="">Selecionar opção</option>
+                {suppliers.map((s) => <option key={s.id} value={s.name}>{s.name}</option>)}
+              </select>
+            </div>
+          </div>
+          <div className="flex gap-2">
+            <button type="button" className={grayBtn} aria-expanded={editCats} onClick={() => { setEditCats(!editCats); setEditSups(false); }}>Editar categorias</button>
+            <button type="button" className={grayBtn} aria-expanded={editSups} onClick={() => { setEditSups(!editSups); setEditCats(false); }}>Editar fornecedores</button>
+          </div>
+          {editCats && renderEditor("cat")}
+          {editSups && renderEditor("sup")}
+          <button type="button" className={navyBtn} onClick={startNew}>Criar Nova Conta</button>
+          {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}
+          {q.isPending && <p className="text-sm text-[var(--dim)]">Carregando contas…</p>}
+        </div>
+      </div>
+
+      {showForm && (
+        <form className={cardCls} onSubmit={(e) => { e.preventDefault(); setErr(""); if (!desc.trim()) { setErr("Descreva a conta."); return; } if ((parseBRL(amount) ?? 0) <= 0) { setErr("Digite um valor válido."); return; } save.mutate(); }}>
+          <h4 className="font-display text-xl font-black">{editingId ? "Editar conta" : "Criar Nova Conta"}</h4>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <div className="sm:col-span-2"><label htmlFor="bill-desc" className={labelCls}>Descrição *</label><input id="bill-desc" {...FIELDS.saveBill.description} className={inputCls} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="Ex.: Aluguel, Fornecedor de pães" /></div>
+            <div><label htmlFor="bill-kind" className={labelCls}>Tipo</label><select id="bill-kind" className={inputCls} value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}><option value="pagar">Contas a Pagar</option><option value="receber">Contas a Receber</option></select></div>
+            <div><label htmlFor="bill-amount" className={labelCls}>Valor (R$) *</label><input id="bill-amount" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} inputMode="decimal" placeholder="0,00" /></div>
+            <div><label htmlFor="bill-due" className={labelCls}>Vencimento</label><input id="bill-due" type="date" className={inputCls} value={due} onChange={(e) => setDue(e.target.value)} /></div>
+            <div><label htmlFor="bill-pay" className={labelCls}>Forma de pagamento</label><input id="bill-pay" {...FIELDS.saveBill.paymentMethod} className={inputCls} value={payMethod} onChange={(e) => setPayMethod(e.target.value)} placeholder="Pix, boleto, cartão…" list="bill-pays" /><datalist id="bill-pays">{paymentMethods.map((m) => <option key={m} value={m} />)}</datalist></div>
+            <div><label htmlFor="bill-cat" className={labelCls}>Categoria</label><input id="bill-cat" {...FIELDS.saveBill.category} className={inputCls} value={category} onChange={(e) => setCategory(e.target.value)} placeholder="Digite ou escolha" list="bill-cats" /><datalist id="bill-cats">{categories.map((c) => <option key={c.id} value={c.name} />)}</datalist></div>
+            <div><label htmlFor="bill-sup" className={labelCls}>Fornecedor</label><input id="bill-sup" {...FIELDS.saveBill.supplier} className={inputCls} value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Digite ou escolha" list="bill-sups" /><datalist id="bill-sups">{suppliers.map((s) => <option key={s.id} value={s.name} />)}</datalist></div>
+            <label className="flex items-center gap-2 text-sm font-semibold sm:col-span-2"><input type="checkbox" checked={paidForm} onChange={(e) => setPaidForm(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Já baixada ({kind === "pagar" ? "paga" : "recebida"})</label>
+          </div>
+          <p className="mt-2 text-xs text-[var(--dim)]">Categoria/fornecedor novos digitados aqui entram no cadastro da loja e aparecem nos filtros.</p>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="submit" disabled={save.isPending} className={btnPrimary}>{editingId ? "Salvar conta" : "Criar Nova Conta"}</button>
+            <button type="button" className={btnGhost} onClick={() => { setShowForm(false); setEditingId(null); }}>Cancelar</button>
+          </div>
+        </form>
+      )}
+
+      <p className="text-center text-sm font-semibold text-[var(--dim)]">
+        Saldo em aberto no período: <strong className="text-[var(--text)]">{fmt(totals("receber").open - totals("pagar").open)}</strong> (a receber − a pagar)
+      </p>
+      {renderList("pagar", "Contas a Pagar")}
+      {renderList("receber", "Contas a Receber")}
     </section>
   );
 }
