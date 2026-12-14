@@ -278,6 +278,9 @@ type PixCharge = { chargeId: string; pixCode: string; pixQrCode: string };
 async function createProviderPixCharge(args: {
   amountCents: number; description: string; externalReference: string; dueDate: string;
   payerName: string; payerEmail: string; payerTaxId: string;
+  // Pix do cliente: cobra com o token OAuth do LOJISTA (dinheiro direto na
+  // conta dele) e validade curta. Mensalidade segue com a chave da plataforma.
+  accessToken?: string; expiresAt?: Date;
 }): Promise<PixCharge> {
   const provider = paymentProvider();
   const amount = Math.round(args.amountCents) / 100;
@@ -300,9 +303,11 @@ async function createProviderPixCharge(args: {
     const pix = extractMercadoPagoOrderPix(order);
     return { chargeId: order.id, pixCode: pix.qrCode, pixQrCode: pix.qrCode };
   }
-  if (!provider.configured) throw new Error("Provedor de pagamento não configurado no servidor.");
-  const key = paymentApiKey();
-  if (provider.name === "mercadopago") {
+  if (!provider.configured && !args.accessToken) throw new Error("Provedor de pagamento não configurado no servidor.");
+  const key = args.accessToken || paymentApiKey();
+  // Com token do lojista a cobrança é sempre Mercado Pago (OAuth), mesmo
+  // se o provedor da mensalidade da plataforma for outro/manual.
+  if (provider.name === "mercadopago" || args.accessToken) {
     // Checkout Transparente / API de Orders (a API de Payments será
     // descontinuada): POST /v1/orders, type=online, processamento
     // automático, Pix como payment_method { id: "pix", type:
@@ -311,8 +316,8 @@ async function createProviderPixCharge(args: {
     // Notificação NÃO vai no corpo: o webhook (tópico "order") é
     // configurado no painel de desenvolvedores do Mercado Pago.
     const amountStr = amount.toFixed(2);
-    const expiration = new Date(`${args.dueDate}T23:59:59-03:00`);
-    if (!Number.isNaN(expiration.getTime())) expiration.setDate(expiration.getDate() + 60);
+    const expiration = args.expiresAt ?? new Date(`${args.dueDate}T23:59:59-03:00`);
+    if (!args.expiresAt && !Number.isNaN(expiration.getTime())) expiration.setDate(expiration.getDate() + 60);
     const res = await fetch("https://api.mercadopago.com/v1/orders", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "x-idempotency-key": args.externalReference },
@@ -396,11 +401,18 @@ export function mercadoPagoOrderState(order: any): ProviderChargeState {
 }
 
 /** Consulta a cobrança no provedor (não confia só no payload do webhook). */
-async function providerChargeState(chargeId: string): Promise<ProviderChargeState> {
+async function providerChargeState(chargeId: string, accessToken = ""): Promise<ProviderChargeState> {
   const provider = paymentProvider();
   if (provider.name === "stub") {
     const order = stubOrders().get(chargeId);
     return order ? mercadoPagoOrderState(order) : "unknown";
+  }
+  // Cobrança do pedido do cliente é consultada com o token do lojista
+  // (a order é da conta dele); a da mensalidade, com a chave da plataforma.
+  if (accessToken) {
+    const res = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(chargeId)}`, { headers: { authorization: `Bearer ${accessToken}` } });
+    const body: any = await res.json().catch(() => ({}));
+    return res.ok ? mercadoPagoOrderState(body) : "unknown";
   }
   if (!provider.configured) return "unknown";
   const key = paymentApiKey();
@@ -418,6 +430,276 @@ async function providerChargeState(chargeId: string): Promise<ProviderChargeStat
   if (st === "OVERDUE") return "expired";
   if (["REFUNDED", "DELETED", "CHARGEBACK_REQUESTED"].includes(st)) return "failed";
   return "pending";
+}
+
+
+/* ------------- Pix automático do cliente (Mercado Pago por loja) -------------
+   Decisão do Eduardo (2026-12-14): SÓ Pix automático no checkout — cartão
+   online NÃO entra, continua na maquininha na entrega/retirada. Cada
+   lojista conecta a PRÓPRIA conta do Mercado Pago sozinho, pelo botão
+   "Conectar Mercado Pago" (OAuth authorization code, sem colar chave e
+   sem o dono da plataforma aceitar/confirmar nada); o dinheiro do cliente
+   cai direto na conta do lojista — o MaiaFood não segura nada, e a
+   mensalidade continua separada, do jeito que já era.
+   Pedido pago no Pix automático nasce "aguardando_pagamento": não aparece
+   no painel, não toca sirene, não imprime e não conta como venda. Só
+   libera (vira "novo", ou "preparando" com aceite automático) depois que
+   o pagamento é confirmado no Mercado Pago (webhook tópico order da
+   aplicação da plataforma e/ou consulta na tela de acompanhamento).
+   Não pagou em 15 minutos: expira, cancela e devolve estoque/cupom/
+   cashback. Loja sem Mercado Pago conectado segue com o Pix manual de
+   antes (chave da loja), sem fingir automação.
+   Credenciais da APLICAÇÃO da plataforma (uma vez só, no servidor):
+     MERCADOPAGO_CLIENT_ID=<App ID da aplicação>
+     MERCADOPAGO_CLIENT_SECRET=<Client Secret da aplicação>
+     MERCADOPAGO_REDIRECT_URI=https://maiafood.com.br/oauth/mercadopago/callback
+       (opcional: sem ela, usa PUBLIC_BASE_URL + /oauth/mercadopago/callback;
+        a mesma URL precisa estar cadastrada em "Redirect URLs" da
+        aplicação no painel de desenvolvedores do Mercado Pago)
+   O webhook é o mesmo da mensalidade (tópico order ->
+   /webhooks/pagamento, assinatura com PAYMENT_WEBHOOK_SECRET): a cobrança
+   do pedido é reconhecida pelo payment_charge_id e confirmada consultando
+   a order com o token do lojista — nunca só pelo payload.
+   Tokens do lojista ficam só no servidor (banco), nunca voltam para a
+   tela; access token dura ~180 dias e é renovado sozinho com o refresh
+   token (que rotaciona a cada renovação) antes de vencer. */
+
+export const ORDER_PIX_EXPIRY_MINUTES = 15;
+
+export function mercadoPagoPlatformConfig(): { clientId: string; clientSecret: string; redirectUri: string; configured: boolean; stub: boolean } {
+  const clientId = envVar("MERCADOPAGO_CLIENT_ID") || envVar("MP_CLIENT_ID");
+  const clientSecret = envVar("MERCADOPAGO_CLIENT_SECRET") || envVar("MP_CLIENT_SECRET");
+  const base = (envVar("PUBLIC_BASE_URL") || "https://maiafood.com.br").replace(/\/$/, "");
+  const redirectUri = envVar("MERCADOPAGO_REDIRECT_URI") || envVar("MP_REDIRECT_URI") || `${base}/oauth/mercadopago/callback`;
+  return { clientId, clientSecret, redirectUri, configured: Boolean(clientId && clientSecret), stub: paymentProvider().name === "stub" };
+}
+
+async function hmacHex(key: string, message: string): Promise<string> {
+  const k = await crypto.subtle.importKey("raw", new TextEncoder().encode(key), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", k, new TextEncoder().encode(message));
+  return [...new Uint8Array(sig)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+function sameText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return diff === 0;
+}
+
+/** State do OAuth: loja + validade curta, assinado — o retorno do Mercado
+ *  Pago só conecta a loja que pediu a conexão, sem dado sensível na URL. */
+export async function mercadoPagoOAuthState(storeId: number): Promise<string> {
+  const cfg = mercadoPagoPlatformConfig();
+  const exp = Date.now() + 15 * 60 * 1000;
+  const nonce = Math.random().toString(36).slice(2, 10);
+  const payload = `${storeId}.${exp}.${nonce}`;
+  const sig = await hmacHex(cfg.clientSecret || envVar("PAYMENT_WEBHOOK_SECRET") || "maiafood-stub", `maia-mp-oauth:v1:${payload}`);
+  return `v1.${payload}.${sig}`;
+}
+export async function mercadoPagoStoreIdFromState(state: string): Promise<number | null> {
+  const parts = state.trim().split(".");
+  if (parts.length !== 5 || parts[0] !== "v1") return null;
+  const storeId = Number(parts[1]); const exp = Number(parts[2]);
+  if (!Number.isInteger(storeId) || storeId <= 0 || !Number.isFinite(exp) || exp < Date.now()) return null;
+  const cfg = mercadoPagoPlatformConfig();
+  const expected = await hmacHex(cfg.clientSecret || envVar("PAYMENT_WEBHOOK_SECRET") || "maiafood-stub", `maia-mp-oauth:v1:${parts[1]}.${parts[2]}.${parts[3]}`);
+  return sameText(expected, parts[4] ?? "") ? storeId : null;
+}
+
+export async function mercadoPagoAuthorizationUrl(storeId: number): Promise<string> {
+  const cfg = mercadoPagoPlatformConfig();
+  const url = new URL("https://auth.mercadopago.com/authorization");
+  url.searchParams.set("client_id", cfg.clientId);
+  url.searchParams.set("response_type", "code");
+  url.searchParams.set("platform_id", "mp");
+  url.searchParams.set("state", await mercadoPagoOAuthState(storeId));
+  url.searchParams.set("redirect_uri", cfg.redirectUri);
+  return url.toString();
+}
+
+type MpTokenResponse = { accessToken: string; refreshToken: string; userId: string; expiresAt: Date | null };
+async function mercadoPagoTokenRequest(body: Record<string, string>): Promise<MpTokenResponse> {
+  const cfg = mercadoPagoPlatformConfig();
+  if (cfg.stub) {
+    return { accessToken: "stub-seller-token", refreshToken: "stub-seller-refresh", userId: "stub-seller", expiresAt: new Date(Date.now() + 180 * 24 * 60 * 60 * 1000) };
+  }
+  const res = await fetch("https://api.mercadopago.com/oauth/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_id: cfg.clientId, client_secret: cfg.clientSecret, ...body }),
+  });
+  const data: any = await res.json().catch(() => ({}));
+  if (!res.ok || !data?.access_token) {
+    throw new Error(`Mercado Pago não autorizou a conexão (HTTP ${res.status}). Confira se o lojista autorizou na conta dele e tente conectar de novo.`);
+  }
+  const expiresIn = Number(data.expires_in ?? 0);
+  return {
+    accessToken: String(data.access_token),
+    refreshToken: String(data.refresh_token ?? ""),
+    userId: String(data.user_id ?? ""),
+    expiresAt: expiresIn > 0 ? new Date(Date.now() + expiresIn * 1000) : null,
+  };
+}
+
+async function saveMercadoPagoTokens(db: Db, storeId: number, tok: MpTokenResponse, enablePix: boolean) {
+  await db.update(schema.stores).set({
+    mpUserId: tok.userId,
+    mpAccessToken: tok.accessToken,
+    ...(tok.refreshToken ? { mpRefreshToken: tok.refreshToken } : {}),
+    mpTokenExpiresAt: tok.expiresAt,
+    mpConnectedAt: new Date(),
+    ...(enablePix ? { mpPixEnabled: true } : {}),
+    mpLastEvent: "Mercado Pago conectado — Pix automático pronto para o cliente pagar no checkout.",
+  }).where(eq(schema.stores.id, storeId));
+}
+
+/** Loja com Pix automático valendo de verdade: conta conectada + ligado. */
+export function storePixAutomatic(store: typeof schema.stores.$inferSelect): boolean {
+  return Boolean((store.mpAccessToken ?? "").trim()) && (store.mpPixEnabled ?? false);
+}
+export function paymentMethodIsPix(method: string): boolean {
+  return method.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().includes("pix");
+}
+
+/** Token do lojista pronto para cobrar: renova sozinho antes de vencer
+ *  (refresh token rotaciona — o novo é salvo na hora). */
+async function mercadoPagoSellerToken(db: Db, store: typeof schema.stores.$inferSelect): Promise<string> {
+  const cfg = mercadoPagoPlatformConfig();
+  if (cfg.stub) return store.mpAccessToken || "stub-seller-token";
+  if (!(store.mpAccessToken ?? "").trim()) throw new Error("Mercado Pago não conectado nesta loja.");
+  const expiresAt = store.mpTokenExpiresAt ? new Date(store.mpTokenExpiresAt).getTime() : 0;
+  const needsRefresh = expiresAt > 0 && expiresAt < Date.now() + 24 * 60 * 60 * 1000;
+  if (needsRefresh && (store.mpRefreshToken ?? "").trim()) {
+    try {
+      const tok = await mercadoPagoTokenRequest({ grant_type: "refresh_token", refresh_token: store.mpRefreshToken });
+      await saveMercadoPagoTokens(db, store.id, { ...tok, userId: tok.userId || store.mpUserId }, false);
+      return tok.accessToken;
+    } catch {
+      await db.update(schema.stores).set({ mpLastEvent: "A autorização do Mercado Pago venceu e não renovou sozinha — toque em Conectar Mercado Pago de novo." }).where(eq(schema.stores.id, store.id)).catch(() => undefined);
+      throw new Error("A autorização do Mercado Pago desta loja venceu. O lojista precisa tocar em Conectar Mercado Pago de novo no painel.");
+    }
+  }
+  return store.mpAccessToken;
+}
+
+/** Devolve estoque, matéria-prima, cupom e cashback de um pedido Pix que
+ *  não foi pago (expirou/cancelou). O pedido fica cancelado no histórico. */
+async function restoreUnpaidPixOrder(db: Db, order: typeof schema.orders.$inferSelect) {
+  const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
+  for (const line of lines) {
+    if (!line.itemId) continue;
+    const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
+    if (item?.stockControlled && item.stock !== null && item.stock !== undefined) {
+      await db.update(schema.items).set({ stock: item.stock + line.qty }).where(eq(schema.items.id, item.id));
+    }
+    const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, line.itemId));
+    for (const ing of ings) {
+      const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, ing.rawMaterialId));
+      if (raw && raw.stockMilli !== null && raw.stockMilli !== undefined) {
+        await db.update(schema.rawMaterials).set({ stockMilli: raw.stockMilli + ing.quantityMilli * line.qty }).where(eq(schema.rawMaterials.id, raw.id));
+      }
+    }
+  }
+  if ((order.couponCode ?? "").trim()) {
+    const coupons = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, order.storeId));
+    const coupon = coupons.find((c) => c.code.toUpperCase() === order.couponCode.trim().toUpperCase());
+    if (coupon) await db.update(schema.coupons).set({ usedCount: Math.max(0, coupon.usedCount - 1) }).where(eq(schema.coupons.id, coupon.id));
+  }
+  if ((order.cashbackUsedCents ?? 0) > 0) {
+    const digits = order.customerPhone.replace(/\D/g, "");
+    const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, order.storeId));
+    const cust = custs.find((c) => c.phone.replace(/\D/g, "") === digits);
+    if (cust) await db.update(schema.customers).set({ cashbackCents: cust.cashbackCents + order.cashbackUsedCents }).where(eq(schema.customers.id, cust.id));
+    await db.update(schema.orders).set({ cashbackUsedCents: 0 }).where(eq(schema.orders.id, order.id));
+  }
+}
+
+/** Cliente pagou depois do cancelamento/expiração (QR ainda valia no
+ *  banco): baixa de novo o que tinha sido devolvido e libera o pedido —
+ *  o dinheiro já caiu na conta do lojista, o pedido tem que ser feito. */
+async function reapplyPaidPixOrder(db: Db, order: typeof schema.orders.$inferSelect) {
+  const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
+  for (const line of lines) {
+    if (!line.itemId) continue;
+    const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
+    if (item) await decrementItemStock(db, item, line.qty);
+    const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, line.itemId));
+    const needs = new Map<number, number>();
+    for (const ing of ings) needs.set(ing.rawMaterialId, (needs.get(ing.rawMaterialId) ?? 0) + ing.quantityMilli * line.qty);
+    await deductIngredients(db, needs);
+  }
+  if ((order.couponCode ?? "").trim()) {
+    const coupons = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, order.storeId));
+    const coupon = coupons.find((c) => c.code.toUpperCase() === order.couponCode.trim().toUpperCase());
+    if (coupon) await db.update(schema.coupons).set({ usedCount: coupon.usedCount + 1 }).where(eq(schema.coupons.id, coupon.id));
+  }
+}
+
+/** Pagamento confirmado: libera o pedido para o painel (novo, ou
+ *  preparando com aceite automático), marca pago e manda a comanda para
+ *  a fila de impressão como qualquer pedido novo. */
+export async function releasePaidPixOrder(db: Db, order: typeof schema.orders.$inferSelect) {
+  const store = await requireStore(db, order.storeId);
+  if (order.status === "cancelado" && ["expirado", "cancelado"].includes(order.paymentStatus ?? "")) {
+    await reapplyPaidPixOrder(db, order);
+  } else if (order.status !== "aguardando_pagamento") {
+    return order;
+  }
+  const status = optionalFeaturesOf(store).autoAcceptOrders ? "preparando" as const : "novo" as const;
+  const [updated] = await db.update(schema.orders)
+    .set({ status, paid: true, paymentStatus: "pago" as const, paidAt: new Date(), refusalReason: "" })
+    .where(eq(schema.orders.id, order.id)).returning();
+  const released = updated ?? { ...order, status, paid: true, paymentStatus: "pago" as const };
+  const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
+  await enqueueOrderPrintJob(db, store, released, lines);
+  return released;
+}
+
+export async function cancelUnpaidPixOrder(db: Db, order: typeof schema.orders.$inferSelect, reason: "expirado" | "cancelado") {
+  if (order.status !== "aguardando_pagamento") return order;
+  const [updated] = await db.update(schema.orders).set({
+    status: "cancelado" as const,
+    paymentStatus: reason,
+    refusalReason: reason === "expirado" ? "Pix não pago no prazo — pedido cancelado automaticamente." : "Cliente cancelou antes de pagar o Pix.",
+  }).where(eq(schema.orders.id, order.id)).returning();
+  await restoreUnpaidPixOrder(db, order);
+  return updated ?? order;
+}
+
+/** Confere a cobrança no Mercado Pago (com o token do lojista) e aplica:
+ *  pago libera, expirado/cancelado cancela e devolve. Sem resposta do
+ *  provedor, não cancela por chute — a próxima consulta tenta de novo. */
+export async function syncPixOrderPayment(db: Db, order: typeof schema.orders.$inferSelect) {
+  const awaiting = order.status === "aguardando_pagamento";
+  const canceledUnpaid = order.status === "cancelado" && ["expirado", "cancelado"].includes(order.paymentStatus ?? "");
+  if ((!awaiting && !canceledUnpaid) || !(order.paymentChargeId ?? "").trim()) return order;
+  const store = await requireStore(db, order.storeId);
+  let state: ProviderChargeState = "unknown";
+  try {
+    const token = await mercadoPagoSellerToken(db, store);
+    state = await providerChargeState(order.paymentChargeId, token);
+  } catch { state = "unknown"; }
+  if (state === "paid") return releasePaidPixOrder(db, order);
+  if (!awaiting) return order;
+  if (state === "expired" || state === "canceled" || state === "failed") {
+    return cancelUnpaidPixOrder(db, order, "expirado");
+  }
+  const expiresAt = order.paymentExpiresAt ? new Date(order.paymentExpiresAt).getTime() : 0;
+  if (state === "pending" && expiresAt > 0 && expiresAt < Date.now()) {
+    return cancelUnpaidPixOrder(db, order, "expirado");
+  }
+  return order;
+}
+
+/** Varredura leve: pedidos Pix vencidos da loja expiram quando o painel
+ *  ou o acompanhamento consultam — sem depender só do webhook. */
+export async function expireStalePixOrders(db: Db, storeId: number) {
+  const rows = await db.select().from(schema.orders)
+    .where(and(eq(schema.orders.storeId, storeId), eq(schema.orders.status, "aguardando_pagamento")));
+  for (const row of rows) {
+    const expiresAt = row.paymentExpiresAt ? new Date(row.paymentExpiresAt).getTime() : 0;
+    if (expiresAt > 0 && expiresAt < Date.now()) await syncPixOrderPayment(db, row).catch(() => undefined);
+  }
 }
 
 async function platformSetting(db: Db, key: string): Promise<string> {
@@ -480,7 +762,7 @@ async function salesOfMonth(db: Db, storeId: number, year: number, month: number
   const end = new Date(year, month, 1);
   const rows = await db.select({ totalCents: schema.orders.totalCents, status: schema.orders.status, createdAt: schema.orders.createdAt })
     .from(schema.orders).where(eq(schema.orders.storeId, storeId));
-  return rows.filter((o) => o.status !== "cancelado" && o.createdAt >= start && o.createdAt < end)
+  return rows.filter((o) => o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.createdAt >= start && o.createdAt < end)
     .reduce((s, o) => s + o.totalCents, 0);
 }
 
@@ -959,6 +1241,9 @@ const storeShape = z.object({
   billingBlocked: z.boolean(),
   pixKey: z.string(),
   paymentMethods: z.string(),
+  // Pix automático do cliente: o cardápio só precisa saber se está valendo.
+  mpPixConnected: z.boolean(),
+  mpPixEnabled: z.boolean(),
   prepTimeMin: z.number(),
   deliveryTimeMin: z.number(),
   deliveryRadiusKm: z.number(),
@@ -1101,7 +1386,9 @@ const orderShape = z.object({
   subtotalCents: z.number(),
   deliveryFeeCents: z.number(),
   totalCents: z.number(),
-  status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]),
+  status: z.enum(["aguardando_pagamento", "novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]),
+  paymentStatus: z.string(),
+  paidAt: z.string().nullable(),
   refusalReason: z.string(),
   source: z.enum(["online", "balcao", "mesa", "telefone", "ifood"]),
   tableId: z.number().nullable(),
@@ -1144,11 +1431,11 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     .where(eq(schema.orders.storeId, row.id));
   const now = new Date();
   const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
-  const monthOrders = allOrders.filter((o) => o.status !== "cancelado" && o.createdAt >= monthStart);
+  const monthOrders = allOrders.filter((o) => o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.createdAt >= monthStart);
   const monthSalesCents = monthOrders.reduce((s, o) => s + o.totalCents, 0);
   const tier = planForSales(monthSalesCents);
   const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  const todayOrders = allOrders.filter((o) => o.status !== "cancelado" && o.createdAt >= todayStart);
+  const todayOrders = allOrders.filter((o) => o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.createdAt >= todayStart);
   const todaySalesCents = todayOrders.reduce((s, o) => s + o.totalCents, 0);
   const tierIdx = PLAN_TIERS.findIndex((t) => t.key === tier.key);
   const nextTier = tierIdx >= 0 && tierIdx < PLAN_TIERS.length - 1 ? PLAN_TIERS[tierIdx + 1]! : null;
@@ -1193,6 +1480,8 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     billingBlocked,
     pixKey: row.pixKey ?? "",
     paymentMethods: row.paymentMethods ?? "Pix,Cartão,Dinheiro",
+    mpPixConnected: Boolean((row.mpAccessToken ?? "").trim()),
+    mpPixEnabled: row.mpPixEnabled ?? false,
     prepTimeMin: row.prepTimeMin ?? 30,
     deliveryTimeMin: row.deliveryTimeMin ?? 45,
     deliveryRadiusKm: row.deliveryRadiusKm ?? 5,
@@ -1297,6 +1586,7 @@ function newPairingCode(): string {
 
 const ORDER_STATUS_LABEL_SERVER: Record<string, string> = {
   novo: "Recebido", preparando: "Em preparação", pronto: "Pronto",
+  aguardando_pagamento: "Aguardando pagamento Pix",
   saiu: "Saiu para entrega", entregue: "Entregue", cancelado: "Cancelado", recusado: "Recusado",
 };
 function fmtPhoneServer(raw: string): string {
@@ -1371,6 +1661,7 @@ export async function enqueueOrderPrintJob(
   kind: "pedido" | "manual" = "pedido",
 ): Promise<number | null> {
   try {
+    if (order.status === "aguardando_pagamento") return null;
     if (kind === "pedido" && (!store.autoPrint || !(await hasActivePrintAgent(db, store.id)))) return null;
     const [job] = await db.insert(schema.printJobs).values({
       storeId: store.id,
@@ -1908,7 +2199,8 @@ export type OnlineOrderInput = {
 /** Cria um pedido de cliente (cardápio online ou Atendimento IA) recalculando TODOS os
  * preços no servidor a partir do cardápio real da loja — quem chama nunca define preço.
  * Fonte única de criação de pedido do cliente: placeOrder e o Atendimento IA passam por aqui. */
-export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inferSelect, input: OnlineOrderInput): Promise<{ orderId: number; totalCents: number; discountCents: number; pickupCode: string }> {
+export type OnlineOrderPix = { pixCode: string; pixQrCode: string; expiresAt: string; chargeId: string };
+export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inferSelect, input: OnlineOrderInput): Promise<{ orderId: number; totalCents: number; discountCents: number; pickupCode: string; paymentStatus: string; pix: OnlineOrderPix | null }> {
   // Tipo do pedido conferido no servidor contra o que a loja aceita
   // (Configurações > Tipos de Pedido). Sem tipo informado, infere pelo
   // endereço: com endereço = delivery, sem = retirada.
@@ -1989,18 +2281,28 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   }
   const total = grossTotal - cashbackUsed;
   const pickupCode = feat.orderPassword3 ? String(Math.floor(100 + Math.random() * 900)) : "";
+  // Pix automático (Mercado Pago conectado pelo lojista): o pedido nasce
+  // aguardando pagamento e só libera para o painel depois de pago. Total
+  // zerado (cashback cobriu tudo) não gera cobrança. Sem conexão, o Pix
+  // segue manual como antes; cartão/dinheiro são na entrega/retirada.
+  const pixAutomatic = paymentMethodIsPix(input.paymentMethod) && storePixAutomatic(store) && total > 0;
+  const pixExpiresAt = pixAutomatic ? new Date(Date.now() + ORDER_PIX_EXPIRY_MINUTES * 60 * 1000) : null;
   const [order] = await db
     .insert(schema.orders)
     .values({
       storeId: store.id,
       customerName: input.customerName,
       customerPhone: input.customerPhone,
-      paymentMethod: input.paymentMethod,
-      changeForCents: input.changeForCents,
+      paymentMethod: pixAutomatic ? "Pix automático" : input.paymentMethod,
+      changeForCents: pixAutomatic ? null : input.changeForCents,
       subtotalCents: subtotal,
       deliveryFeeCents: freeDelivery ? 0 : deliveryFee,
       totalCents: Math.max(0, total),
-      status: feat.autoAcceptOrders ? "preparando" as const : "novo" as const,
+      status: pixAutomatic ? "aguardando_pagamento" as const : feat.autoAcceptOrders ? "preparando" as const : "novo" as const,
+      paymentStatus: pixAutomatic ? "aguardando" as const : total <= 0 && paymentMethodIsPix(input.paymentMethod) ? "pago" as const : "" as const,
+      paymentProvider: pixAutomatic ? "mercadopago" : "",
+      paymentExpiresAt: pixExpiresAt,
+      paid: total <= 0 && paymentMethodIsPix(input.paymentMethod),
       customerCpf: cpfDigits,
       pickupCode,
       surchargeCents: surcharge,
@@ -2023,9 +2325,39 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   await deductIngredients(db, ingredientNeeds);
   if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
   if (cashbackCustomer && cashbackUsed > 0) await db.update(schema.customers).set({ cashbackCents: cashbackCustomer.cashbackCents - cashbackUsed }).where(eq(schema.customers.id, cashbackCustomer.id));
+  if (pixAutomatic && pixExpiresAt) {
+    // Gera o QR/copia-e-cola na conta do lojista. Se a cobrança não sair,
+    // o pedido é cancelado e tudo é devolvido — cliente nunca fica com
+    // pedido "fantasma" esperando um Pix que não existe.
+    try {
+      const token = await mercadoPagoSellerToken(db, store);
+      const charge = await createProviderPixCharge({
+        amountCents: Math.max(0, total),
+        description: `Pedido #${order.id} — ${store.name}`,
+        externalReference: `maiafood-pedido-${store.id}-${order.id}`,
+        dueDate: pixExpiresAt.toISOString().slice(0, 10),
+        payerName: input.customerName,
+        payerEmail: store.email || `pedido${order.id}@maiafood.com.br`,
+        payerTaxId: cpfDigits,
+        accessToken: token,
+        expiresAt: pixExpiresAt,
+      });
+      await db.update(schema.orders).set({ paymentChargeId: charge.chargeId, pixCode: charge.pixCode, pixQrCode: charge.pixQrCode }).where(eq(schema.orders.id, order.id));
+      return {
+        orderId: order.id, totalCents: Math.max(0, total), discountCents: discount + cashbackUsed, pickupCode,
+        paymentStatus: "aguardando",
+        pix: { pixCode: charge.pixCode, pixQrCode: charge.pixQrCode, expiresAt: pixExpiresAt.toISOString(), chargeId: charge.chargeId },
+      };
+    } catch (e) {
+      const [fresh] = await db.select().from(schema.orders).where(eq(schema.orders.id, order.id));
+      if (fresh) await cancelUnpaidPixOrder(db, fresh, "cancelado").catch(() => undefined);
+      throw new Error(`Não foi possível gerar o Pix agora (${e instanceof Error ? e.message : "erro no Mercado Pago"}). Tente de novo em instantes ou escolha outra forma de pagamento.`);
+    }
+  }
   // Comanda automática na fila do agente local (PC da loja), se houver.
+  // Pedido aguardando Pix nunca imprime: só depois de pago e liberado.
   await enqueueOrderPrintJob(db, store, order, lineRows.map((r) => ({ ...r, id: 0, orderId: order.id })) as (typeof schema.orderItems.$inferSelect)[]);
-  return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount + cashbackUsed, pickupCode };
+  return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount + cashbackUsed, pickupCode, paymentStatus: order.paymentStatus ?? "", pix: null };
 }
 
 /* ------------------------- Atendimento IA da loja -------------------------
@@ -2343,7 +2675,7 @@ export async function runStoreHealthChecks(db: Db, store: typeof schema.stores.$
     if (o.status === "saiu" && o.courierId && !courierIds.has(o.courierId)) {
       await add({ kind: "pedido_motoboy_excluido", severity: "critico", title: `Pedido #${o.id} está com um motoboy que não existe mais`, detail: "O cadastro do motoboy deste pedido foi excluído, então ninguém consegue confirmar essa entrega na tela do motoboy.", refType: "pedido", refId: o.id, actionTaken: "Sugestão: fale com quem está com a entrega e confirme manualmente quando ela for entregue.", status: "aberto" });
     }
-    if (o.status !== "cancelado" && o.status !== "recusado") {
+    if (o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.status !== "recusado") {
       const linesSum = allLines.filter((l) => l.orderId === o.id).reduce((s, l) => s + l.unitPriceCents * l.qty, 0);
       const expected = linesSum - (o.discountCents ?? 0) + (o.deliveryFeeCents ?? 0);
       if (linesSum > 0 && expected !== o.totalCents) {
@@ -2879,7 +3211,11 @@ export const Actions = {
         .min(1)
         .max(50),
     }),
-    response: z.object({ orderId: z.number(), totalCents: z.number(), discountCents: z.number(), pickupCode: z.string() }),
+    response: z.object({
+      orderId: z.number(), totalCents: z.number(), discountCents: z.number(), pickupCode: z.string(),
+      paymentStatus: z.string(),
+      pix: z.object({ pixCode: z.string(), pixQrCode: z.string(), expiresAt: z.string(), chargeId: z.string() }).nullable(),
+    }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
@@ -2895,16 +3231,19 @@ export const Actions = {
   getOrderStatus: defineAction({
     description: "Acompanhamento do pedido pelo cliente: retorna o status atual do pedido (conferindo o telefone do pedido) para a tela de acompanhamento em tempo real.",
     request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().max(30).default("") }),
-    response: z.object({ id: z.number(), status: z.enum(["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), deliveryCode: z.string(), dispatchedAt: z.string().nullable(), deliveredAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
+    response: z.object({ id: z.number(), status: z.enum(["aguardando_pagamento", "novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), paymentStatus: z.string(), pixCode: z.string(), pixQrCode: z.string(), paymentExpiresAt: z.string().nullable(), paid: z.boolean(), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), deliveryCode: z.string(), dispatchedAt: z.string().nullable(), deliveredAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
-      if (!order) throw new Error("Pedido não encontrado.");
-      if (order.customerPhone && args.phone && !phonesMatch(order.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
+      const [found] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!found) throw new Error("Pedido não encontrado.");
+      if (found.customerPhone && args.phone && !phonesMatch(found.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
+      // Acompanhamento também confirma o Pix (consulta no Mercado Pago):
+      // mesmo se o webhook atrasar, pagou -> libera aqui na hora.
+      const order = found.status === "aguardando_pagamento" ? await syncPixOrderPayment(db, found).catch(() => found) : found;
       const store = await requireStore(db, order.storeId);
       const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
       const [review] = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.orderId, order.id));
-      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", deliveryCode: deliveryCodeOf(order.customerPhone), dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
+      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, paymentStatus: order.paymentStatus ?? "", pixCode: order.status === "aguardando_pagamento" ? (order.pixCode ?? "") : "", pixQrCode: order.status === "aguardando_pagamento" ? (order.pixQrCode ?? "") : "", paymentExpiresAt: order.paymentExpiresAt ? order.paymentExpiresAt.toISOString() : null, paid: order.paid ?? false, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", deliveryCode: deliveryCodeOf(order.customerPhone), dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
     },
   }),
 
@@ -2999,6 +3338,9 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      // Pedido Pix vencido expira/cancela aqui também (sem depender do
+      // webhook); aguardando pagamento nunca aparece no painel nem conta.
+      await expireStalePixOrders(db, args.storeId).catch(() => undefined);
       // Primeiro só as colunas da retenção, de todos os pedidos da loja:
       // o filtro de 30 dias roda ANTES do limite, para arquivado não
       // ocupar lugar na página nem entrar nos contadores.
@@ -3014,7 +3356,7 @@ export const Actions = {
         .where(eq(schema.orders.storeId, args.storeId))
         .orderBy(desc(schema.orders.id));
       const now = new Date();
-      const visibleRows = statusRows.filter((r) => isOrderVisibleInPanel(r, now));
+      const visibleRows = statusRows.filter((r) => r.status !== "aguardando_pagamento" && isOrderVisibleInPanel(r, now));
       const counts = { novo: 0, preparando: 0, pronto: 0, saiu: 0, entregue: 0, cancelado: 0, recusado: 0, total: visibleRows.length };
       for (const r of visibleRows) if (r.status in counts) counts[r.status as keyof typeof counts]++;
       const q = args.search.trim().toLowerCase().replace(/^#/, "");
@@ -3051,6 +3393,8 @@ export const Actions = {
           deliveryFeeCents: o.deliveryFeeCents,
           totalCents: o.totalCents,
           status: o.status,
+          paymentStatus: o.paymentStatus ?? "",
+          paidAt: o.paidAt ? o.paidAt.toISOString() : null,
           refusalReason: o.refusalReason ?? "",
           source: (o.source ?? "online") as "online" | "balcao" | "mesa" | "telefone" | "ifood",
           tableId: o.tableId ?? null,
@@ -3092,6 +3436,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
+      if (order.status === "aguardando_pagamento") throw new Error("Este pedido ainda está aguardando o pagamento do Pix — ele só entra no painel depois de pago (ou cancela sozinho se não pagar no prazo).");
       if (args.status === "cancelado" || args.status === "recusado") {
         const cancelStore = await requireStore(db, order.storeId);
         const cancelFeat = optionalFeaturesOf(cancelStore);
@@ -4778,7 +5123,7 @@ export const Actions = {
       await requireStore(db, args.storeId);
       const tables = await db.select().from(schema.tablesStore).where(eq(schema.tablesStore.storeId, args.storeId)).orderBy(asc(schema.tablesStore.id));
       const allOrders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId)).orderBy(asc(schema.orders.id));
-      const open = allOrders.filter((o) => o.tableId != null && o.status !== "entregue" && o.status !== "cancelado");
+      const open = allOrders.filter((o) => o.tableId != null && o.status !== "entregue" && o.status !== "cancelado" && o.status !== "aguardando_pagamento");
       const closed = allOrders.filter((o) => o.tableId != null && o.status === "entregue");
       const nameById = new Map(tables.map((t) => [t.id, t.name]));
       return {
@@ -4806,7 +5151,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const open = await db.select().from(schema.orders).where(eq(schema.orders.tableId, args.tableId));
-      const mine = open.filter((o) => o.status !== "entregue" && o.status !== "cancelado");
+      const mine = open.filter((o) => o.status !== "entregue" && o.status !== "cancelado" && o.status !== "aguardando_pagamento");
       for (const o of mine) {
         await db.update(schema.orders).set({ status: "entregue", paid: true }).where(eq(schema.orders.id, o.id));
       }
@@ -4839,7 +5184,7 @@ export const Actions = {
       const movs = await db.select().from(schema.cashMovements).where(eq(schema.cashMovements.storeId, args.storeId)).orderBy(desc(schema.cashMovements.id)).limit(100);
       const todayStart = new Date(); todayStart.setHours(0,0,0,0);
       const allOrders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
-      const today = allOrders.filter((o) => o.createdAt >= todayStart && o.status !== "cancelado" && o.status !== "recusado");
+      const today = allOrders.filter((o) => o.createdAt >= todayStart && o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.status !== "recusado");
       return {
         openSession: open ? { id: open.id, openedAt: open.openedAt.toISOString(), openingCents: open.openingCents } : null,
         movements: movs.map((m) => ({ id: m.id, type: m.type, amountCents: m.amountCents, description: m.description, paymentMethod: m.paymentMethod, createdAt: m.createdAt.toISOString() })),
@@ -4923,7 +5268,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
       const all = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
-      const valid = all.filter((o) => o.status !== "cancelado");
+      const valid = all.filter((o) => o.status !== "cancelado" && o.status !== "aguardando_pagamento");
       const now = new Date(); const todayStart = new Date(now); todayStart.setHours(0,0,0,0);
       const weekStart = new Date(todayStart); weekStart.setDate(weekStart.getDate() - 6);
       const today = valid.filter((o) => o.createdAt >= todayStart);
@@ -4983,7 +5328,7 @@ export const Actions = {
       const allOrders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
       const allInvoices = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
       // Faturamento: pedido cancelado/recusado não é venda.
-      const valid = allOrders.filter((o) => o.status !== "cancelado" && o.status !== "recusado");
+      const valid = allOrders.filter((o) => o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.status !== "recusado");
       const labels = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
       const months = labels.map((label, i) => ({
         month: i + 1, label, totalCents: 0, orders: 0, avgTicketCents: 0, mensalidadePagaCents: 0,
@@ -5461,7 +5806,7 @@ export const Actions = {
       const typeOf = (o: (typeof todayAll)[number]) => o.orderType ?? "delivery";
       const inFilter = (o: (typeof todayAll)[number]) => args.orderType === "todos" || typeOf(o) === args.orderType;
       // Venda válida: cancelado/recusado não é venda (vai só para Cancelados).
-      const validAll = todayAll.filter((o) => o.status !== "cancelado" && o.status !== "recusado");
+      const validAll = todayAll.filter((o) => o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.status !== "recusado");
       const today = validAll.filter(inFilter);
       const cancelled = todayAll.filter((o) => (o.status === "cancelado" || o.status === "recusado") && inFilter(o));
       const pay = new Map<string, { totalCents: number; count: number }>();
@@ -5829,27 +6174,192 @@ export const Actions = {
     },
   }),
 
+  getMercadoPagoStatus: defineAction({
+    description: "Estado do Pix automático da loja (Mercado Pago conectado pelo próprio lojista via OAuth): plataforma pronta ou faltando credencial da aplicação, conta conectada, ligado/desligado e último evento. Token nunca volta para a tela.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      platformConfigured: z.boolean(), stub: z.boolean(), connected: z.boolean(), enabled: z.boolean(),
+      connectedAt: z.string().nullable(), lastEvent: z.string(), redirectUri: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const cfg = mercadoPagoPlatformConfig();
+      return {
+        platformConfigured: cfg.configured || cfg.stub,
+        stub: cfg.stub,
+        connected: Boolean((store.mpAccessToken ?? "").trim()),
+        enabled: store.mpPixEnabled ?? false,
+        connectedAt: store.mpConnectedAt ? store.mpConnectedAt.toISOString() : null,
+        lastEvent: store.mpLastEvent ?? "",
+        redirectUri: cfg.redirectUri,
+      };
+    },
+  }),
+
+  startMercadoPagoConnect: defineAction({
+    description: "Começa a conexão do Mercado Pago da loja: devolve a URL de autorização do Mercado Pago para o lojista entrar na conta dele e autorizar sozinho (sem colar chave, sem o dono da plataforma confirmar). No retorno, a conta fica conectada e o Pix automático liga.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ url: z.string(), connected: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const cfg = mercadoPagoPlatformConfig();
+      if (cfg.stub) {
+        // Só teste local: conecta uma conta simulada, sem sair do servidor.
+        const tok = await mercadoPagoTokenRequest({ grant_type: "authorization_code", code: "stub", redirect_uri: cfg.redirectUri });
+        await saveMercadoPagoTokens(db, store.id, tok, true);
+        ctx.invalidateQueries();
+        return { url: "", connected: true };
+      }
+      if (!cfg.configured) {
+        throw new Error("O Pix automático ainda não foi liberado na plataforma: falta o dono do MaiaFood configurar a aplicação do Mercado Pago no servidor (MERCADOPAGO_CLIENT_ID e MERCADOPAGO_CLIENT_SECRET, com a Redirect URL cadastrada). Nada foi conectado.");
+      }
+      return { url: await mercadoPagoAuthorizationUrl(store.id), connected: false };
+    },
+  }),
+
+  mercadoPagoOAuthCallback: defineAction({
+    description: "Retorno da autorização do Mercado Pago (rota /oauth/mercadopago/callback): confere o state assinado, troca o código pelos tokens da conta do lojista e liga o Pix automático da loja. Código vale 10 minutos e só serve uma vez.",
+    request: z.object({ code: z.string().trim().min(1).max(300), state: z.string().trim().min(1).max(300) }),
+    response: z.object({ ok: z.boolean(), storeId: z.number(), storeName: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const storeId = await mercadoPagoStoreIdFromState(args.state);
+      if (!storeId) throw new Error("Link de conexão vencido ou inválido. Volte ao painel da loja e toque em Conectar Mercado Pago de novo.");
+      const store = await requireStore(db, storeId);
+      const cfg = mercadoPagoPlatformConfig();
+      if (!cfg.configured && !cfg.stub) throw new Error("Aplicação do Mercado Pago não configurada no servidor do MaiaFood.");
+      const tok = await mercadoPagoTokenRequest({ grant_type: "authorization_code", code: args.code, redirect_uri: cfg.redirectUri });
+      await saveMercadoPagoTokens(db, store.id, tok, true);
+      ctx.invalidateQueries();
+      return { ok: true, storeId: store.id, storeName: store.name };
+    },
+  }),
+
+  setMercadoPagoPixEnabled: defineAction({
+    description: "Liga/desliga o Pix automático no checkout da loja (conta do Mercado Pago continua conectada). Desligado, o cliente volta ao Pix manual/cartão/dinheiro na entrega.",
+    request: z.object({ storeId: z.number().int().positive(), enabled: z.boolean() }),
+    response: z.object({ ok: z.boolean(), enabled: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if (args.enabled && !(store.mpAccessToken ?? "").trim()) {
+        throw new Error("Conecte o Mercado Pago da loja primeiro — sem conta conectada não tem Pix automático.");
+      }
+      await db.update(schema.stores).set({ mpPixEnabled: args.enabled }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true, enabled: args.enabled };
+    },
+  }),
+
+  disconnectMercadoPago: defineAction({
+    description: "Desconecta o Mercado Pago da loja no MaiaFood (apaga os tokens guardados e desliga o Pix automático). Para revogar de vez, o lojista também pode remover o acesso do MaiaFood na conta dele do Mercado Pago.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({
+        mpUserId: "", mpAccessToken: "", mpRefreshToken: "", mpTokenExpiresAt: null,
+        mpConnectedAt: null, mpPixEnabled: false,
+        mpLastEvent: "Mercado Pago desconectado pelo lojista. Pix automático desligado.",
+      }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  getOrderPixStatus: defineAction({
+    description: "Estado do Pix de um pedido para a tela do cliente: confere a cobrança no Mercado Pago (com o token do lojista), libera o pedido se pagou, cancela/devolve se expirou, e devolve QR/copia-e-cola enquanto aguarda.",
+    request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().max(30).default("") }),
+    response: z.object({
+      orderId: z.number(), status: z.string(), paymentStatus: z.string(), paid: z.boolean(),
+      pixCode: z.string(), pixQrCode: z.string(), expiresAt: z.string().nullable(),
+      totalCents: z.number(), storeName: z.string(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [found] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!found) throw new Error("Pedido não encontrado.");
+      if (found.customerPhone && args.phone && !phonesMatch(found.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
+      const order = await syncPixOrderPayment(db, found).catch(() => found);
+      const store = await requireStore(db, order.storeId);
+      ctx.invalidateQueries();
+      return {
+        orderId: order.id, status: order.status, paymentStatus: order.paymentStatus ?? "",
+        paid: order.paid ?? false,
+        pixCode: order.status === "aguardando_pagamento" ? (order.pixCode ?? "") : "",
+        pixQrCode: order.status === "aguardando_pagamento" ? (order.pixQrCode ?? "") : "",
+        expiresAt: order.paymentExpiresAt ? order.paymentExpiresAt.toISOString() : null,
+        totalCents: order.totalCents, storeName: store.name,
+      };
+    },
+  }),
+
+  cancelPixOrder: defineAction({
+    description: "Cliente desiste antes de pagar: cancela o pedido aguardando Pix e devolve estoque/cupom/cashback. Se ele pagar o QR mesmo assim, o pagamento confirmado revive e libera o pedido.",
+    request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().max(30).default("") }),
+    response: z.object({ ok: z.boolean(), status: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order) throw new Error("Pedido não encontrado.");
+      if (order.customerPhone && args.phone && !phonesMatch(order.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
+      if (order.status !== "aguardando_pagamento") throw new Error("Este pedido não está aguardando pagamento — não dá para cancelar por aqui. Fale com a loja.");
+      const updated = await cancelUnpaidPixOrder(db, order, "cancelado");
+      ctx.invalidateQueries();
+      return { ok: true, status: updated.status };
+    },
+  }),
+
   paymentWebhook: defineAction({
-    description: "Webhook do provedor de pagamento (Mercado Pago: tópico order da API de Orders, assinatura x-signature validada no servidor com a chave secreta do painel de webhooks): confirma o pagamento consultando a order no provedor, marca a fatura como paga e desbloqueia a loja na hora. Exige o segredo PAYMENT_WEBHOOK_SECRET do servidor.",
+    description: "Webhook do provedor de pagamento (Mercado Pago: tópico order da API de Orders, assinatura x-signature validada no servidor com a chave secreta do painel de webhooks): confirma consultando a order no provedor — fatura de mensalidade paga desbloqueia a loja; pedido Pix do cliente pago libera o pedido para o painel (consulta com o token do lojista). Exige o segredo PAYMENT_WEBHOOK_SECRET do servidor.",
     request: z.object({
       provider: z.string().trim().max(30).default(""),
       chargeId: z.string().trim().min(1).max(120),
       status: z.string().trim().max(40).default(""),
       secret: z.string().max(200).default(""),
     }),
-    response: z.object({ ok: z.boolean(), paid: z.boolean(), invoiceId: z.number().nullable(), storeId: z.number().nullable(), blocked: z.boolean() }),
+    response: z.object({ ok: z.boolean(), paid: z.boolean(), invoiceId: z.number().nullable(), orderId: z.number().nullable(), storeId: z.number().nullable(), blocked: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const expected = envVar("PAYMENT_WEBHOOK_SECRET");
       if (!expected || args.secret !== expected) throw new Error("Webhook recusado: segredo inválido ou não configurado no servidor.");
+      const provider = paymentProvider();
+      if (provider.name === "stub") {
+        // Simula a order mudando de estado no "provedor" (só teste local);
+        // a confirmação abaixo consulta esse estado, como no Mercado Pago.
+        const stubOrder = stubOrders().get(args.chargeId);
+        if (stubOrder) {
+          const st = args.status.toLowerCase();
+          if (["paid", "processed", "accredited", "approved"].includes(st)) {
+            stubOrder.status = "processed"; stubOrder.status_detail = "accredited";
+            stubOrder.transactions.payments[0].status = "processed";
+            stubOrder.transactions.payments[0].status_detail = "accredited";
+          } else if (["expired", "canceled", "cancelled", "failed"].includes(st)) {
+            stubOrder.status = st === "cancelled" ? "canceled" : st;
+            stubOrder.status_detail = stubOrder.status;
+            stubOrder.transactions.payments[0].status = stubOrder.status;
+            stubOrder.transactions.payments[0].status_detail = stubOrder.status;
+          }
+        }
+      }
+      // Pedido Pix do cliente? A cobrança é da conta do lojista: confirma
+      // consultando com o token dele e libera o pedido para o painel.
+      const [pixOrder] = await db.select().from(schema.orders).where(eq(schema.orders.paymentChargeId, args.chargeId));
+      if (pixOrder) {
+        const synced = await syncPixOrderPayment(db, pixOrder).catch(() => pixOrder);
+        ctx.invalidateQueries();
+        return { ok: true, paid: synced.paid ?? false, invoiceId: null, orderId: synced.id, storeId: synced.storeId, blocked: false };
+      }
       const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.providerChargeId, args.chargeId));
       const invoice = rows[0] ?? null;
-      if (!invoice) return { ok: true, paid: false, invoiceId: null, storeId: null, blocked: false };
+      if (!invoice) return { ok: true, paid: false, invoiceId: null, orderId: null, storeId: null, blocked: false };
       if (invoice.status === "pago") {
         const { blocked } = await refreshBillingBlock(db, invoice.storeId);
-        return { ok: true, paid: true, invoiceId: invoice.id, storeId: invoice.storeId, blocked };
+        return { ok: true, paid: true, invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked };
       }
-      const provider = paymentProvider();
       if (provider.name === "stub") {
         // Simula a order mudando de estado no "provedor" (só teste local);
         // a confirmação abaixo consulta esse estado, como no Mercado Pago.
@@ -5870,11 +6380,11 @@ export const Actions = {
       }
       const chargeState = await providerChargeState(args.chargeId);
       const paid = chargeState === "paid";
-      if (!paid) return { ok: true, paid: false, invoiceId: invoice.id, storeId: invoice.storeId, blocked: isInvoiceBlockingAt(invoice.dueDate, invoice.status, billingNow()) };
+      if (!paid) return { ok: true, paid: false, invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked: isInvoiceBlockingAt(invoice.dueDate, invoice.status, billingNow()) };
       await db.update(schema.invoices).set({ status: "pago", paidAt: new Date() }).where(eq(schema.invoices.id, invoice.id));
       const { blocked } = await refreshBillingBlock(db, invoice.storeId);
       ctx.invalidateQueries();
-      return { ok: true, paid: true, invoiceId: invoice.id, storeId: invoice.storeId, blocked };
+      return { ok: true, paid: true, invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked };
     },
   }),
 
@@ -5943,7 +6453,7 @@ export const Actions = {
       for (const ind of indicatedStores) {
         const orders = (await db.select({ status: schema.orders.status, totalCents: schema.orders.totalCents, createdAt: schema.orders.createdAt })
           .from(schema.orders).where(eq(schema.orders.storeId, ind.id)))
-          .filter((o) => o.status !== "cancelado");
+          .filter((o) => o.status !== "cancelado" && o.status !== "aguardando_pagamento");
         const monthSalesCents = orders.filter((o) => o.createdAt >= monthStart && o.createdAt < monthEnd).reduce((sum, o) => sum + o.totalCents, 0);
         const prevSalesCents = orders.filter((o) => o.createdAt >= prevStart && o.createdAt < monthStart).reduce((sum, o) => sum + o.totalCents, 0);
         const { tier, feeCents, qualifiesForReferral } = monthlyFeeForSales(monthSalesCents, ind.monthlyFeeCents);
@@ -6722,7 +7232,7 @@ export const Actions = {
         `8. RASCUNHO (campo draft): devolva SEMPRE o rascunho atualizado com tudo que já foi coletado (itens com itemId do cardápio, quantidades, opções pelos nomes exatos do cardápio, nome, endereço, tipo, pagamento, troco). Nunca coloque no rascunho item ou opção que não esteja no cardápio. Se o cliente desistir do pedido, devolva o rascunho vazio (linhas vazias e campos vazios).`,
         `9. Este atendimento é da loja ${store.name} por aqui. Não prometa contato por WhatsApp automático: se o cliente quiser, ele pode chamar a loja no WhatsApp ${store.whatsapp || "(não informado)"}.`,
         store.aiHandoffRules?.trim() ? `REGRAS DO LOJISTA PARA CHAMAR ATENDIMENTO HUMANO (além das acima): ${store.aiHandoffRules.trim()}` : "",
-        `DADOS REAIS DA LOJA: nome=${store.name}; agora ela está ${effectiveChannels(store).isOpen ? "ABERTA" : "FECHADA"}; horário de funcionamento: ${openingHoursLabel(store.openingHoursJson) || store.hours || "(não informado)"} (faixa que vira a madrugada, ex. 18:00–03:00, fica aberta até 3h da manhã do dia seguinte); endereço da loja: ${store.address || "(não informado)"}; taxa de entrega: ${fmtBRLServer(store.deliveryFeeCents)}; pedido mínimo: ${fmtBRLServer(store.minOrderCents)}; formas de pagamento aceitas: ${payMethods}; tempo de preparo estimado: ~${store.prepTimeMin} min; tempo de entrega estimado: ~${store.deliveryTimeMin} min. Cliente desta conversa: nome=${chat.customerName || "(não informado)"}, telefone=${chat.customerPhone || "(não informado)"}.`,
+        `DADOS REAIS DA LOJA: nome=${store.name}; agora ela está ${effectiveChannels(store).isOpen ? "ABERTA" : "FECHADA"}; horário de funcionamento: ${openingHoursLabel(store.openingHoursJson) || store.hours || "(não informado)"} (faixa que vira a madrugada, ex. 18:00–03:00, fica aberta até 3h da manhã do dia seguinte); endereço da loja: ${store.address || "(não informado)"}; taxa de entrega: ${fmtBRLServer(store.deliveryFeeCents)}; pedido mínimo: ${fmtBRLServer(store.minOrderCents)}; formas de pagamento aceitas: ${payMethods}${storePixAutomatic(store) ? " (Pix é AUTOMÁTICO nesta loja: o cliente paga o código Pix gerado ao fechar e o pedido só vai para a loja depois de pago; cartão é na maquininha na entrega/retirada, nunca online)" : " (cartão é na maquininha na entrega/retirada, nunca online)"}; tempo de preparo estimado: ~${store.prepTimeMin} min; tempo de entrega estimado: ~${store.deliveryTimeMin} min. Cliente desta conversa: nome=${chat.customerName || "(não informado)"}, telefone=${chat.customerPhone || "(não informado)"}.`,
         menuContext,
         ordersContext,
         draftContext,
@@ -6788,8 +7298,9 @@ export const Actions = {
             const orderLines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, result.orderId)).orderBy(asc(schema.orderItems.id));
             const [orderRow] = await db.select().from(schema.orders).where(eq(schema.orders.id, result.orderId));
             const itemsText = orderLines.map((l) => `${l.qty}x ${l.itemName}${l.optionsText ? ` (${l.optionsText})` : ""} — ${fmtBRLServer(l.unitPriceCents * l.qty)}`).join("\n");
-            await sayAsIa(
-              `Pedido #${result.orderId} criado e enviado para a loja!\n${itemsText}\n${orderRow && orderRow.deliveryFeeCents > 0 ? `Taxa de entrega: ${fmtBRLServer(orderRow.deliveryFeeCents)}\n` : ""}Total: ${fmtBRLServer(result.totalCents)}\n${cleanDraft.orderType === "delivery" ? `Entrega em: ${cleanDraft.address.trim()}` : "Retirada na loja"}\nPagamento: ${cleanDraft.paymentMethod.trim()}${cleanDraft.paymentMethod.toLowerCase().includes("dinheiro") && cleanDraft.changeForCents ? ` (troco para ${fmtBRLServer(cleanDraft.changeForCents)})` : ""}\nA loja já recebeu e vai confirmar. Para acompanhar, é só perguntar aqui: "meu pedido já saiu?"`,
+            await sayAsIa(result.pix
+              ? `Pedido #${result.orderId} criado — falta pagar o Pix para a loja receber!\n${itemsText}\nTotal: ${fmtBRLServer(result.totalCents)}\n${cleanDraft.orderType === "delivery" ? `Entrega em: ${cleanDraft.address.trim()}` : "Retirada na loja"}\nPagamento: Pix automático. Copie o código abaixo e pague no aplicativo do seu banco em até ${ORDER_PIX_EXPIRY_MINUTES} minutos — assim que cair, o pedido vai para a loja sozinho. Se não pagar no prazo, ele cancela e você não paga nada.\n\n${result.pix.pixCode}\n\nDepois de pagar, é só perguntar aqui: "meu pedido já saiu?"`
+              : `Pedido #${result.orderId} criado e enviado para a loja!\n${itemsText}\n${orderRow && orderRow.deliveryFeeCents > 0 ? `Taxa de entrega: ${fmtBRLServer(orderRow.deliveryFeeCents)}\n` : ""}Total: ${fmtBRLServer(result.totalCents)}\n${cleanDraft.orderType === "delivery" ? `Entrega em: ${cleanDraft.address.trim()}` : "Retirada na loja"}\nPagamento: ${cleanDraft.paymentMethod.trim()}${cleanDraft.paymentMethod.toLowerCase().includes("dinheiro") && cleanDraft.changeForCents ? ` (troco para ${fmtBRLServer(cleanDraft.changeForCents)})` : ""}\nA loja já recebeu e vai confirmar. Para acompanhar, é só perguntar aqui: "meu pedido já saiu?"`,
             );
             await db.update(schema.aiChats).set({ draftJson: "", updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
             ctx.invalidateQueries();
@@ -6981,7 +7492,7 @@ export const Actions = {
       await requireStore(db, args.storeId);
       const now = new Date();
       const orders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
-      const valid = orders.filter((o) => o.status !== "cancelado" && o.status !== "recusado");
+      const valid = orders.filter((o) => o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.status !== "recusado");
       const customers = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
       const bills = await db.select().from(schema.bills).where(eq(schema.bills.storeId, args.storeId));
       const invoices = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
@@ -7052,7 +7563,7 @@ export const Actions = {
         cur.orders++; cur.totalCents += o.totalCents; hoodMap.set(hood, cur);
       }
       const scheduledOrders = orders
-        .filter((o) => (o.scheduledAt ?? "").trim() && o.status !== "cancelado" && o.status !== "recusado" && o.status !== "entregue")
+        .filter((o) => (o.scheduledAt ?? "").trim() && o.status !== "cancelado" && o.status !== "aguardando_pagamento" && o.status !== "recusado" && o.status !== "entregue")
         .sort((a, b) => b.id - a.id).slice(0, 50)
         .map((o) => ({ id: o.id, customerName: o.customerName, customerPhone: o.customerPhone, scheduledAt: o.scheduledAt, status: o.status, totalCents: o.totalCents, orderType: o.orderType }));
       const couponsReport = coupons.map((c) => {

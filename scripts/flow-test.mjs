@@ -1412,6 +1412,74 @@ await check("multicidade: dono com varias lojas, marketplace por cidade e Multi 
 });
 
 
+
+await check("pix automatico: lojista conecta sozinho, pedido so libera depois de pago, expira/cancela devolve estoque", async () => {
+  const health = await (await fetch(`${BASE}/healthz`)).json();
+  if (health.paymentProvider !== "stub") return `pulado (provedor=${health.paymentProvider}, rode com PAYMENT_PROVIDER=stub)`;
+  const loja = await call("createStore", { name: "Loja Pix Teste", email: `pix-${stamp}@exemplo.com`, taxId: "99900400044", whatsapp: `43914${String(Date.now() % 1000000).padStart(6, "0")}`, city: "Rolândia", state: "PR", createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Teste" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Lanche Pix", priceCents: 5000, stock: 5, stockControlled: true });
+  const orderArgs = { storeId: loja.id, orderType: "retirada", customerName: "Cliente Pix", customerPhone: "43999999999", address: "", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] };
+  const stockOf = async () => (await call("getMenu", { storeId: loja.id })).categories.flatMap((c) => c.items).find((i) => i.id === item.id).stock;
+  // Sem conectar: Pix segue manual e o pedido entra no painel como antes
+  let st = await call("getMercadoPagoStatus", { storeId: loja.id });
+  if (st.connected || !st.platformConfigured) throw new Error(`status inicial: ${JSON.stringify(st)}`);
+  const manual = await call("placeOrder", orderArgs);
+  if (manual.pix || manual.paymentStatus) throw new Error(`sem conexao devia ser manual: ${JSON.stringify(manual)}`);
+  await call("updateOrderStatus", { orderId: manual.orderId, status: "cancelado", refusalReason: "teste" });
+  // Lojista conecta sozinho (stub simula o OAuth) e o Pix automatico liga
+  const conn = await call("startMercadoPagoConnect", { storeId: loja.id });
+  if (!conn.connected) throw new Error(`conectar stub: ${JSON.stringify(conn)}`);
+  st = await call("getMercadoPagoStatus", { storeId: loja.id });
+  if (!st.connected || !st.enabled) throw new Error(`status conectado: ${JSON.stringify(st)}`);
+  const menuStore = (await call("getMenu", { storeId: loja.id })).store;
+  if (!menuStore.mpPixConnected || !menuStore.mpPixEnabled) throw new Error("cardapio nao sabe do Pix automatico");
+  if (JSON.stringify(menuStore).includes("stub-seller-token")) throw new Error("token do lojista vazou para o cardapio");
+  // Pedido Pix: QR/copia-e-cola, aguardando, FORA do painel e dos contadores
+  const placed = await call("placeOrder", orderArgs);
+  if (!placed.pix?.pixCode || placed.paymentStatus !== "aguardando") throw new Error(`pedido Pix sem cobranca: ${JSON.stringify(placed)}`);
+  let orders = await call("listOrders", { storeId: loja.id });
+  if (orders.orders.some((o) => o.id === placed.orderId) || orders.counts.novo !== 0) throw new Error("pedido aguardando Pix apareceu no painel");
+  let pixSt = await call("getOrderPixStatus", { orderId: placed.orderId, phone: "43999999999" });
+  if (pixSt.status !== "aguardando_pagamento" || !pixSt.pixCode) throw new Error(`status Pix: ${JSON.stringify(pixSt)}`);
+  const track = await call("getOrderStatus", { orderId: placed.orderId, phone: "43999999999" });
+  if (track.status !== "aguardando_pagamento") throw new Error(`acompanhamento: ${track.status}`);
+  if ((await stockOf()) !== 3) throw new Error(`estoque devia baixar na criacao: ${await stockOf()}`);
+  // Webhook com segredo errado recusa; pago libera para o painel ja pago
+  await callExpectError("paymentWebhook", { provider: "stub", chargeId: placed.pix.chargeId, status: "paid", secret: "errado" });
+  const wh = await call("paymentWebhook", { provider: "stub", chargeId: placed.pix.chargeId, status: "paid", secret: process.env.PAYMENT_WEBHOOK_SECRET ?? "teste-webhook" });
+  if (!wh.paid || wh.orderId !== placed.orderId) throw new Error(`webhook pago: ${JSON.stringify(wh)}`);
+  orders = await call("listOrders", { storeId: loja.id });
+  const released = orders.orders.find((o) => o.id === placed.orderId);
+  if (!released || released.status !== "novo" || !released.paid || released.paymentStatus !== "pago") throw new Error(`liberado: ${JSON.stringify(released)}`);
+  // Cliente desiste: cancela e devolve estoque
+  const placed2 = await call("placeOrder", orderArgs);
+  await call("cancelPixOrder", { orderId: placed2.orderId, phone: "43999999999" });
+  pixSt = await call("getOrderPixStatus", { orderId: placed2.orderId, phone: "43999999999" });
+  if (pixSt.status !== "cancelado" || pixSt.paymentStatus !== "cancelado") throw new Error(`cancelado: ${JSON.stringify(pixSt)}`);
+  if ((await stockOf()) !== 3) throw new Error(`estoque nao devolveu no cancelamento: ${await stockOf()}`);
+  // Expirado no provedor: cancela e devolve
+  const placed3 = await call("placeOrder", orderArgs);
+  await call("paymentWebhook", { provider: "stub", chargeId: placed3.pix.chargeId, status: "expired", secret: process.env.PAYMENT_WEBHOOK_SECRET ?? "teste-webhook" });
+  pixSt = await call("getOrderPixStatus", { orderId: placed3.orderId, phone: "43999999999" });
+  if (pixSt.status !== "cancelado" || pixSt.paymentStatus !== "expirado") throw new Error(`expirado: ${JSON.stringify(pixSt)}`);
+  if ((await stockOf()) !== 3) throw new Error(`estoque nao devolveu na expiracao: ${await stockOf()}`);
+  // Cartao continua na maquininha: entra direto, sem cobranca online
+  const card = await call("placeOrder", { ...orderArgs, paymentMethod: "Cartão" });
+  if (card.pix) throw new Error("cartao gerou cobranca online");
+  orders = await call("listOrders", { storeId: loja.id });
+  if (!orders.orders.some((o) => o.id === card.orderId && o.status === "novo")) throw new Error("pedido cartao nao entrou no painel");
+  // Desligar volta ao Pix manual; desconectar tambem
+  await call("setMercadoPagoPixEnabled", { storeId: loja.id, enabled: false });
+  const off = await call("placeOrder", orderArgs);
+  if (off.pix) throw new Error("desligado ainda gerou Pix automatico");
+  await call("disconnectMercadoPago", { storeId: loja.id });
+  st = await call("getMercadoPagoStatus", { storeId: loja.id });
+  if (st.connected || st.enabled) throw new Error(`desconectado: ${JSON.stringify(st)}`);
+  return `pedido #${placed.orderId} liberou so depois do webhook pago; cancelar/expirar devolveu estoque; cartao sem cobranca online`;
+});
+
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

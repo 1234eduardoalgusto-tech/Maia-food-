@@ -82,6 +82,18 @@ export const stores = sqliteTable("stores", {
   waOutExtraText: text("wa_out_extra_text").notNull().default(""),
   waRobotMode: text("wa_robot_mode", { enum: ["maiafood", "ia"] }).notNull().default("maiafood"),
   waLastEvent: text("wa_last_event").notNull().default(""),
+  // Pix automático do cliente (Mercado Pago OAuth, por loja): o lojista
+  // conecta a PRÓPRIA conta pelo botão "Conectar Mercado Pago" (sem colar
+  // chave, sem o dono da plataforma confirmar) e o dinheiro do cliente cai
+  // direto na conta dele. Tokens ficam SÓ no servidor: nunca entram no
+  // storeShape nem em nenhuma resposta ao cliente/painel.
+  mpUserId: text("mp_user_id").notNull().default(""),
+  mpAccessToken: text("mp_access_token").notNull().default(""),
+  mpRefreshToken: text("mp_refresh_token").notNull().default(""),
+  mpTokenExpiresAt: integer("mp_token_expires_at", { mode: "timestamp_ms" }),
+  mpConnectedAt: integer("mp_connected_at", { mode: "timestamp_ms" }),
+  mpPixEnabled: integer("mp_pix_enabled", { mode: "boolean" }).notNull().default(false),
+  mpLastEvent: text("mp_last_event").notNull().default(""),
   aiWelcomeMessage: text("ai_welcome_message").notNull().default(""),
   aiHandoffRules: text("ai_handoff_rules").notNull().default(""),
   loyaltyPointsMode: text("loyalty_points_mode", { enum: ["por_real", "fixo"] }).notNull().default("por_real"),
@@ -220,7 +232,20 @@ export const orders = sqliteTable("orders", {
   subtotalCents: integer("subtotal_cents").notNull(),
   deliveryFeeCents: integer("delivery_fee_cents").notNull().default(0),
   totalCents: integer("total_cents").notNull(),
-  status: text("status", { enum: ["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"] }).notNull().default("novo"),
+  // aguardando_pagamento: pedido Pix automático criado, QR gerado, mas o
+  // cliente ainda não pagou — NÃO aparece no painel, não toca sirene, não
+  // imprime e não conta como venda. Pagou (webhook/consulta) -> "novo" (ou
+  // "preparando" com aceite automático). Expirou/cancelou -> "cancelado".
+  status: text("status", { enum: ["aguardando_pagamento", "novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"] }).notNull().default("novo"),
+  // Pagamento online do cliente (só Pix automático via Mercado Pago da
+  // loja; cartão continua na maquininha na entrega/retirada).
+  paymentStatus: text("payment_status", { enum: ["", "aguardando", "pago", "expirado", "cancelado"] }).notNull().default(""),
+  paymentProvider: text("payment_provider").notNull().default(""),
+  paymentChargeId: text("payment_charge_id").notNull().default(""),
+  pixCode: text("pix_code").notNull().default(""),
+  pixQrCode: text("pix_qr_code").notNull().default(""),
+  paymentExpiresAt: integer("payment_expires_at", { mode: "timestamp_ms" }),
+  paidAt: integer("paid_at", { mode: "timestamp_ms" }),
   refusalReason: text("refusal_reason").notNull().default(""),
   loyaltyPointsCredited: integer("loyalty_points_credited").notNull().default(0),
   cashbackCreditedCents: integer("cashback_credited_cents").notNull().default(0),

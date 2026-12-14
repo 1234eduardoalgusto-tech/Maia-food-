@@ -906,6 +906,7 @@ function receiptBlocks(s: PrinterSettings): PrinterFields {
 }
 
 const ORDER_STATUS_LABEL: Record<string, string> = {
+  aguardando_pagamento: "Aguardando pagamento Pix",
   novo: "Recebido", preparando: "Em preparação", pronto: "Pronto",
   saiu: "Saiu para entrega", entregue: "Entregue", cancelado: "Cancelado", recusado: "Recusado",
 };
@@ -1356,6 +1357,20 @@ export function saveOwnerToken(token: string) {
 }
 
 export function App() {
+  const [mpNotice, setMpNotice] = useState("");
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const mp = params.get("mercadopago");
+      if (!mp) return;
+      setMpNotice(mp === "conectado"
+        ? "Mercado Pago conectado! O Pix automático já está ligado no cardápio da sua loja — o cliente paga o Pix ao pedir e o pedido só chega depois de pago."
+        : "Não deu para conectar o Mercado Pago agora. Abra Configurações > Formas de Pagamento e toque em Conectar Mercado Pago de novo.");
+      params.delete("mercadopago");
+      const qs = params.toString();
+      window.history.replaceState(null, "", window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash);
+    } catch { /* sem URL editável neste ambiente */ }
+  }, []);
   const [view, setView] = useState<View>({ kind: "home" });
   const [restored, setRestored] = useState(false);
   const stores = useQuery({ queryKey: ["stores"], queryFn: () => api.listStores({}) });
@@ -1518,6 +1533,12 @@ export function App() {
       )}
 
       <main className="mx-auto max-w-5xl px-4 pb-10">
+        {mpNotice && (
+          <p role="status" className="mt-4 rounded-2xl border-2 border-emerald-300 bg-emerald-50 px-4 py-3 font-semibold text-emerald-900">
+            {mpNotice}
+            <button type="button" className="ml-3 underline" onClick={() => setMpNotice("")}>Fechar</button>
+          </p>
+        )}
         {view.kind === "home" && (
           <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={savedStore} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} />
         )}
@@ -2145,7 +2166,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const queryClient = useQueryClient();
   const [cart, setCart] = useState<Record<string, CartLine>>({});
   const [cartOpen, setCartOpen] = useState(false);
-  const [placed, setPlaced] = useState<{ orderId: number; waText: string; phone: string; pickupCode?: string } | null>(null);
+  const [placed, setPlaced] = useState<{ orderId: number; waText: string; phone: string; pickupCode?: string; pix?: { pixCode: string; pixQrCode: string; expiresAt: string } | null; totalCents?: number } | null>(null);
   const [waCopied, setWaCopied] = useState(false);
   const [waShowMsg, setWaShowMsg] = useState(false);
   const [placedNotice, setPlacedNotice] = useState("");
@@ -2326,12 +2347,12 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         customerPhone.trim() ? `Telefone: ${customerPhone.trim()}` : "",
         finalAddress ? `Endereço: ${finalAddress}` : "",
         chosenDeliveryCity ? `Cidade: ${chosenDeliveryCity.label}` : "",
-        `Pagamento: ${paymentMethod}${paymentMethod === "Dinheiro" && changeFor.trim() ? ` (troco para ${changeFor.trim()})` : ""}`,
+        `Pagamento: ${result.pix ? "Pix automático (pagar no QR Code — pedido libera depois de pago)" : paymentMethod}${paymentMethod === "Dinheiro" && changeFor.trim() ? ` (troco para ${changeFor.trim()})` : ""}`,
         scheduledAt.trim() ? `Agendado: ${scheduledAt.trim()}` : "",
         notes.trim() ? `Observações: ${notes.trim()}` : "",
       ].filter(Boolean);
       void api.trackAbandonedCart({ storeId, deviceKey, converted: true }).catch(() => undefined);
-      setPlaced({ orderId: result.orderId, waText: textLines.join("\n"), phone: customerPhone.trim(), pickupCode: result.pickupCode });
+      setPlaced({ orderId: result.orderId, waText: textLines.join("\n"), phone: customerPhone.trim(), pickupCode: result.pickupCode, pix: result.pix, totalCents: result.totalCents });
       saveLastOrder(storeId, result.orderId, customerPhone.trim());
       setTracking({ orderId: result.orderId, phone: customerPhone.trim() });
       setWaCopied(false);
@@ -2603,11 +2624,14 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                 <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-100">
                   <Check size={28} />
                 </span>
-                <h3 className="mt-3 font-display text-lg font-black">Pedido #{placed.orderId} registrado!</h3>
+                <h3 className="mt-3 font-display text-lg font-black">{placed.pix ? `Pedido #${placed.orderId} — falta pagar o Pix` : `Pedido #${placed.orderId} registrado!`}</h3>
+                {placed.pix && <PixPaymentPanel orderId={placed.orderId} phone={placed.phone} pixCode={placed.pix.pixCode} pixQrCode={placed.pix.pixQrCode} expiresAt={placed.pix.expiresAt} totalCents={placed.totalCents ?? total} />}
                 {placed.pickupCode && <p className="mt-1 text-sm">Senha do pedido: <strong className="font-display text-xl tracking-[0.3em]">{placed.pickupCode}</strong><span className="block text-[var(--dim)]">Apresente essa senha ao retirar/receber.</span></p>}
                 {feat?.showPhoneOnConfirm && store?.whatsapp && <p className="mt-1 text-sm">Telefone da loja: <strong>{fmtPhoneBR(store.whatsapp)}</strong></p>}
                 <p className="mt-1 text-sm text-[var(--dim)]">
-                  {waLink
+                  {placed.pix
+                    ? "Assim que o Pix cair, o pedido aparece no painel da loja sozinho. Se quiser, avise a loja no WhatsApp depois de pagar:"
+                    : waLink
                     ? "Seu pedido já está salvo no painel da loja — ele vale mesmo sem o WhatsApp. Para avisar a loja na hora, envie o pedido também no WhatsApp dela:"
                     : "A loja já recebeu seu pedido no painel dela. Esta loja ainda não configurou um WhatsApp válido para o envio direto."}
                 </p>
@@ -2831,8 +2855,18 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                   <div>
                     <label htmlFor="cust-payment" className={labelCls}>Pagamento</label>
                     <select id="cust-payment" className={inputCls} value={payMethods.includes(paymentMethod) ? paymentMethod : (payMethods[0] ?? "Pix")} onChange={(e) => setPaymentMethod(e.target.value)}>
-                      {payMethods.map((m) => (<option key={m} value={m}>{m}</option>))}
+                      {payMethods.map((m) => {
+                        const isPix = m.toLowerCase().includes("pix");
+                        const isCard = m.toLowerCase().includes("cart");
+                        const label = isPix && store?.mpPixConnected && store?.mpPixEnabled
+                          ? "Pix automático (pagar agora)"
+                          : isCard ? `${m} (maquininha na entrega/retirada)` : m;
+                        return (<option key={m} value={m}>{label}</option>);
+                      })}
                     </select>
+                    {paymentMethod.toLowerCase().includes("pix") && store?.mpPixConnected && store?.mpPixEnabled && (
+                      <p className="mt-1 text-sm font-semibold text-emerald-700">Você paga o Pix na próxima tela (QR Code e copia e cola) e o pedido só vai para a loja depois de pago. Sem pagar em 15 minutos, cancela sozinho.</p>
+                    )}
                   </div>
                   {paymentMethod.toLowerCase().includes("dinheiro") && (
                     <div>
@@ -2899,7 +2933,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                 {formError && <p role="alert" className="mt-3 text-sm font-semibold text-red-600 dark:text-red-400">{formError}</p>}
                 {/* formNoValidate de propósito: as conferências de verdade deste formulário (nome, pedido mínimo, loja aprovada) são feitas no submitOrder, com o erro escrito em português na própria tela. A validação nativa do navegador bloqueava o envio por causa do campo OPCIONAL de cupom (obrigatório/mínimo no esquema do validateCoupon) — todo cliente sem cupom ficava travado numa dica genérica em inglês, sem conseguir pedir. Era um dos bloqueios do fluxo de pedido. */}
                 <button type="submit" formNoValidate disabled={placeOrder.isPending || !store!.isOpen} className={`${btnPrimary} mt-4 w-full py-3.5 text-base`}>
-                  {placeOrder.isPending ? "Enviando…" : "Fazer pedido"}
+                  {placeOrder.isPending ? "Enviando…" : paymentMethod.toLowerCase().includes("pix") && store?.mpPixConnected && store?.mpPixEnabled ? "Fazer pedido e pagar com Pix" : "Fazer pedido"}
                 </button>
               </form>
             )}
@@ -2979,7 +3013,7 @@ export function ListRow({ label, desc, onClick, icon }: { label: string; desc?: 
   );
 }
 
-const ORDER_STATUS: { key: Order["status"]; label: string; next?: Order["status"]; nextLabel?: string }[] = [
+const ORDER_STATUS: { key: Exclude<Order["status"], "aguardando_pagamento">; label: string; next?: Exclude<Order["status"], "aguardando_pagamento">; nextLabel?: string }[] = [
   { key: "novo", label: "Recebido", next: "preparando", nextLabel: "Aceitar e preparar" },
   { key: "preparando", label: "Em preparação", next: "pronto", nextLabel: "Marcar pronto" },
   { key: "pronto", label: "Pronto", next: "saiu", nextLabel: "Saiu para entrega" },
@@ -4992,7 +5026,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
   });
   const setStatus = useMutation({
-    mutationFn: async (args: { orderId: number; status: Order["status"]; refusalReason?: string }) => {
+    mutationFn: async (args: { orderId: number; status: Exclude<Order["status"], "aguardando_pagamento">; refusalReason?: string }) => {
       let cancelPassword = "";
       if ((args.status === "cancelado" || args.status === "recusado") && store.optionalFeatures.cancelPasswordEnabled) {
         cancelPassword = window.prompt("Senha de cancelamento do responsável:") ?? "";
@@ -7571,6 +7605,140 @@ function MultiCitiesSettings({ store }: { store: Store }) {
   );
 }
 
+/* Pix automático do cliente (Mercado Pago da loja): QR + copia e cola.
+   O pedido só vai para o painel da loja depois de pago; esta tela mostra
+   o prazo e atualiza sozinha (o acompanhamento consulta o servidor, que
+   confirma no Mercado Pago). Cartão continua na maquininha. */
+export function PixPaymentPanel({ orderId, phone, pixCode, pixQrCode, expiresAt, totalCents }: {
+  orderId: number; phone: string; pixCode: string; pixQrCode: string; expiresAt: string | null; totalCents: number;
+}) {
+  const qc = useQueryClient();
+  const [qrUrl, setQrUrl] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  useEffect(() => {
+    if (pixQrCode.startsWith("data:image")) { setQrUrl(pixQrCode); return; }
+    if (!pixCode) { setQrUrl(""); return; }
+    let alive = true;
+    QRCode.toDataURL(pixCode, { width: 320, margin: 2 }).then((u) => { if (alive) setQrUrl(u); }).catch(() => { if (alive) setQrUrl(""); });
+    return () => { alive = false; };
+  }, [pixCode, pixQrCode]);
+  const cancel = useMutation({
+    mutationFn: async () => api.cancelPixOrder({ orderId, phone }),
+    onSuccess: () => { setMsg("Pedido cancelado — você não pagou nada."); qc.invalidateQueries({ queryKey: ["order-status", orderId, phone] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível cancelar agora."),
+  });
+  const leftMs = expiresAt ? new Date(expiresAt).getTime() - nowMs : 0;
+  const leftLabel = leftMs > 0
+    ? `${Math.floor(leftMs / 60000)}:${String(Math.floor((leftMs % 60000) / 1000)).padStart(2, "0")}`
+    : "0:00";
+  return (
+    <div className="mt-3 rounded-2xl border-2 border-emerald-300 bg-emerald-50 p-4 text-left dark:border-emerald-800 dark:bg-emerald-950">
+      <p className="font-display text-base font-black text-emerald-900 dark:text-emerald-100">Pague com Pix para a loja receber seu pedido</p>
+      <p className="mt-1 text-sm text-emerald-900 dark:text-emerald-100">
+        Total <strong>{fmt(totalCents)}</strong> — o pedido só vai para a loja <strong>depois que o Pix cair</strong>.
+        {expiresAt && <> Você tem <strong>{leftLabel}</strong> para pagar; se passar do prazo, o pedido cancela sozinho e você não paga nada.</>}
+      </p>
+      {qrUrl && <img src={qrUrl} alt="QR Code do Pix para pagar o pedido" className="mx-auto mt-3 h-56 w-56 rounded-xl bg-white p-2" />}
+      <p className="mt-2 text-center text-sm font-semibold">Aponte a câmera do aplicativo do seu banco para o QR Code, ou copie o código:</p>
+      <textarea readOnly aria-label="Código Pix copia e cola" value={pixCode} rows={3} onFocus={(e) => e.target.select()}
+        className="mt-2 w-full rounded-xl border border-[var(--border)] bg-white p-3 text-left text-xs text-black" />
+      <button type="button" className={`${btnPrimary} mt-2 w-full`}
+        onClick={() => { if (copyTextSync(pixCode)) { setCopied(true); setMsg("Código Pix copiado! Cole no aplicativo do seu banco para pagar."); } else { void copyTextToClipboard(pixCode).then((ok) => { setCopied(ok); setMsg(ok ? "Código Pix copiado! Cole no aplicativo do seu banco para pagar." : "A cópia automática foi bloqueada — selecione o código aqui em cima e copie."); }); } }}>
+        {copied ? "Código Pix copiado!" : "Copiar código Pix"}
+      </button>
+      <p role="status" className="mt-2 text-sm font-semibold">{msg || "Pagou? Esta tela confirma sozinha em poucos segundos — não precisa avisar a loja."}</p>
+      <button type="button" disabled={cancel.isPending} className={`${btnGhost} mt-2 w-full`} onClick={() => cancel.mutate()}>
+        {cancel.isPending ? "Cancelando…" : "Desistir e cancelar o pedido"}
+      </button>
+    </div>
+  );
+}
+
+/* Configurações > Formas de Pagamento: conectar o Mercado Pago da loja.
+   O lojista autoriza sozinho na conta dele (OAuth) — sem colar chave e
+   sem o dono da plataforma confirmar. Dinheiro do Pix cai direto nele. */
+export function MercadoPagoPixSettings({ store }: { store: Store }) {
+  const qc = useQueryClient();
+  const status = useQuery({ queryKey: ["mercadopago-status", store.id], queryFn: () => api.getMercadoPagoStatus({ storeId: store.id }) });
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["mercadopago-status", store.id] });
+    qc.invalidateQueries({ queryKey: ["stores"] });
+    qc.invalidateQueries({ queryKey: ["menu", store.id] });
+  };
+  const connect = useMutation({
+    mutationFn: async () => api.startMercadoPagoConnect({ storeId: store.id }),
+    onSuccess: (r) => {
+      if (r.url) { window.location.href = r.url; return; }
+      setErr(""); setMsg("Mercado Pago conectado! O Pix automático já está ligado no seu cardápio.");
+      refresh();
+    },
+    onError: (e) => { setMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível conectar agora."); },
+  });
+  const toggle = useMutation({
+    mutationFn: async (enabled: boolean) => api.setMercadoPagoPixEnabled({ storeId: store.id, enabled }),
+    onSuccess: (r) => { setErr(""); setMsg(r.enabled ? "Pix automático ligado no cardápio." : "Pix automático desligado — o cliente volta ao Pix manual/cartão/dinheiro na entrega."); refresh(); },
+    onError: (e) => { setMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível salvar."); },
+  });
+  const disconnect = useMutation({
+    mutationFn: async () => api.disconnectMercadoPago({ storeId: store.id }),
+    onSuccess: () => { setErr(""); setMsg("Mercado Pago desconectado e Pix automático desligado."); refresh(); },
+    onError: (e) => { setMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível desconectar."); },
+  });
+  const st = status.data;
+  return (
+    <div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+      <p className="font-display text-base font-black">Pix automático (Mercado Pago)</p>
+      <p className="mt-1">
+        O cliente paga o Pix na hora de pedir, com QR Code e copia e cola, e o pedido <strong>só chega no seu painel depois de pago</strong> —
+        sem você conferir comprovante. O dinheiro cai <strong>direto na sua conta do Mercado Pago</strong>; o MaiaFood não segura nada.
+        Cartão continua do seu jeito, na maquininha na entrega/retirada.
+      </p>
+      <p className="mt-2 text-[var(--dim)]">
+        Você conecta sozinho: toque no botão, entre na <strong>sua</strong> conta do Mercado Pago e autorize. Não precisa colar chave nenhuma,
+        nem esperar ninguém confirmar. A taxa do Pix é a do Mercado Pago na sua conta (hoje em torno de 0,99% por Pix recebido — confira na sua conta).
+      </p>
+      {status.isPending && <p className="mt-3 font-semibold">Conferindo a conexão…</p>}
+      {st && !st.platformConfigured && (
+        <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3 py-2 font-semibold text-amber-900">
+          O Pix automático ainda não foi liberado na plataforma: falta o dono do MaiaFood configurar a aplicação do Mercado Pago no servidor
+          (MERCADOPAGO_CLIENT_ID e MERCADOPAGO_CLIENT_SECRET, com a Redirect URL {st.redirectUri} cadastrada na aplicação).
+          Assim que liberar, o botão abaixo conecta sua conta em menos de um minuto.
+        </p>
+      )}
+      {st?.connected ? (
+        <>
+          <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 font-semibold text-emerald-900">
+            Mercado Pago conectado{st.connectedAt ? ` em ${new Date(st.connectedAt).toLocaleDateString("pt-BR")}` : ""} — {st.enabled ? "Pix automático LIGADO no cardápio." : "Pix automático desligado no momento."}
+          </p>
+          {st.lastEvent && <p className="mt-1 text-xs text-[var(--dim)]">{st.lastEvent}</p>}
+          <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 rounded-xl border border-[var(--border)] px-4 py-3">
+            <span className="font-semibold">Receber Pix automático no checkout<span className="block text-sm font-normal text-[var(--dim)]">Cliente escolhe Pix, paga na hora e o pedido libera sozinho.</span></span>
+            <input type="checkbox" aria-label="Ligar Pix automático" checked={st.enabled} disabled={toggle.isPending}
+              onChange={(e) => toggle.mutate(e.target.checked)} className="h-6 w-6 shrink-0 accent-emerald-600" />
+          </label>
+          <button type="button" disabled={disconnect.isPending} className={`${btnGhost} mt-3 w-full`} onClick={() => disconnect.mutate()}>
+            {disconnect.isPending ? "Desconectando…" : "Desconectar Mercado Pago"}
+          </button>
+        </>
+      ) : st ? (
+        <button type="button" disabled={connect.isPending || !st.platformConfigured} className={`${btnPrimary} mt-3 w-full py-3`} onClick={() => connect.mutate()}>
+          {connect.isPending ? "Abrindo o Mercado Pago…" : "Conectar Mercado Pago"}
+        </button>
+      ) : null}
+      {msg && <p role="status" className="mt-2 font-semibold text-emerald-700">{msg}</p>}
+      {err && <p role="alert" className="mt-2 font-semibold text-red-600">{err}</p>}
+    </div>
+  );
+}
+
 function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavigate?: (s: PanelScreen) => void; sub: ConfigSub | null; setSub: (s: ConfigSub | null) => void }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(store.name);
@@ -7733,7 +7901,8 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
         </>)}
         {sub === "pagamento" && (<>
           <div><label htmlFor="set-pix" className={labelCls}>Chave Pix da loja</label><input id="set-pix" {...FIELDS.updateStoreSettingsFull.pixKey} className={inputCls} value={pixKey} onChange={(e) => setPixKey(e.target.value)} placeholder="E-mail, telefone, CPF/CNPJ ou chave aleatória" /></div>
-          <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no PDV e nos pedidos manuais.</p></div>
+          <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no PDV e nos pedidos manuais. Cartão é na maquininha, na entrega/retirada.</p></div>
+          <MercadoPagoPixSettings store={store} />
         </>)}
         {sub === "multicidades" && (<>
           <p className="text-sm text-[var(--dim)]">Duas coisas aqui: a <strong>cidade onde a sua loja fica</strong> (para o cliente da sua cidade achar você no marketplace, sem misturar com outra cidade) e as <strong>cidades de entrega</strong> que o cliente escolhe ao enviar o pedido.</p>
@@ -10548,7 +10717,7 @@ export function OrderTracking({ orderId, phone }: { orderId: number; phone: stri
   useEffect(() => {
     const st = q.data?.status;
     if (st && prevStatus.current && prevStatus.current !== st) {
-      const label = ORDER_STATUS.find((s) => s.key === st)?.label ?? st;
+      const label = st === "aguardando_pagamento" ? "Aguardando pagamento Pix" : ORDER_STATUS.find((s) => s.key === st)?.label ?? st;
       setNotice(`Atualização do seu pedido: agora está "${label}".`);
     }
     if (st) prevStatus.current = st;
@@ -10579,8 +10748,10 @@ export function OrderTracking({ orderId, phone }: { orderId: number; phone: stri
           Informe este código ao motoboy na entrega: <span className="text-xl tracking-[0.3em]">{data.deliveryCode}</span>
         </p>
       )}
-      {finalBad ? (
-        <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 font-semibold text-red-700 dark:bg-red-950 dark:text-red-200">Pedido {data.status === "recusado" ? "recusado" : "cancelado"} pela loja.{data.refusalReason ? ` Motivo: ${data.refusalReason}` : ""}</p>
+      {data.status === "aguardando_pagamento" ? (
+        <PixPaymentPanel orderId={data.id} phone={phone} pixCode={data.pixCode} pixQrCode={data.pixQrCode} expiresAt={data.paymentExpiresAt} totalCents={data.totalCents} />
+      ) : finalBad ? (
+        <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 font-semibold text-red-700 dark:bg-red-950 dark:text-red-200">Pedido {data.status === "recusado" ? "recusado" : "cancelado"}{data.paymentStatus === "expirado" ? " porque o Pix não foi pago no prazo — você não pagou nada. É só fazer o pedido de novo." : data.paymentStatus === "cancelado" ? " antes do pagamento do Pix — você não pagou nada." : " pela loja."}{data.refusalReason && !data.paymentStatus ? ` Motivo: ${data.refusalReason}` : ""}</p>
       ) : (
         <ol className="mt-3 space-y-2">
           {steps.map((s, i) => (

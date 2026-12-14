@@ -42,6 +42,12 @@
 //   de desenvolvedores (Webhooks > Configurar notificações, evento
 //   "Order (Mercado Pago)") — valida a assinatura x-signature.
 //   Sem provedor, a fatura usa PIX manual e nada é fingido como automático.
+//   MERCADOPAGO_CLIENT_ID + MERCADOPAGO_CLIENT_SECRET (+ opcional
+//   MERCADOPAGO_REDIRECT_URI) — aplicação da plataforma para o Pix
+//   automático do cliente: cada lojista conecta a própria conta pelo
+//   botão "Conectar Mercado Pago" (OAuth) e recebe direto nela. A
+//   Redirect URL cadastrada na aplicação é
+//   https://maiafood.com.br/oauth/mercadopago/callback.
 
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
@@ -276,7 +282,24 @@ const server = Bun.serve({
     const path = decodeURIComponent(url.pathname);
 
     if (req.method === "GET" && path === "/healthz") {
-      return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY), paymentProvider: (process.env.PAYMENT_PROVIDER ?? "manual").toLowerCase() });
+      return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY), paymentProvider: (process.env.PAYMENT_PROVIDER ?? "manual").toLowerCase(), mercadoPagoOAuthConfigured: Boolean((process.env.MERCADOPAGO_CLIENT_ID || process.env.MP_CLIENT_ID) && (process.env.MERCADOPAGO_CLIENT_SECRET || process.env.MP_CLIENT_SECRET)) });
+    }
+
+    if (path === "/oauth/mercadopago/callback") {
+      // Retorno do lojista autorizando o MaiaFood na conta dele do Mercado
+      // Pago (Pix automático): troca o código pelos tokens no servidor e
+      // volta para o painel com o aviso. Código/state nunca são logados.
+      if (req.method !== "GET") return Response.json({ error: "Method not allowed" }, { status: 405 });
+      const code = url.searchParams.get("code") ?? "";
+      const state = url.searchParams.get("state") ?? "";
+      const def: any = (Actions as any).mercadoPagoOAuthCallback;
+      try {
+        const args = def.request.parse({ code, state });
+        await def.handler(buildCtx(randomUUID(), db), args);
+        return new Response(null, { status: 302, headers: { location: "/?mercadopago=conectado" } });
+      } catch {
+        return new Response(null, { status: 302, headers: { location: "/?mercadopago=erro" } });
+      }
     }
 
     if (path === "/webhooks/pagamento") {
