@@ -88,6 +88,10 @@
     width: 100%;
     border: none !important;
   }
+  /* Bobina térmica pela janela de impressão: largura do papel escolhido
+     (58/80 mm) para a comanda não sair esticada na folha. */
+  #comanda-print[data-paper="58"] { width: 58mm; }
+  #comanda-print[data-paper="80"] { width: 80mm; }
 }
 
 /* Campo de foto do item: o campo do aparelho é o botão inteiro, visível e

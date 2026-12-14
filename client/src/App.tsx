@@ -730,13 +730,18 @@ async function testOrderSound(): Promise<boolean> {
  * (por loja); o liga/desliga da impressão automática e o nome da impressora
  * continuam salvos na loja (servidor), como já eram.
  *
- * Bluetooth de verdade: Web Bluetooth (Chrome/Android) — "Escanear
- * dispositivos" abre a lista do próprio navegador (a página não pode listar
- * aparelhos sozinha, sem o lojista escolher), parear conecta e a comanda vai
- * em ESC/POS para a característica de escrita da impressora. Navegador sem
- * Web Bluetooth (iPhone/Safari, por exemplo) mostra o aviso honesto e a
- * comanda continua imprimível pela janela de impressão do aparelho.
+ * Tipos de impressora (antigas e novas): Bluetooth BLE (Web Bluetooth),
+ * USB (WebUSB) e janela de impressão do aparelho imprimem direto do
+ * navegador quando ele suporta. Bluetooth clássico (SPP) e rede/IP (porta
+ * 9100) o navegador NÃO alcança — Web Bluetooth só fala BLE e página web
+ * não abre conexão TCP crua, e o servidor do MaiaFood fica na nuvem, fora
+ * da rede da loja. Para esses dois, a tela salva o perfil, explica o limite
+ * sem fingir conexão e oferece os caminhos reais: janela de impressão com
+ * a impressora instalada no aparelho, arquivo ESC/POS (.prn) para o
+ * programa/agente local da impressora e, no futuro, o aplicativo nativo.
  */
+type PrinterConnection = "ble" | "spp" | "usb" | "rede" | "janela";
+type PrinterCompat = "nova" | "antiga";
 type PrinterMode = "completa" | "resumida" | "cozinha";
 type PrinterFont = "pequena" | "normal" | "grande";
 type PrinterFields = {
@@ -744,15 +749,34 @@ type PrinterFields = {
   precos: boolean; total: boolean; pagamento: boolean; observacoes: boolean;
 };
 type PrinterSettings = {
+  connection: PrinterConnection; compat: PrinterCompat; cutter: boolean;
   custom: boolean; advanced: boolean; mode: PrinterMode; font: PrinterFont;
   paper: "58" | "80"; copies: number; fields: PrinterFields;
   btName: string; btId: string;
+  usbName: string; usbId: string;
+  networkHost: string; networkPort: number;
 };
 const PRINTER_DEFAULTS: PrinterSettings = {
+  connection: "janela", compat: "nova", cutter: true,
   custom: false, advanced: false, mode: "completa", font: "normal",
   paper: "80", copies: 1,
   fields: { loja: true, cliente: true, telefone: true, endereco: true, precos: true, total: true, pagamento: true, observacoes: true },
-  btName: "", btId: "",
+  btName: "", btId: "", usbName: "", usbId: "",
+  networkHost: "", networkPort: 9100,
+};
+const PRINTER_CONNECTION_LABEL: Record<PrinterConnection, string> = {
+  ble: "Bluetooth nova (BLE)",
+  spp: "Bluetooth antiga (clássico/SPP)",
+  usb: "USB (cabo)",
+  rede: "Rede / Wi-Fi (IP)",
+  janela: "Janela de impressão do aparelho",
+};
+const PRINTER_CONNECTION_DESC: Record<PrinterConnection, string> = {
+  ble: "Impressoras Bluetooth mais novas. Pareia e imprime direto pelo Chrome (Android/PC).",
+  spp: "Impressoras Bluetooth antigas, do tipo que pareia nas configurações do celular. O navegador não fala esse Bluetooth — veja o caminho abaixo, sem fingir conexão.",
+  usb: "Impressora ligada por cabo USB neste aparelho/PC. Imprime direto pelo Chrome quando ele suporta WebUSB.",
+  rede: "Impressora com IP na rede da loja (porta 9100). O navegador e o servidor na nuvem não alcançam esse IP — veja os caminhos reais abaixo.",
+  janela: "A impressora já instalada no aparelho/PC (USB, rede ou Bluetooth do sistema). Você escolhe na janela que abre.",
 };
 function printerSettingsKey(storeId: number): string { return `maia-food:printer:${storeId}`; }
 function loadPrinterSettings(storeId: number): PrinterSettings {
@@ -762,8 +786,12 @@ function loadPrinterSettings(storeId: number): PrinterSettings {
     const parsed = JSON.parse(raw) as Partial<PrinterSettings>;
     return {
       ...PRINTER_DEFAULTS, ...parsed,
+      // Perfil salvo antes de existir escolha de tipo: quem já tinha
+      // Bluetooth pareado continua no BLE; o resto cai na janela.
+      connection: parsed.connection ?? (parsed.btName ? "ble" : "janela"),
       fields: { ...PRINTER_DEFAULTS.fields, ...(parsed.fields ?? {}) },
       copies: Math.min(3, Math.max(1, Number(parsed.copies) || 1)),
+      networkPort: Math.min(65535, Math.max(1, Number(parsed.networkPort) || 9100)),
     };
   } catch { return { ...PRINTER_DEFAULTS, fields: { ...PRINTER_DEFAULTS.fields } }; }
 }
@@ -866,7 +894,7 @@ function btPrinterConnected(): boolean {
   return !!btPrinterChar && !!btPrinterDevice?.gatt?.connected;
 }
 /** Serviços BLE mais comuns em impressora térmica (para o navegador liberar o acesso). */
-const BT_PRINTER_SERVICES = [0x18f0, 0xff00, 0xffe0, 0xfff0, 0x1800, 0x1801, "49535343-fe7d-4ae5-8fa9-9fafd205e455", "e7810a71-73ae-499d-8c15-faa9aef0c3f2"];
+const BT_PRINTER_SERVICES = [0x18f0, 0xff00, 0xffe0, 0xfff0, 0xae30, 0xae00, 0x1800, 0x1801, 0x180a, "49535343-fe7d-4ae5-8fa9-9fafd205e455", "e7810a71-73ae-499d-8c15-faa9aef0c3f2", "000018f0-0000-1000-8000-00805f9b34fb"];
 async function connectBtPrinter(device: BtDevice): Promise<void> {
   if (!device.gatt) throw new Error("Este dispositivo não aceita conexão Bluetooth pelo navegador.");
   const server = await device.gatt.connect();
@@ -914,20 +942,52 @@ function disconnectBtPrinter() {
   btPrinterChar = null;
   try { window.dispatchEvent(new Event("maia-food:printer-changed")); } catch { /* tela lê no próximo toque */ }
 }
-/** Comanda em ESC/POS: fonte, largura do papel e corte no fim. */
+/**
+ * Comanda em ESC/POS (padrão das térmicas antigas e novas): acentos em
+ * CP850 — a tabela que impressora térmica entende —, largura conforme o
+ * papel (58/80 mm) e a fonte, e corte no fim só se a impressora tiver
+ * guilhotina (modelo antigo sem corte só avança o papel).
+ */
+const CP850: Record<string, number> = {
+  "á": 0xa0, "à": 0x85, "â": 0x83, "ã": 0xc6, "ä": 0x84, "é": 0x82, "è": 0x8a, "ê": 0x88, "ë": 0x89,
+  "í": 0xa1, "ì": 0x8d, "î": 0x8c, "ï": 0x8b, "ó": 0xa2, "ò": 0x95, "ô": 0x93, "õ": 0xe4, "ö": 0x94,
+  "ú": 0xa3, "ù": 0x97, "û": 0x96, "ü": 0x81, "ç": 0x87, "ñ": 0xa4,
+  "Á": 0xb5, "À": 0xb7, "Â": 0xb6, "Ã": 0xc7, "É": 0x90, "Ê": 0xd2, "Í": 0xd6, "Ó": 0xe0, "Ô": 0xe2,
+  "Õ": 0xe5, "Ú": 0xe9, "Ü": 0x9a, "Ç": 0x80, "Ñ": 0xa5, "º": 0xa7, "ª": 0xa6, "°": 0xf8,
+};
+function escPosEncode(text: string): Uint8Array {
+  const out: number[] = [];
+  for (const ch of text) {
+    const code = ch.charCodeAt(0);
+    if (code < 0x80) out.push(code);
+    else if (CP850[ch] != null) out.push(CP850[ch]);
+    else if (ch === "—" || ch === "–") out.push(0x2d);
+    else if (ch === "·" || ch === "•") out.push(0x2e);
+    else if (ch === "“" || ch === "”") out.push(0x22);
+    else if (ch === "‘" || ch === "’") out.push(0x27);
+    // Emoji/símbolo que a térmica não tem: sai fora, sem quebrar a comanda.
+  }
+  return new Uint8Array(out);
+}
 function escPosBytes(text: string, s: PrinterSettings): Uint8Array {
-  const width = s.paper === "58" ? 32 : 48;
-  const clean = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^\x20-\x7e\n]/g, "");
+  // Colunas por linha: fonte pequena (fonte B da impressora) cabe mais,
+  // fonte grande (dobrada) cabe metade.
+  const base = s.paper === "58" ? 32 : 48;
+  const width = s.font === "grande" ? Math.floor(base / 2) : s.font === "pequena" ? (s.paper === "58" ? 42 : 64) : base;
   const wrapped: string[] = [];
-  for (const raw of clean.split("\n")) {
+  for (const raw of text.split("\n")) {
     let line = raw;
     while (line.length > width) { wrapped.push(line.slice(0, width)); line = `  ${line.slice(width)}`; }
     wrapped.push(line);
   }
-  const body = new TextEncoder().encode(wrapped.join("\n") + "\n\n\n");
-  const sizeByte = s.font === "grande" ? 0x11 : s.font === "pequena" ? 0x00 : 0x01;
-  const head = new Uint8Array([0x1b, 0x40, 0x1b, 0x61, 0x00, 0x1d, 0x21, sizeByte]);
-  const tail = new Uint8Array([0x1d, 0x21, 0x00, 0x1d, 0x56, 0x42, 0x00]);
+  const body = escPosEncode(wrapped.join("\n") + "\n\n\n");
+  const sizeByte = s.font === "grande" ? 0x11 : s.font === "normal" ? 0x01 : 0x00;
+  // ESC @ inicializa, ESC t 2 = tabela CP850 (acentos), ESC M = fonte A/B,
+  // ESC a 0 = esquerda, GS ! = tamanho.
+  const head = new Uint8Array([0x1b, 0x40, 0x1b, 0x74, 0x02, 0x1b, 0x4d, s.font === "pequena" ? 0x01 : 0x00, 0x1b, 0x61, 0x00, 0x1d, 0x21, sizeByte]);
+  const tail = s.cutter
+    ? new Uint8Array([0x1d, 0x21, 0x00, 0x1d, 0x56, 0x42, 0x00])
+    : new Uint8Array([0x1d, 0x21, 0x00, 0x0a, 0x0a]);
   const out = new Uint8Array(head.length + body.length + tail.length);
   out.set(head, 0); out.set(body, head.length); out.set(tail, head.length + body.length);
   return out;
@@ -937,14 +997,163 @@ async function printTextBluetooth(text: string, s: PrinterSettings): Promise<voi
     throw new Error("Impressora Bluetooth não está conectada neste aparelho. Vá em Impressoras → Escanear dispositivos e pareie de novo.");
   }
   const bytes = escPosBytes(text, s);
+  // Impressora antiga tem memória curta: manda em pedaços pequenos e
+  // devagar, senão ela perde o meio da comanda. A nova aguenta pedaço maior.
+  const chunkSize = s.compat === "antiga" ? 20 : 180;
+  const delayMs = s.compat === "antiga" ? 80 : 20;
   for (let copy = 0; copy < s.copies; copy++) {
-    for (let i = 0; i < bytes.length; i += 180) {
-      const chunk = bytes.slice(i, i + 180);
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const chunk = bytes.slice(i, i + chunkSize);
       if (btPrinterChar!.writeValueWithoutResponse) await btPrinterChar!.writeValueWithoutResponse(chunk);
       else await btPrinterChar!.writeValue(chunk);
-      await new Promise((r) => setTimeout(r, 30));
+      await new Promise((r) => setTimeout(r, delayMs));
     }
   }
+}
+
+/* --- WebUSB + ESC/POS (impressora térmica no cabo, antiga ou nova) --- */
+type UsbEndpoint = { endpointNumber: number; direction: string; type: string };
+type UsbAlternate = { interfaceClass: number; endpoints: UsbEndpoint[] };
+type UsbInterface = { interfaceNumber: number; alternates: UsbAlternate[]; alternate: UsbAlternate };
+type UsbDevice = {
+  vendorId: number; productId: number; productName?: string; manufacturerName?: string; serialNumber?: string;
+  configuration: { interfaces: UsbInterface[] } | null;
+  configurations: { configurationValue: number; interfaces: UsbInterface[] }[];
+  open: () => Promise<void>; close: () => Promise<void>;
+  selectConfiguration: (n: number) => Promise<void>;
+  claimInterface: (n: number) => Promise<void>;
+  releaseInterface: (n: number) => Promise<void>;
+  selectAlternateInterface: (iface: number, alt: number) => Promise<void>;
+  transferOut: (endpoint: number, data: BufferSource) => Promise<{ status: string; bytesWritten: number }>;
+};
+type UsbNavigator = {
+  usb?: {
+    requestDevice: (opts: unknown) => Promise<UsbDevice>;
+    getDevices: () => Promise<UsbDevice[]>;
+  };
+};
+function usbApi(): UsbNavigator["usb"] | null {
+  try { return (navigator as unknown as UsbNavigator).usb ?? null; } catch { return null; }
+}
+let usbPrinterDevice: UsbDevice | null = null;
+let usbPrinterEndpoint = 0;
+let usbPrinterInterface = -1;
+function usbDeviceId(d: UsbDevice): string {
+  return `${d.vendorId}:${d.productId}:${d.serialNumber ?? ""}`;
+}
+function usbDeviceName(d: UsbDevice): string {
+  return d.productName || d.manufacturerName || "Impressora USB";
+}
+async function connectUsbPrinter(device: UsbDevice): Promise<void> {
+  await device.open();
+  if (!device.configuration) await device.selectConfiguration(device.configurations[0]?.configurationValue ?? 1);
+  const interfaces = device.configuration?.interfaces ?? [];
+  // Prefere interface de impressora (classe 7); modelo antigo pode se
+  // apresentar como classe do fabricante — aceita qualquer uma com saída.
+  const ordered = [...interfaces].sort((a, b) =>
+    Number(b.alternates.some((alt) => alt.interfaceClass === 7)) - Number(a.alternates.some((alt) => alt.interfaceClass === 7)));
+  for (const iface of ordered) {
+    for (let altIdx = 0; altIdx < iface.alternates.length; altIdx++) {
+      const endpoint = iface.alternates[altIdx]?.endpoints.find((e) => e.direction === "out" && e.type === "bulk");
+      if (!endpoint) continue;
+      try {
+        await device.claimInterface(iface.interfaceNumber);
+        if (altIdx > 0) await device.selectAlternateInterface(iface.interfaceNumber, altIdx);
+      } catch {
+        throw new Error("O aparelho não liberou a impressora USB para o navegador. No Windows, o driver dela pode estar segurando o acesso — nesse caso imprima pela janela de impressão. No Android, confira o cabo/adaptador OTG.");
+      }
+      usbPrinterDevice = device;
+      usbPrinterEndpoint = endpoint.endpointNumber;
+      usbPrinterInterface = iface.interfaceNumber;
+      try { window.dispatchEvent(new Event("maia-food:printer-changed")); } catch { /* tela lê no próximo toque */ }
+      return;
+    }
+  }
+  try { await device.close(); } catch { /* já fechada */ }
+  throw new Error("Este dispositivo USB não tem porta de impressão que o navegador reconheça. Confira se é a impressora mesmo, ou imprima pela janela de impressão do aparelho.");
+}
+/** Escolher a impressora USB na lista do navegador e conectar. */
+async function scanAndPairUsbPrinter(showAll: boolean): Promise<{ name: string; id: string }> {
+  const usb = usbApi();
+  if (!usb) throw new Error("Este navegador não suporta USB direto (WebUSB). Use o Chrome no PC ou no Android; no iPhone/Safari, a impressão sai pela janela de impressão do aparelho.");
+  const device = await usb.requestDevice({ filters: showAll ? [{}] : [{ classCode: 7 }] });
+  await connectUsbPrinter(device);
+  return { name: usbDeviceName(device), id: usbDeviceId(device) };
+}
+async function reconnectUsbPrinter(usbId: string): Promise<boolean> {
+  if (usbPrinterDevice && usbPrinterEndpoint) return true;
+  const usb = usbApi();
+  if (!usb || !usbId) return false;
+  try {
+    const devices = await usb.getDevices();
+    const device = devices.find((d) => usbDeviceId(d) === usbId) ?? devices[0];
+    if (!device) return false;
+    await connectUsbPrinter(device);
+    return true;
+  } catch { return false; }
+}
+function disconnectUsbPrinter() {
+  const device = usbPrinterDevice;
+  const iface = usbPrinterInterface;
+  usbPrinterDevice = null;
+  usbPrinterEndpoint = 0;
+  usbPrinterInterface = -1;
+  if (device) {
+    void (async () => {
+      try { if (iface >= 0) await device.releaseInterface(iface); } catch { /* já solta */ }
+      try { await device.close(); } catch { /* já fechada */ }
+    })();
+  }
+  try { window.dispatchEvent(new Event("maia-food:printer-changed")); } catch { /* tela lê no próximo toque */ }
+}
+async function printTextUsb(text: string, s: PrinterSettings): Promise<void> {
+  if (!(await reconnectUsbPrinter(s.usbId)) || !usbPrinterDevice) {
+    throw new Error("Impressora USB não está conectada neste aparelho. Vá em Impressoras → Conectar impressora USB e escolha ela na lista do navegador.");
+  }
+  const bytes = escPosBytes(text, s);
+  const chunkSize = s.compat === "antiga" ? 256 : 4096;
+  for (let copy = 0; copy < s.copies; copy++) {
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const result = await usbPrinterDevice.transferOut(usbPrinterEndpoint, bytes.slice(i, i + chunkSize));
+      if (result.status !== "ok") throw new Error("A impressora USB não aceitou a comanda. Confira papel, tampa e cabo, e tente de novo.");
+      if (s.compat === "antiga") await new Promise((r) => setTimeout(r, 30));
+    }
+  }
+}
+
+/**
+ * Imprime direto na impressora escolhida (BLE ou USB). SPP, rede/IP e
+ * janela não imprimem direto do navegador — quem chama trata o aviso
+ * honesto e oferece janela de impressão / arquivo .prn.
+ */
+async function printReceiptDirect(text: string, s: PrinterSettings): Promise<void> {
+  if (s.connection === "ble") return printTextBluetooth(text, s);
+  if (s.connection === "usb") return printTextUsb(text, s);
+  if (s.connection === "spp") {
+    throw new Error("Impressora Bluetooth antiga (clássico/SPP) não imprime direto pelo navegador — ele só fala Bluetooth novo (BLE). Use a janela de impressão com ela instalada no aparelho, baixe o arquivo da comanda (.prn) ou aguarde o aplicativo MaiaFood, que vai falar com ela direto.");
+  }
+  if (s.connection === "rede") {
+    throw new Error(`Impressora de rede (${s.networkHost || "IP não informado"}:${s.networkPort}) não imprime direto pelo navegador nem pelo servidor na nuvem, que não alcançam a rede da loja. Use a janela de impressão com ela instalada no aparelho ou baixe o arquivo da comanda (.prn) para o programa/agente local dela.`);
+  }
+  throw new Error("Este tipo imprime pela janela de impressão do aparelho — toque em Imprimir / salvar em PDF e escolha a impressora.");
+}
+/** Baixa a comanda em ESC/POS (.prn): o arquivo que a impressora entende. */
+function downloadEscPosFile(text: string, s: PrinterSettings, filename: string) {
+  const bytes = escPosBytes(text, s);
+  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+function printerDirectLabel(s: PrinterSettings): string {
+  if (s.connection === "ble") return s.btName ? `Imprimir na Bluetooth (${s.btName})` : "Imprimir na Bluetooth";
+  if (s.connection === "usb") return s.usbName ? `Imprimir na USB (${s.usbName})` : "Imprimir na USB";
+  return "";
 }
 
 function readCookieValue(name: string): string {
@@ -3392,8 +3601,8 @@ function PainelView({
   }, [waitingNew]);
   const store = menu.data?.store ?? stores.find((s) => s.id === storeId);
   // Impressão automática ao receber pedido novo (Configurações de
-  // Impressoras): imprime a comanda na impressora Bluetooth pareada neste
-  // aparelho. Pedido que já estava na tela quando o painel abriu não
+  // Impressoras): imprime a comanda direto na impressora deste aparelho
+  // (Bluetooth BLE ou USB). Pedido que já estava na tela quando o painel abriu não
   // imprime (sem enxurrada de comanda antiga) e cada pedido imprime uma vez
   // só neste aparelho. Sem impressora conectada, avisa na tela — nunca finge
   // que imprimiu.
@@ -3413,11 +3622,12 @@ function PainelView({
     const settings = loadPrinterSettings(storeId);
     void (async () => {
       for (const order of fresh) {
+        const deviceName = settings.connection === "usb" ? settings.usbName : settings.btName;
         try {
-          await printTextBluetooth(buildReceiptText(store, order, settings), settings);
-          setAutoPrintNotice(`Comanda do pedido #${order.id} impressa automaticamente${settings.btName ? ` em ${settings.btName}` : ""}.`);
-        } catch {
-          setAutoPrintNotice(`Pedido #${order.id} chegou e a impressão automática está ligada, mas nenhuma impressora Bluetooth está conectada neste aparelho. Abra Pedidos → Imprimir, ou pareie em Impressoras → Escanear dispositivos.`);
+          await printReceiptDirect(buildReceiptText(store, order, settings), settings);
+          setAutoPrintNotice(`Comanda do pedido #${order.id} impressa automaticamente${deviceName ? ` em ${deviceName}` : ""}.`);
+        } catch (e) {
+          setAutoPrintNotice(`Pedido #${order.id} chegou e a impressão automática está ligada, mas não imprimiu: ${e instanceof Error ? e.message : "impressora não respondeu."} Abra Pedidos → Imprimir para imprimir na mão.`);
         }
       }
     })();
@@ -3616,10 +3826,12 @@ function ImpressorasTab({ store }: { store: Store }) {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [scanning, setScanning] = useState(false);
+  const [usbBusy, setUsbBusy] = useState(false);
   const [connected, setConnected] = useState(btPrinterConnected);
   const [pickMode, setPickMode] = useState(false);
   const [pickFont, setPickFont] = useState(false);
   const btSupported = bluetoothApi() !== null;
+  const usbSupported = usbApi() !== null;
 
   useEffect(() => {
     const sync = () => setConnected(btPrinterConnected());
@@ -3641,7 +3853,7 @@ function ImpressorasTab({ store }: { store: Store }) {
       storeId: store.id, name: store.name, description: store.description, whatsapp: store.whatsapp, email: store.email, taxId: store.taxId, address: store.address, hours: store.hours,
       deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.isOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
       prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
-      autoPrint, printerName: (settings.btName || printerName).trim(), openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
+      autoPrint, printerName: (settings.connection === "usb" ? settings.usbName : settings.connection === "rede" && settings.networkHost ? `Rede ${settings.networkHost}:${settings.networkPort}` : settings.btName || printerName).trim(), openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
       loyaltyEnabled: store.loyaltyEnabled, cashbackPercent: store.cashbackPercent,
     }),
     onSuccess: () => { setSaved(true); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
@@ -3665,6 +3877,21 @@ function ImpressorasTab({ store }: { store: Store }) {
     } finally { setScanning(false); }
   };
 
+  const scanUsb = async (showAll: boolean) => {
+    setError(""); setNotice(""); setUsbBusy(true);
+    try {
+      const paired = await scanAndPairUsbPrinter(showAll);
+      update({ usbName: paired.name, usbId: paired.id });
+      setPrinterName(paired.name);
+      setNotice(`Impressora USB ${paired.name} conectada neste aparelho. Toque em "Imprimir comanda de teste" para conferir.`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : "";
+      setError(/cancel|notfounderror|user|no device/i.test(msg) && !/não suporta/i.test(msg)
+        ? "Nenhuma impressora USB foi escolhida — nada foi conectado. Confira o cabo ligado e toque em Conectar impressora USB de novo."
+        : msg || "Não foi possível conectar a impressora USB. Confira cabo, papel e se ela está ligada.");
+    } finally { setUsbBusy(false); }
+  };
+
   const testOrder: Order = {
     id: 0, status: "novo", orderType: "delivery", customerName: "Cliente de teste",
     customerPhone: "", address: "Rua de teste, 123", customerCpf: "", pickupCode: "",
@@ -3678,21 +3905,30 @@ function ImpressorasTab({ store }: { store: Store }) {
     refusalReason: "",
   } as unknown as Order;
 
+  const printTestWindow = () => {
+    setError("");
+    try { window.print(); setNotice("A comanda de teste abriu na janela de impressão do aparelho — escolha a impressora instalada nele."); }
+    catch { setError("Este aparelho bloqueou a janela de impressão. Abra o MaiaFood no navegador do aparelho e tente de novo."); }
+  };
   const printTest = async () => {
     setError(""); setNotice("");
-    if (connected || settings.btId) {
+    if (settings.connection === "ble" || settings.connection === "usb") {
       try {
-        await printTextBluetooth(buildReceiptText(store, testOrder, settings), settings);
-        setConnected(true);
-        setNotice("Comanda de teste enviada para a impressora Bluetooth.");
-        return;
+        await printReceiptDirect(buildReceiptText(store, testOrder, settings), settings);
+        setConnected(btPrinterConnected());
+        setNotice(`Comanda de teste enviada para a impressora ${settings.connection === "usb" ? "USB" : "Bluetooth"}. Se saiu cortada ou com acento trocado, ajuste papel/perfil acima e teste de novo.`);
       } catch (e) {
-        setError(e instanceof Error ? e.message : "A impressora Bluetooth não respondeu.");
-        return;
+        setError(e instanceof Error ? e.message : "A impressora não respondeu.");
       }
+      return;
     }
-    try { window.print(); setNotice("Sem impressora Bluetooth pareada, a comanda de teste abriu na janela de impressão do aparelho."); }
-    catch { setError("Este aparelho bloqueou a janela de impressão. Pareie uma impressora Bluetooth ou abra o MaiaFood no navegador."); }
+    if (settings.connection === "rede" && !settings.networkHost.trim()) {
+      setError("Informe o IP da impressora de rede acima antes de testar.");
+      return;
+    }
+    // SPP/rede/janela: o teste real neste aparelho é a janela de impressão
+    // (com a impressora instalada) ou o arquivo .prn — sem fingir envio direto.
+    printTestWindow();
   };
 
   const toggleRow = (title: string, desc: string, on: boolean, set: (v: boolean) => void) => (
@@ -3722,9 +3958,121 @@ function ImpressorasTab({ store }: { store: Store }) {
     { key: "observacoes", label: "Observações do pedido" },
   ];
 
+  const connectionBadge = (c: PrinterConnection): string =>
+    c === "ble" ? (btSupported ? "Imprime direto aqui" : "Sem Bluetooth neste navegador")
+    : c === "usb" ? (usbSupported ? "Imprime direto aqui" : "Sem USB direto neste navegador")
+    : c === "janela" ? "Funciona em qualquer aparelho"
+    : "Não imprime direto do navegador";
+
   return (
     <section className="mt-5 max-w-2xl">
       <div className="rounded-3xl bg-[#f6f6f3] p-4 sm:p-5">
+        <p className="font-display text-lg font-black">Tipo de impressora</p>
+        <p className="mt-0.5 text-sm text-[#5c6b62]">Escolha como a sua impressora liga — antiga ou nova. O que o navegador não alcança, a tela explica sem fingir conexão.</p>
+        <div className="mt-3 space-y-2" role="radiogroup" aria-label="Tipo de impressora">
+          {(Object.keys(PRINTER_CONNECTION_LABEL) as PrinterConnection[]).map((c) => (
+            <button key={c} type="button" role="radio" aria-checked={settings.connection === c}
+              onClick={() => { update({ connection: c }); setError(""); setNotice(""); }}
+              className={`w-full rounded-2xl border-2 bg-white px-4 py-3 text-left ${settings.connection === c ? "border-[#0f766e]" : "border-transparent"}`}>
+              <span className="flex flex-wrap items-center gap-2">
+                <span className="font-display font-black">{PRINTER_CONNECTION_LABEL[c]}</span>
+                <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${connectionBadge(c).startsWith("Imprime") || connectionBadge(c).startsWith("Funciona") ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}>{connectionBadge(c)}</span>
+              </span>
+              <span className="mt-0.5 block text-sm text-[#5c6b62]">{PRINTER_CONNECTION_DESC[c]}</span>
+            </button>
+          ))}
+        </div>
+
+        {settings.connection === "spp" && (
+          <div role="alert" className="mt-3 rounded-2xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">
+            <p>Impressora Bluetooth antiga (clássico/SPP) só pareia nas configurações do celular — o navegador não tem acesso a esse Bluetooth, então o MaiaFood na web não consegue mandar a comanda direto para ela. Nada aqui finge que conectou.</p>
+            <p className="mt-1.5">Caminhos reais hoje: instale/pareie ela no aparelho e imprima pela <strong>janela de impressão</strong>; baixe o <strong>arquivo da comanda (.prn)</strong> no teste abaixo; ou teste se ela também aparece no <strong>Bluetooth nova (BLE)</strong> — alguns modelos têm os dois. O aplicativo MaiaFood (Play Store) é quem vai falar com ela direto.</p>
+            <button type="button" onClick={() => update({ connection: "ble" })} className="mt-2 rounded-xl border border-amber-700 px-3 py-2 font-display font-bold text-amber-900">Testar se ela aparece no Bluetooth nova (BLE)</button>
+          </div>
+        )}
+        {settings.connection === "usb" && (
+          <div className="mt-3 rounded-2xl bg-white px-4 py-3">
+            {!usbSupported && (
+              <p role="alert" className="rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">
+                Este navegador não suporta USB direto (WebUSB) — no iPhone/Safari é assim mesmo. Use o Chrome no PC ou no Android (com adaptador OTG no celular), ou imprima pela janela de impressão do aparelho.
+              </p>
+            )}
+            {settings.usbName ? (
+              <div className="flex flex-wrap items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-display text-lg font-black">{settings.usbName}</p>
+                  <p className="text-sm text-[#5c6b62]">Impressora USB deste aparelho — reconecta ao imprimir</p>
+                </div>
+                <button type="button" onClick={() => { disconnectUsbPrinter(); update({ usbName: "", usbId: "" }); setNotice("Impressora USB desconectada deste aparelho."); }} className="text-sm font-bold text-red-600 underline underline-offset-2">Desconectar</button>
+              </div>
+            ) : (
+              <p className="text-sm font-semibold text-[#5c6b62]">Nenhuma impressora USB conectada ainda. Ligue o cabo neste aparelho e toque no botão abaixo — a lista abre no próprio navegador.</p>
+            )}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" disabled={usbBusy || !usbSupported} onClick={() => void scanUsb(false)} className="rounded-xl bg-[#0f766e] px-4 py-2.5 font-display font-bold text-white disabled:opacity-40">
+                {usbBusy ? "Conectando…" : "Conectar impressora USB"}
+              </button>
+              <button type="button" disabled={usbBusy || !usbSupported} onClick={() => void scanUsb(true)} className="rounded-xl border border-[#0f766e] px-4 py-2.5 font-display font-bold text-[#0f766e] disabled:opacity-40">
+                Não apareceu? Mostrar todos os USB
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-[#5c6b62]">No Windows, o driver da impressora pode segurar o USB e o navegador não conseguir acessar — se acontecer, a tela avisa e a comanda sai pela janela de impressão, com ela instalada no PC.</p>
+          </div>
+        )}
+        {settings.connection === "rede" && (
+          <div className="mt-3 rounded-2xl bg-white px-4 py-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_8rem]">
+              <div>
+                <label htmlFor="imp-ip" className="text-sm font-bold">IP da impressora na rede da loja</label>
+                <input id="imp-ip" className={`${inputCls} mt-1.5`} value={settings.networkHost} inputMode="decimal"
+                  onChange={(e) => update({ networkHost: e.target.value.replace(/[^0-9a-zA-Z.\-]/g, "") })} placeholder="Ex.: 192.168.0.50" />
+              </div>
+              <div>
+                <label htmlFor="imp-port" className="text-sm font-bold">Porta</label>
+                <input id="imp-port" className={`${inputCls} mt-1.5`} value={settings.networkPort} inputMode="numeric"
+                  onChange={(e) => update({ networkPort: Math.min(65535, Math.max(1, Number(e.target.value.replace(/\D/g, "")) || 9100)) })} />
+              </div>
+            </div>
+            <p role="alert" className="mt-3 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">
+              O IP fica salvo neste aparelho, mas o navegador não abre conexão direta com a impressora de rede e o servidor do MaiaFood fica na nuvem, fora da rede da sua loja — ninguém aqui finge que imprimiu no IP. Caminhos reais: instale a impressora neste aparelho/PC e imprima pela <strong>janela de impressão</strong>, ou baixe o <strong>arquivo da comanda (.prn)</strong> no teste abaixo para o programa/agente local dela. Impressão direta no IP pede um agente instalado na loja ou o aplicativo MaiaFood.
+            </p>
+          </div>
+        )}
+        {settings.connection === "janela" && (
+          <p className="mt-3 rounded-2xl bg-white px-4 py-3 text-sm font-semibold text-[#5c6b62]">
+            A comanda abre na janela de impressão do aparelho e você escolhe a impressora já instalada nele (USB, rede ou Bluetooth do sistema). É o caminho que funciona com praticamente qualquer impressora, antiga ou nova.
+          </p>
+        )}
+
+        <div className="mt-4 border-t border-[#e7e7e0] pt-4">
+          <p className="font-display text-lg font-black">Perfil da impressora</p>
+          <p className="mt-2 text-sm font-bold">Largura do papel</p>
+          <div className="mt-1.5 grid grid-cols-2 gap-2">
+            {(["58", "80"] as const).map((paper) => (
+              <button key={paper} type="button" aria-pressed={settings.paper === paper} onClick={() => update({ paper })}
+                className={`rounded-xl px-3 py-2.5 font-display font-bold ${settings.paper === paper ? "bg-[#0f766e] text-white" : "border border-[#d8d8d2] bg-white"}`}>
+                {paper} mm{paper === "58" ? " (bobina estreita)" : " (bobina larga)"}
+              </button>
+            ))}
+          </div>
+          <p className="mt-3 text-sm font-bold">Modelo</p>
+          <div className="mt-1.5 grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <button type="button" aria-pressed={settings.compat === "nova"} onClick={() => update({ compat: "nova" })}
+              className={`rounded-xl px-3 py-2.5 text-left font-display font-bold ${settings.compat === "nova" ? "bg-[#0f766e] text-white" : "border border-[#d8d8d2] bg-white"}`}>
+              Nova / rápida
+              <span className="block text-xs font-semibold opacity-80">Envio rápido da comanda.</span>
+            </button>
+            <button type="button" aria-pressed={settings.compat === "antiga"} onClick={() => update({ compat: "antiga" })}
+              className={`rounded-xl px-3 py-2.5 text-left font-display font-bold ${settings.compat === "antiga" ? "bg-[#0f766e] text-white" : "border border-[#d8d8d2] bg-white"}`}>
+              Antiga / compatível
+              <span className="block text-xs font-semibold opacity-80">Envio devagar, em pedaços pequenos, para não perder o meio da comanda.</span>
+            </button>
+          </div>
+          {toggleRow("Corta o papel sozinha", "Desligue se a sua impressora não tem guilhotina — a comanda só avança o papel no fim.", settings.cutter, (v) => update({ cutter: v }))}
+        </div>
+      </div>
+
+      <div className="mt-4 rounded-3xl bg-[#f6f6f3] p-4 sm:p-5">
         {toggleRow("Impressão customizada", "Montar o conteúdo da impressão no dispositivo, escolhendo o que imprimir em cada linha.", settings.custom, (v) => update({ custom: v }))}
         {settings.custom && (
           <div className="mb-2 grid grid-cols-1 gap-1.5 rounded-2xl bg-white p-3 sm:grid-cols-2">
@@ -3745,18 +4093,7 @@ function ImpressorasTab({ store }: { store: Store }) {
         {settings.advanced && (
           <div className="mb-2 space-y-3 rounded-2xl bg-white p-3">
             <div>
-              <p className="text-sm font-bold">Largura do papel</p>
-              <div className="mt-1.5 grid grid-cols-2 gap-2">
-                {(["58", "80"] as const).map((p) => (
-                  <button key={p} type="button" aria-pressed={settings.paper === p} onClick={() => update({ paper: p })}
-                    className={`rounded-xl px-3 py-2.5 font-display font-bold ${settings.paper === p ? "bg-[#0f766e] text-white" : "border border-[#d8d8d2] bg-white"}`}>
-                    {p} mm
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <p className="text-sm font-bold">Cópias por pedido (Bluetooth)</p>
+              <p className="text-sm font-bold">Cópias por pedido</p>
               <div className="mt-1.5 grid grid-cols-3 gap-2">
                 {[1, 2, 3].map((n) => (
                   <button key={n} type="button" aria-pressed={settings.copies === n} onClick={() => update({ copies: n })}
@@ -3767,14 +4104,14 @@ function ImpressorasTab({ store }: { store: Store }) {
               </div>
             </div>
             <div>
-              <label htmlFor="imp-name" className="text-sm font-bold">Nome da impressora (sem Bluetooth)</label>
+              <label htmlFor="imp-name" className="text-sm font-bold">Nome da impressora nesta loja</label>
               <input id="imp-name" {...FIELDS.updateStoreSettingsFull.printerName} className={`${inputCls} mt-1.5`} value={printerName}
                 onChange={(e) => { setPrinterName(e.target.value); setSaved(false); }} placeholder="Ex.: Térmica cozinha — USB" />
-              <p className="mt-1 text-xs text-[#5c6b62]">Impressora USB/rede imprime pela janela de impressão do aparelho, em Pedidos → Imprimir.</p>
+              <p className="mt-1 text-xs text-[#5c6b62]">Nome que aparece no painel para identificar a impressora desta loja.</p>
             </div>
           </div>
         )}
-        {toggleRow("Impressão Automática", "Impressão automática ao receber novos pedidos, na impressora Bluetooth pareada neste aparelho.", autoPrint, (v) => { setAutoPrint(v); setSaved(false); })}
+        {toggleRow("Impressão Automática", settings.connection === "ble" || settings.connection === "usb" ? "Imprime sozinha ao receber pedido novo, na impressora deste aparelho." : "Neste tipo de impressora ela não imprime sozinha pelo navegador — o painel avisa e você imprime em Pedidos → Imprimir.", autoPrint, (v) => { setAutoPrint(v); setSaved(false); })}
 
         <div className="border-b border-[#e7e7e0] py-4">
           <p className="font-display text-lg font-black">Modo de impressão</p>
@@ -3816,6 +4153,7 @@ function ImpressorasTab({ store }: { store: Store }) {
           </div>
         </div>
 
+        {settings.connection === "ble" && (<>
         <div className="flex items-center gap-3 pt-4">
           <p className="min-w-0 flex-1 font-display text-lg font-black">Escanear dispositivos</p>
           <button type="button" onClick={() => void scan()} disabled={scanning || !btSupported}
@@ -3830,10 +4168,12 @@ function ImpressorasTab({ store }: { store: Store }) {
           </p>
         )}
         {btSupported && (
-          <p className="mt-1 text-sm text-[#5c6b62]">Toque no botão de escanear: a lista de dispositivos abre no próprio navegador e você escolhe a impressora para parear.</p>
+          <p className="mt-1 text-sm text-[#5c6b62]">Toque no botão de escanear: a lista de dispositivos abre no próprio navegador e você escolhe a impressora para parear. Se a sua não aparece aqui, ela pode ser Bluetooth antiga (clássico/SPP) — troque o tipo no topo da tela.</p>
         )}
+        </>)}
       </div>
 
+      {settings.connection === "ble" && (
       <div className="mt-4 rounded-3xl bg-[#f6f6f3] p-4 sm:p-5">
         {settings.btName ? (
           <div className={`flex items-center gap-3 rounded-2xl border-2 bg-white px-4 py-3 ${connected ? "border-emerald-500" : "border-[#e7e7e0]"}`}>
@@ -3857,16 +4197,25 @@ function ImpressorasTab({ store }: { store: Store }) {
           </button>
         )}
       </div>
+      )}
 
       <div className="mt-4 rounded-3xl bg-[#f6f6f3] p-4 sm:p-5">
         <p className="font-display text-lg font-black">Comanda de teste</p>
-        <p className="mt-0.5 text-sm text-[#5c6b62]">É assim que a comanda vai sair com as escolhas acima ({PRINTER_MODE_LABEL[settings.mode].toLowerCase()}, fonte {PRINTER_FONT_LABEL[settings.font].toLowerCase()}).</p>
-        <div id="comanda-print" className="mt-3 rounded-2xl border-2 border-dashed border-[#c9c9c2] bg-white p-4">
+        <p className="mt-0.5 text-sm text-[#5c6b62]">É assim que a comanda vai sair com as escolhas acima ({PRINTER_CONNECTION_LABEL[settings.connection]}, papel {settings.paper} mm, {PRINTER_MODE_LABEL[settings.mode].toLowerCase()}, fonte {PRINTER_FONT_LABEL[settings.font].toLowerCase()}).</p>
+        <div id="comanda-print" data-paper={settings.paper} className="mt-3 rounded-2xl border-2 border-dashed border-[#c9c9c2] bg-white p-4">
           <pre className="whitespace-pre-wrap font-mono leading-snug" style={{ fontSize: PRINTER_FONT_PX[settings.font] }}>{buildReceiptText(store, testOrder, settings)}</pre>
         </div>
         <button type="button" onClick={() => void printTest()} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">
-          <Printer size={18} /> Imprimir comanda de teste
+          <Printer size={18} /> {settings.connection === "ble" || settings.connection === "usb" ? "Imprimir comanda de teste" : "Testar pela janela de impressão"}
         </button>
+        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+          <button type="button" onClick={printTestWindow} className="rounded-xl border border-[#d8d8d2] bg-white px-3 py-2.5 font-display font-bold">
+            Janela de impressão
+          </button>
+          <button type="button" onClick={() => { downloadEscPosFile(buildReceiptText(store, testOrder, settings), settings, "comanda-teste.prn"); setNotice("Arquivo de teste (.prn) baixado — é a comanda em ESC/POS, para o programa/agente local da impressora."); }} className="rounded-xl border border-[#d8d8d2] bg-white px-3 py-2.5 font-display font-bold">
+            Baixar teste (.prn)
+          </button>
+        </div>
       </div>
 
       {error && <p role="alert" className="mt-4 text-sm font-semibold text-red-600">{error}</p>}
@@ -3875,7 +4224,7 @@ function ImpressorasTab({ store }: { store: Store }) {
       <button type="button" disabled={save.isPending} onClick={() => { setSaved(false); setError(""); save.mutate(); }} className={`${btnPrimary} mt-4 w-full py-3`}>
         {save.isPending ? "Salvando…" : "Salvar configurações"}
       </button>
-      <p className="mt-2 text-xs text-[#5c6b62]">Modo, fonte e dispositivo pareado valem neste aparelho. A impressão automática e o nome da impressora ficam salvos na loja.</p>
+      <p className="mt-2 text-xs text-[#5c6b62]">Tipo, perfil, modo, fonte e dispositivo valem neste aparelho (cada aparelho tem a sua impressora). A impressão automática e o nome da impressora ficam salvos na loja.</p>
     </section>
   );
 }
@@ -4651,11 +5000,17 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               </button>
             </div>
 
-            {printerSettings.btName ? (
+            {(printerSettings.connection === "ble" && printerSettings.btName) || (printerSettings.connection === "usb" && printerSettings.usbName) ? (
               <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">
-                Impressora Bluetooth deste aparelho: <strong>{printerSettings.btName}</strong>
-                {btPrinterConnected() ? " · emparelhada agora" : " · pareada, reconecta ao imprimir"}
-                {store.autoPrint ? " · impressão automática ligada" : ""}. Modo: {PRINTER_MODE_LABEL[printerSettings.mode].toLowerCase()}, fonte {PRINTER_FONT_LABEL[printerSettings.font].toLowerCase()} — muda em Impressoras.
+                {printerSettings.connection === "usb" ? "Impressora USB" : "Impressora Bluetooth"} deste aparelho: <strong>{printerSettings.connection === "usb" ? printerSettings.usbName : printerSettings.btName}</strong>
+                {printerSettings.connection === "ble" ? (btPrinterConnected() ? " · emparelhada agora" : " · pareada, reconecta ao imprimir") : ""}
+                {store.autoPrint ? " · impressão automática ligada" : ""}. Papel {printerSettings.paper} mm, modo {PRINTER_MODE_LABEL[printerSettings.mode].toLowerCase()}, fonte {PRINTER_FONT_LABEL[printerSettings.font].toLowerCase()} — muda em Impressoras.
+              </p>
+            ) : printerSettings.connection === "rede" || printerSettings.connection === "spp" ? (
+              <p role="alert" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">
+                {printerSettings.connection === "rede"
+                  ? `Impressora de rede ${printerSettings.networkHost || "(IP não informado)"}:${printerSettings.networkPort}: o navegador não imprime direto nela. Imprima pela janela do aparelho (com ela instalada) ou baixe o arquivo da comanda (.prn) abaixo.`
+                  : "Impressora Bluetooth antiga (clássico/SPP): o navegador não imprime direto nela. Imprima pela janela do aparelho (com ela instalada) ou baixe o arquivo da comanda (.prn) abaixo."}
               </p>
             ) : store.printerName ? (
               <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">Impressora configurada nesta loja: <strong>{store.printerName}</strong>{store.autoPrint ? " · impressão automática ligada nas configurações" : ""}. A comanda está aqui embaixo — quem envia para a impressora é a janela de impressão do seu aparelho ou navegador.</p>
@@ -4663,20 +5018,25 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               <p role="alert" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">Nenhuma impressora configurada — pareie uma em Impressoras → Escanear dispositivos. Sem impressora ligada ao aparelho, use “Copiar comanda” ou a janela de impressão do navegador.</p>
             )}
 
-            <div id="comanda-print" className="mt-3 rounded-2xl border-2 border-dashed border-[#c9c9c2] bg-white p-4">
+            <div id="comanda-print" data-paper={printerSettings.paper} className="mt-3 rounded-2xl border-2 border-dashed border-[#c9c9c2] bg-white p-4">
               <pre className="whitespace-pre-wrap font-mono leading-snug" style={{ fontSize: PRINTER_FONT_PX[printerSettings.font] }}>{receiptText(printView)}</pre>
             </div>
 
             <div className="mt-4 flex flex-col gap-2">
-              {printerSettings.btName && (
+              {(printerSettings.connection === "ble" || printerSettings.connection === "usb") && (
                 <button type="button" disabled={printBtBusy} onClick={() => {
                   setPrintBtBusy(true); setPrintBtMsg("");
-                  void printTextBluetooth(receiptText(printView), printerSettings)
-                    .then(() => setPrintBtMsg(`Comanda enviada para ${printerSettings.btName}.`))
-                    .catch((e) => setPrintBtMsg(e instanceof Error ? e.message : "A impressora Bluetooth não respondeu."))
+                  void printReceiptDirect(receiptText(printView), printerSettings)
+                    .then(() => setPrintBtMsg(`Comanda enviada para ${printerSettings.connection === "usb" ? printerSettings.usbName || "a impressora USB" : printerSettings.btName || "a impressora Bluetooth"}.`))
+                    .catch((e) => setPrintBtMsg(e instanceof Error ? e.message : "A impressora não respondeu."))
                     .finally(() => setPrintBtBusy(false));
                 }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f766e] px-3 py-3 font-display font-bold text-white disabled:opacity-50">
-                  <Printer size={18} /> {printBtBusy ? "Imprimindo…" : `Imprimir na Bluetooth (${printerSettings.btName})`}
+                  <Printer size={18} /> {printBtBusy ? "Imprimindo…" : printerDirectLabel(printerSettings)}
+                </button>
+              )}
+              {(printerSettings.connection === "rede" || printerSettings.connection === "spp") && (
+                <button type="button" onClick={() => { downloadEscPosFile(receiptText(printView), printerSettings, `comanda-pedido-${printView.id}.prn`); setPrintBtMsg("Arquivo da comanda (.prn) baixado — envie para a impressora pelo programa/agente local dela."); }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f766e] px-3 py-3 font-display font-bold text-white">
+                  <Printer size={18} /> Baixar arquivo da comanda (.prn)
                 </button>
               )}
               {printBtMsg && <p role="status" className="text-sm font-semibold text-[#5c6b62]">{printBtMsg}</p>}
@@ -8777,7 +9137,7 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
         <h3 className="font-display text-xl font-black">Impressoras</h3>
         <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 text-sm">
           <p>Impressora atual: <strong>{store.printerName || "não definida"}</strong> · Impressão automática: <strong>{store.autoPrint ? "ligada" : "desligada"}</strong> (configure na tela Impressoras, no Início do painel).</p>
-          <p className="mt-1 text-[var(--dim)]">A comanda é impressa pela janela de impressão do navegador (Pedidos → Imprimir comanda), montada só com texto. Impressão customizada por linhas/campos, modo avançado, tamanho de fonte e busca de dispositivos Bluetooth estão no roadmap abaixo.</p>
+          <p className="mt-1 text-[var(--dim)]">Tipo de impressora (Bluetooth nova/antiga, USB, rede/IP ou janela do aparelho), papel 58/80 mm, impressão customizada, modo, fonte e comanda de teste ficam na tela Impressoras, no Início do painel.</p>
         </div>
       </div>
       <div hidden={only != null && only !== "indicacoes"}>
