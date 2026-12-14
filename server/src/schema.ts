@@ -123,6 +123,7 @@ export const items = sqliteTable("items", {
   imageKey2: text("image_key2"),
   imageKey3: text("image_key3"),
   imageKey4: text("image_key4"),
+  imageKey5: text("image_key5"),
   optionsJson: text("options_json").notNull().default(""),
 });
 
@@ -197,6 +198,7 @@ export const couriers = sqliteTable("couriers", {
 export const orderItems = sqliteTable("order_items", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   orderId: integer("order_id").notNull(),
+  itemId: integer("item_id"),
   itemName: text("item_name").notNull(),
   unitPriceCents: integer("unit_price_cents").notNull(),
   qty: integer("qty").notNull(),

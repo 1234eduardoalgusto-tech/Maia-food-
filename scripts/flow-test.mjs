@@ -757,6 +757,38 @@ await check("relatório anual: mês a mês, total do ano e mensalidade paga", as
   return `${year}: total=${after.totalCents} pedidos=${after.totalOrders} mensalidadePaga=${after.totalMensalidadePagaCents}`;
 });
 
+await check("item completo: foto 5, estoque, frete grátis, agendamento, lucratividade", async () => {
+  const full = await call("saveItem", { storeId, categoryId, name: "Item Completo Teste", description: "Completo", priceCents: 1000, imageKey5: "demo:smash", stockControlled: true, stock: 2, priceFromCents: 900, pdvId: "PDV99", strikePriceCents: 1500, costCents: 400, tagPromo: true, tagBestSeller: true, tagNew: true, isHighlight: true, isAlcoholic: true, priceByKg: true, freeShipping: true, requiresSchedule: true, customTag1: "Artesanal", noteLabel: "Ponto da carne?", complements: "Molho" });
+  const menu = await call("getMenu", { storeId });
+  const found = menu.categories.flatMap((c) => c.items).find((i) => i.id === full.id);
+  if (!found || found.imageKey5 !== "demo:smash" || found.pdvId !== "PDV99" || found.costCents !== 400 || !found.freeShipping || !found.requiresSchedule) throw new Error(`item completo não voltou: ${JSON.stringify(found)}`);
+  const errSched = await callExpectError("placeOrder", { storeId, orderType: "delivery", customerName: "Sem Agenda", customerPhone: "43999999999", address: "Rua Teste, 1", paymentMethod: "Pix", lines: [{ itemId: full.id, qty: 1 }] });
+  if (!/agendamento/.test(errSched)) throw new Error(`agendamento obrigatório devia recusar: ${errSched}`);
+  const errStock = await callExpectError("placeOrder", { storeId, orderType: "delivery", customerName: "Estoque", customerPhone: "43999999999", address: "Rua Teste, 1", paymentMethod: "Pix", scheduledAt: "amanhã 19h", lines: [{ itemId: full.id, qty: 3 }] });
+  if (!/estoque/.test(errStock)) throw new Error(`estoque devia recusar: ${errStock}`);
+  const ok = await call("placeOrder", { storeId, orderType: "delivery", customerName: "Completo", customerPhone: "43999999999", address: "Rua Teste, 1", paymentMethod: "Pix", scheduledAt: "amanhã 19h", lines: [{ itemId: full.id, qty: 2 }] });
+  const list = await call("listOrders", { storeId, limit: 200 });
+  const ord = list.orders.find((o) => o.id === ok.orderId);
+  if (!ord || ord.deliveryFeeCents !== 0 || ord.scheduledAt !== "amanhã 19h") throw new Error(`frete grátis/agendamento: fee=${ord?.deliveryFeeCents} sched=${ord?.scheduledAt}`);
+  const menu2 = await call("getMenu", { storeId });
+  const after = menu2.categories.flatMap((c) => c.items).find((i) => i.id === full.id);
+  if (after.stock !== 0) throw new Error(`estoque devia baixar para 0, ficou ${after.stock}`);
+  const errOut = await callExpectError("placeOrder", { storeId, orderType: "delivery", customerName: "Esgotado", customerPhone: "43999999999", address: "Rua Teste, 1", paymentMethod: "Pix", scheduledAt: "amanhã 19h", lines: [{ itemId: full.id, qty: 1 }] });
+  if (!/esgotado|estoque/.test(errOut)) throw new Error(`esgotado devia recusar: ${errOut}`);
+  const rep = await call("getReports", { storeId });
+  const prof = rep.profitability.find((r) => r.name === "Item Completo Teste");
+  if (!prof || prof.qty !== 2 || prof.revenueCents !== 2000 || prof.costCents !== 800 || prof.profitCents !== 1200) throw new Error(`lucratividade: ${JSON.stringify(prof)}`);
+  // item fora do dia ativo não vende online
+  const otherDay = (new Date().getDay() + 1) % 7;
+  const hidden = await call("saveItem", { storeId, categoryId, name: "Item Outro Dia", priceCents: 1000, activeDays: String(otherDay) });
+  const errDay = await callExpectError("placeOrder", { storeId, orderType: "delivery", customerName: "Dia", customerPhone: "43999999999", address: "Rua Teste, 1", paymentMethod: "Pix", lines: [{ itemId: hidden.id, qty: 1 }] });
+  if (!/dia\/horário/.test(errDay)) throw new Error(`dia ativo devia recusar: ${errDay}`);
+  const mesaHidden = await call("saveItem", { storeId, categoryId, name: "Item Sem Mesa", priceCents: 1000, showTable: false });
+  const errMesa = await callExpectError("createManualOrder", { storeId, customerName: "Mesa", paymentMethod: "Pix", orderType: "mesa", lines: [{ itemId: mesaHidden.id, qty: 1 }] });
+  if (!/Mesa/.test(errMesa)) throw new Error(`showTable devia recusar: ${errMesa}`);
+  return "foto5, estoque baixa/esgota, frete 0, agendamento, lucro 1200, dia/mesa ok";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

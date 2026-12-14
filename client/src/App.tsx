@@ -1414,6 +1414,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const [neighborhood, setNeighborhood] = useState("");
   const [addrComplement, setAddrComplement] = useState("");
   const [notes, setNotes] = useState("");
+  const [scheduledAt, setScheduledAt] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Pix");
   const [changeFor, setChangeFor] = useState("");
   const [formError, setFormError] = useState("");
@@ -1438,7 +1439,9 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const acceptsPickup = store?.acceptsPickup ?? true;
   const isPickup = acceptsPickup && (!acceptsDelivery || pickup);
   const finalAddress = isPickup ? "" : [street.trim() ? `${street.trim()}${addrNumber.trim() ? `, ${addrNumber.trim()}` : ""}` : "", neighborhood.trim(), addrComplement.trim()].filter(Boolean).join(" — ");
-  const deliveryFee = finalAddress && store && !feat?.freeDelivery ? store.deliveryFeeCents : 0;
+  const hasFreeShippingItem = lines.some((l) => l.item.freeShipping);
+  const needsSchedule = lines.some((l) => l.item.requiresSchedule);
+  const deliveryFee = finalAddress && store && !feat?.freeDelivery && !hasFreeShippingItem ? store.deliveryFeeCents : 0;
   const nightSurcharge = feat?.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && new Date().getHours() >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
   const couponDiscount = couponApplied ? Math.min(couponApplied.discountCents, subtotal) : 0;
   const effectiveFee = couponApplied?.freeDelivery ? 0 : deliveryFee;
@@ -1519,6 +1522,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         paymentMethod,
         changeForCents: paymentMethod.toLowerCase().includes("dinheiro") ? parseBRL(changeFor) : null,
         couponCode: couponApplied?.code ?? "",
+        scheduledAt: scheduledAt.trim(),
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })),
       }),
     onSuccess: (result) => {
@@ -1539,6 +1543,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         customerPhone.trim() ? `Telefone: ${customerPhone.trim()}` : "",
         finalAddress ? `Endereço: ${finalAddress}` : "",
         `Pagamento: ${paymentMethod}${paymentMethod === "Dinheiro" && changeFor.trim() ? ` (troco para ${changeFor.trim()})` : ""}`,
+        scheduledAt.trim() ? `Agendado: ${scheduledAt.trim()}` : "",
         notes.trim() ? `Observações: ${notes.trim()}` : "",
       ].filter(Boolean);
       setPlaced({ orderId: result.orderId, waText: textLines.join("\n"), phone: customerPhone.trim(), pickupCode: result.pickupCode });
@@ -1560,6 +1565,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
       setFormError("Esta loja não está recebendo pedidos pelo Maia Food no momento (recusada ou suspensa).");
       return;
     }
+    if (needsSchedule && !scheduledAt.trim()) { setFormError("Este pedido tem item que só pode ser pedido com agendamento — escolha o dia e o horário."); return; }
     if (!customerName.trim()) {
       setFormError("Digite seu nome para a loja identificar o pedido.");
       return;
@@ -1637,6 +1643,28 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         )}
       </div>
 
+      {(() => {
+        const highlights = menu.data.categories.flatMap((c) => c.items).filter((ci) => !ci.deleted && ci.isHighlight && itemVisibleNow(ci));
+        if (highlights.length === 0 || menuSearch.trim()) return null;
+        return (
+          <section className="mt-8" aria-label="Destaques da loja">
+            <h2 className="font-display text-xl font-black">⭐ Destaques</h2>
+            <div className="mt-3 flex gap-3 overflow-x-auto pb-1">
+              {highlights.map((item) => {
+                const img = itemImage(item);
+                return (
+                  <article key={item.id} className="w-44 shrink-0 rounded-2xl border-2 border-[var(--gold)] bg-[var(--surface)] p-3">
+                    {img ? <img src={img} alt={item.name} className="h-24 w-full rounded-xl object-cover" loading="lazy" /> : <div className="flex h-24 items-center justify-center rounded-xl bg-[var(--surface-alt)] text-[var(--dim)]"><ShoppingBag size={28} /></div>}
+                    <h3 className="mt-2 font-display font-bold leading-tight">{item.name}</h3>
+                    <p className="font-display font-black text-[var(--accent)]">{item.priceFromCents ? `a partir de ${fmt(item.priceFromCents)}` : fmt(item.priceCents)}{item.priceByKg ? " /kg" : ""}</p>
+                    <button type="button" onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} disabled={!store!.isOpen || !item.available} className="mt-2 w-full rounded-full bg-[var(--accent)] px-3 py-2 font-display text-sm font-bold text-[var(--on-accent)] disabled:opacity-40">Adicionar</button>
+                  </article>
+                );
+              })}
+            </div>
+          </section>
+        );
+      })()}
       {menu.data.categories.map((cat) => {
         const q = menuSearch.trim().toLowerCase();
         const visibleItems = cat.items.filter((ci) => !ci.deleted && itemVisibleNow(ci) && (!q || (ci.name + " " + ci.description + " " + cat.name).toLowerCase().includes(q)));
@@ -1672,9 +1700,9 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                       return tags.length > 0 ? (<p className="mt-1 flex flex-wrap gap-1">{tags.map((t) => (<span key={t} className="rounded-full bg-[var(--gold)] px-2 py-0.5 text-[11px] font-black text-black">{t}</span>))}</p>) : null;
                     })()}
                     {item.description && <p className="mt-0.5 line-clamp-2 text-sm text-[var(--dim)]">{item.description}</p>}
-                    {(item.imageUrl2 || item.imageUrl3 || item.imageUrl4) && (
+                    {([item.imageUrl2 ?? (item.imageKey2 ? DEMO_IMAGES[item.imageKey2] : null), item.imageUrl3 ?? (item.imageKey3 ? DEMO_IMAGES[item.imageKey3] : null), item.imageUrl4 ?? (item.imageKey4 ? DEMO_IMAGES[item.imageKey4] : null), item.imageUrl5 ?? (item.imageKey5 ? DEMO_IMAGES[item.imageKey5] : null)].filter(Boolean).length > 0) && (
                       <span className="mt-1.5 flex gap-1.5">
-                        {[item.imageUrl2, item.imageUrl3, item.imageUrl4].filter(Boolean).map((u, i) => (<img key={i} src={u!} alt={`Foto extra de ${item.name}`} className="h-9 w-9 rounded-lg object-cover" loading="lazy" />))}
+                        {[item.imageUrl2 ?? (item.imageKey2 ? DEMO_IMAGES[item.imageKey2] : null), item.imageUrl3 ?? (item.imageKey3 ? DEMO_IMAGES[item.imageKey3] : null), item.imageUrl4 ?? (item.imageKey4 ? DEMO_IMAGES[item.imageKey4] : null), item.imageUrl5 ?? (item.imageKey5 ? DEMO_IMAGES[item.imageKey5] : null)].filter(Boolean).map((u, i) => (<img key={i} src={u!} alt={`Foto extra de ${item.name}`} className="h-9 w-9 rounded-lg object-cover" loading="lazy" />))}
                       </span>
                     )}
                     <div className="mt-auto flex items-center justify-between pt-2">
@@ -1874,7 +1902,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                       <input
                         aria-label={`Observação para ${line.item.name}`}
                         className="mt-2 w-full rounded-lg border border-[var(--border)] bg-[var(--bg)] px-3 py-1.5 text-sm"
-                        placeholder="Observação (ex.: sem cebola)"
+                        placeholder={line.item.noteLabel || "Observação (ex.: sem cebola)"}
                         value={line.note}
                         {...FIELDS.placeOrder.lines.note}
                         onChange={(e) => setNote(line.key, e.target.value)}
@@ -1931,6 +1959,12 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                   <div>
                     <label htmlFor="cust-cep" className={labelCls}>CEP {feat.cepMode === "obrigatorio" ? "*" : "(opcional)"}</label>
                     <input id="cust-cep" className={inputCls} value={cep} onChange={(e) => setCep(e.target.value)} placeholder="Ex.: 86602-578" inputMode="numeric" maxLength={9} />
+                  </div>
+                  )}
+                  {needsSchedule && (
+                  <div>
+                    <label htmlFor="cust-scheduled" className={labelCls}>Agendar pedido * (item só com agendamento)</label>
+                    <input id="cust-scheduled" aria-label="Dia e horário do agendamento" className={inputCls} value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} placeholder="Ex.: amanhã às 19h" />
                   </div>
                   )}
                   <div>
@@ -3857,7 +3891,7 @@ export function itemToSaveArgs(storeId: number, item: MenuItem, patch: Partial<M
     customTag1: it.customTag1, customTag2: it.customTag2, customTag3: it.customTag3,
     noteLabel: it.noteLabel, specificHours: it.specificHours, specificStart: it.specificStart, specificEnd: it.specificEnd,
     complements: it.complements, optionsJson: it.optionsJson ?? "",
-    imageKey2: it.imageKey2, imageKey3: it.imageKey3, imageKey4: it.imageKey4,
+    imageKey2: it.imageKey2, imageKey3: it.imageKey3, imageKey4: it.imageKey4, imageKey5: it.imageKey5,
   };
 }
 
@@ -4024,7 +4058,7 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
                 if (viewMode === "destaques" && !item.isHighlight) return false;
                 if (viewMode === "estoque" && item.stock === null) return false;
                 if (viewMode === "complementos" && !item.complements) return false;
-                if (itemFilter.trim()) { const q = itemFilter.trim().toLowerCase(); if (!item.name.toLowerCase().includes(q) && !item.code.toLowerCase().includes(q) && !item.tag.toLowerCase().includes(q)) return false; }
+                if (itemFilter.trim()) { const q = itemFilter.trim().toLowerCase(); if (!item.name.toLowerCase().includes(q) && !item.code.toLowerCase().includes(q) && !item.tag.toLowerCase().includes(q) && !item.pdvId.toLowerCase().includes(q)) return false; }
                 return true;
               }).map((item) => {
                 const img = itemImage(item);
@@ -4164,6 +4198,7 @@ function ItemForm({
     slotOf(initial?.imageKey2, initial?.imageUrl2),
     slotOf(initial?.imageKey3, initial?.imageUrl3),
     slotOf(initial?.imageKey4, initial?.imageUrl4),
+    slotOf(initial?.imageKey5, initial?.imageUrl5),
   ]);
   const [error, setError] = useState("");
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -4229,6 +4264,7 @@ function ItemForm({
         imageKey2: photos[1]?.key ?? null,
         imageKey3: photos[2]?.key ?? null,
         imageKey4: photos[3]?.key ?? null,
+        imageKey5: photos[4]?.key ?? null,
       });
     },
     onSuccess: onSaved,
@@ -4470,7 +4506,13 @@ function ItemForm({
             <textarea id="item-desc" {...FIELDS.saveItem.description} className={inputCls} rows={2} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ingredientes e detalhes do item" />
           </div>
           <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
-            <label htmlFor="item-cat" className={labelCls}>Categoria *</label>
+            <p className="font-display font-black">Controle de Estoque</p>
+            {toggleRow("Item disponível de acordo com o estoque", stockControlled, setStockControlled, "Controlar estoque do item")}
+            <label htmlFor="item-stock" className={labelCls}>Quantidade em estoque</label>
+            <input id="item-stock" {...FIELDS.saveItem.stock} type="number" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Vazio = sem controle" />
+          </div>
+          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
+            <label htmlFor="item-cat" className={labelCls}>Grupo *</label>
             <p className="mb-2 rounded-xl bg-emerald-700 px-3 py-2.5 font-display font-bold text-white">{categories.find((c) => c.id === catId)?.name ?? "Selecione"}</p>
             <select id="item-cat" aria-label="Alterar grupo do item" className={inputCls} value={catId} onChange={(e) => setCatId(Number(e.target.value))}>
               {categories.map((c) => (<option key={c.id} value={c.id}>{c.name}</option>))}
@@ -4486,12 +4528,6 @@ function ItemForm({
             {showAdvanced ? "Esconder opções avançadas" : "Mais opções (estoque, promoção, dias, complementos…)"}
           </button>
           {showAdvanced && (<>
-          <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
-            <p className="font-display font-black">Controle de Estoque</p>
-            {toggleRow("Item disponível de acordo com o estoque", stockControlled, setStockControlled, "Controlar estoque do item")}
-            <label htmlFor="item-stock" className={labelCls}>Quantidade em estoque</label>
-            <input id="item-stock" {...FIELDS.saveItem.stock} type="number" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Vazio = sem controle" />
-          </div>
           <div className="rounded-2xl bg-[var(--surface-alt)] p-3">
             <label htmlFor="item-price-from" className={labelCls}>Preço “A partir de”</label>
             <p className="mb-1 text-sm text-[var(--dim)]">Use para itens com preço variável</p>
@@ -4653,6 +4689,7 @@ function ItemForm({
           {photoSlot(1, "Foto 2")}
           {photoSlot(2, "Foto 3")}
           {photoSlot(3, "Foto 4")}
+          {photoSlot(4, "Foto 5")}
           </>)}
           {error && <p role="alert" className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
         </div>
@@ -4719,7 +4756,7 @@ function PauseTab({ storeId, menu, loading }: { storeId: number; menu: Menu | un
         <div key={cat.id} className="mt-5">
           <h3 className="font-display text-base font-black text-[var(--dim)]">{cat.name}</h3>
           <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4">
-            {cat.items.filter((item) => !item.deleted && (!pauseFilter.trim() || item.name.toLowerCase().includes(pauseFilter.toLowerCase()) || item.code.toLowerCase().includes(pauseFilter.toLowerCase()) || item.tag.toLowerCase().includes(pauseFilter.toLowerCase()))).map((item) => (
+            {cat.items.filter((item) => !item.deleted && (!pauseFilter.trim() || item.name.toLowerCase().includes(pauseFilter.toLowerCase()) || item.code.toLowerCase().includes(pauseFilter.toLowerCase()) || item.tag.toLowerCase().includes(pauseFilter.toLowerCase()) || item.pdvId.toLowerCase().includes(pauseFilter.toLowerCase()))).map((item) => (
               <li key={item.id} className="flex items-center gap-3 py-3">
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{item.name}</p>
@@ -5342,7 +5379,7 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
       </div>
       <p className="mt-2 text-xs opacity-75">Busque o cliente pelo telefone com DDD ou pelo nome nos campos do resumo — clientes encontrados preenchem o cadastro. Item com tamanho, sabores, adicionais ou complementos abre a tela de opções ao tocar. Campos com * são obrigatórios no Delivery.</p></div>
       <div className="mt-4 grid gap-5 lg:grid-cols-[1fr_360px]">
-        <div>{menu.categories.map((cat) => (<div key={cat.id} className="mb-5"><h4 className="font-display font-black text-[var(--dim)]">{cat.name}</h4><div className="mt-2 grid gap-2 sm:grid-cols-2">{cat.items.map((item) => (<button key={item.id} type="button" aria-label={itemHasOptions(item) ? `Escolher opções de ${item.name}` : `Adicionar ${item.name} ao pedido`} onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left"><span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{itemHasOptions(item) ? " · tem opções" : ""}{!item.available ? " · pausado" : ""}</span></span><span className="flex items-center gap-1"><Plus size={16} />{qtyOf(item.id) ? <strong>{qtyOf(item.id)}</strong> : null}</span></button>))}</div></div>))}</div>
+        <div>{menu.categories.map((cat) => (<div key={cat.id} className="mb-5"><h4 className="font-display font-black text-[var(--dim)]">{cat.name}</h4><div className="mt-2 grid gap-2 sm:grid-cols-2">{cat.items.filter((item) => !item.deleted && (effectiveOrderType !== "mesa" || item.showTable)).map((item) => (<button key={item.id} type="button" aria-label={itemHasOptions(item) ? `Escolher opções de ${item.name}` : `Adicionar ${item.name} ao pedido`} onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left"><span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{item.pdvId ? ` · PDV ${item.pdvId}` : ""}{itemHasOptions(item) ? " · tem opções" : ""}{!item.available ? " · pausado" : ""}{item.stockControlled && item.stock !== null ? ` · estoque ${item.stock}` : ""}</span></span><span className="flex items-center gap-1"><Plus size={16} />{qtyOf(item.id) ? <strong>{qtyOf(item.id)}</strong> : null}</span></button>))}</div></div>))}</div>
         <form className="h-fit rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setMsg(""); if (lines.length === 0) { setErr("Adicione pelo menos um item — toque nos itens do cardápio ao lado."); return; }
           if (!customerPhone.trim() || !customerName.trim()) { setErr("Telefone com DDD e nome do cliente são obrigatórios."); return; }
           if (effectiveOrderType === "delivery" && (!neighborhood.trim() || !street.trim() || !streetNumber.trim())) { setErr("No Delivery, bairro/condomínio, rua e número são obrigatórios."); return; }
@@ -5586,6 +5623,11 @@ function RelatoriosTab({ storeId }: { storeId: number }) {
   <h3 className="mt-6 font-display text-lg font-black">Últimos 7 dias</h3><div className="mt-2 space-y-2">{d.last7.map((day) => (<div key={day.label} className="flex items-center gap-3 text-sm"><span className="w-24 shrink-0 font-semibold capitalize">{day.label}</span><span className="h-5 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"><span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${Math.round((day.totalCents / maxDay) * 100)}%` }} /></span><span className="w-28 text-right font-bold">{fmt(day.totalCents)} · {day.count}</span></div>))}</div>
   <div className="mt-6 grid gap-4 md:grid-cols-3"><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Por pagamento</h4><ul className="mt-2 space-y-1 text-sm">{d.byPayment.map((r) => (<li key={r.method} className="flex justify-between"><span>{r.method} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.byPayment.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Por origem</h4><ul className="mt-2 space-y-1 text-sm">{d.bySource.map((r) => (<li key={r.source} className="flex justify-between"><span className="capitalize">{r.source} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.bySource.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Itens mais vendidos</h4><ul className="mt-2 space-y-1 text-sm">{d.topItems.map((r) => (<li key={r.name} className="flex justify-between gap-2"><span className="truncate">{r.qty}x {r.name}</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.topItems.length === 0 && <li className="text-[var(--dim)]">Sem itens vendidos ainda.</li>}</ul></div></div>
   <RelatorioAnual storeId={storeId} />
+  <h3 className="mt-6 font-display text-lg font-black">Relatório de Lucratividade</h3>
+  <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+    <p className="text-sm text-[var(--dim)]">Usa o <strong>Custo do item</strong> cadastrado no formulário de cada item. Receita {fmt(d.profitabilityTotals.revenueCents)} · Custo {fmt(d.profitabilityTotals.costCents)} · <strong>Lucro {fmt(d.profitabilityTotals.profitCents)}</strong>{d.profitabilityTotals.itemsWithoutCost > 0 ? ` · ${d.profitabilityTotals.itemsWithoutCost} item(ns) vendidos sem custo cadastrado (lucro pode estar maior que o real)` : ""}</p>
+    <ul className="mt-3 space-y-1.5 text-sm">{d.profitability.map((r) => (<li key={r.name} className="flex flex-wrap justify-between gap-2 border-b border-[var(--border)] pb-1.5 last:border-0"><span className="font-semibold">{r.qty}x {r.name}</span><span>Receita {fmt(r.revenueCents)} · Custo {fmt(r.costCents)} · <strong className={r.profitCents >= 0 ? "text-emerald-700" : "text-red-600"}>Lucro {fmt(r.profitCents)} ({r.marginPercent}%)</strong></span></li>))}{d.profitability.length === 0 && <li className="text-[var(--dim)]">Sem vendas ainda — cadastre o custo em Cardápio → Editar item e o lucro aparece aqui.</li>}</ul>
+  </div>
   <h3 className="mt-6 font-display text-lg font-black">Avaliações dos clientes</h3>
   <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
     {reviewsQ.data && reviewsQ.data.ratingCount > 0 ? (
@@ -6413,7 +6455,7 @@ export function OptionsSheet({ item, onClose, onAdd }: { item: MenuItem; onClose
           </div>
         ))}
         <div className="mt-4">
-          <label htmlFor={`opt-note-${item.id}`} className={labelCls}>Observação deste item</label>
+          <label htmlFor={`opt-note-${item.id}`} className={labelCls}>{item.noteLabel || "Observação deste item"}</label>
           <input id={`opt-note-${item.id}`} {...FIELDS.placeOrder.lines.note} className={inputCls} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex.: bem passado, sem cebola…" />
         </div>
         {err && <p role="alert" className="mt-3 text-sm font-semibold text-red-600">{err}</p>}

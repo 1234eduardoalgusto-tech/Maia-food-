@@ -835,6 +835,8 @@ const itemShape = z.object({
   imageUrl3: z.string().nullable(),
   imageKey4: z.string().nullable(),
   imageUrl4: z.string().nullable(),
+  imageKey5: z.string().nullable(),
+  imageUrl5: z.string().nullable(),
   optionsJson: z.string(),
   sortOrder: z.number(),
 });
@@ -1045,6 +1047,7 @@ async function syncStorePhotoLibrary(db: Db, storeId: number) {
     await registerStorePhoto(db, storeId, item.imageKey2, item.name, "item");
     await registerStorePhoto(db, storeId, item.imageKey3, item.name, "item");
     await registerStorePhoto(db, storeId, item.imageKey4, item.name, "item");
+    await registerStorePhoto(db, storeId, item.imageKey5, item.name, "item");
   }
   const posts = await db.select().from(schema.socialPosts).where(eq(schema.socialPosts.storeId, storeId));
   for (const post of posts) {
@@ -1318,7 +1321,21 @@ export function priceOrderLine(item: { name: string; priceCents: number; options
 export async function creditLoyaltyOnDelivery(db: Db, order: typeof schema.orders.$inferSelect, store: typeof schema.stores.$inferSelect) {
   const phone = order.customerPhone.replace(/\D/g, "");
   if ((order.loyaltyPointsCredited ?? 0) !== 0 || !phone || !store.loyaltyEnabled) return;
-  const points = (store.loyaltyPointsMode ?? "por_real") === "fixo" ? (store.loyaltyPointsValue ?? 0) : Math.floor(order.totalCents / 100) * (store.loyaltyPointsValue ?? 1);
+  // Itens marcados "não dá pontos fidelidade/cashback" ficam fora da conta:
+  // no modo por real, os pontos nascem só do valor dos itens que pontuam.
+  const orderLines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
+  const storeItems = await db.select().from(schema.items).where(eq(schema.items.storeId, order.storeId));
+  const itemById = new Map(storeItems.map((i) => [i.id, i]));
+  const itemByName = new Map(storeItems.map((i) => [i.name, i]));
+  let eligibleCents = 0; let hasEligible = orderLines.length === 0;
+  for (const l of orderLines) {
+    const it = (l.itemId ? itemById.get(l.itemId) : undefined) ?? itemByName.get(l.itemName);
+    if (it?.noLoyalty) continue;
+    hasEligible = true;
+    eligibleCents += l.qty * l.unitPriceCents;
+  }
+  if (!hasEligible) return;
+  const points = (store.loyaltyPointsMode ?? "por_real") === "fixo" ? (store.loyaltyPointsValue ?? 0) : Math.floor(eligibleCents / 100) * (store.loyaltyPointsValue ?? 1);
   if (points <= 0 || order.totalCents < (store.loyaltyMinOrderCents ?? 0)) return;
   const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, order.storeId));
   let cust = custs.find((c) => c.phone.replace(/\D/g, "") === phone);
@@ -1353,10 +1370,41 @@ export function acceptedOrderTypes(store: typeof schema.stores.$inferSelect): { 
   return delivery || retirada ? { delivery, retirada } : { delivery: true, retirada: true };
 }
 
+/** Item visível no cardápio delivery/retirada agora (dias ativos + horário específico), conferido no servidor. */
+export function itemVisibleNowServer(item: typeof schema.items.$inferSelect, now = new Date()): boolean {
+  if (!(item.showDelivery ?? true)) return false;
+  if ((item.activeDays ?? "").trim()) {
+    const days = item.activeDays.split(",").map((d) => Number(d.trim()));
+    if (!days.includes(now.getDay())) return false;
+  }
+  if (item.specificHours && item.specificStart && item.specificEnd) {
+    const cur = now.getHours() * 60 + now.getMinutes();
+    const [sh = 0, sm = 0] = item.specificStart.split(":").map(Number);
+    const [eh = 0, em = 0] = item.specificEnd.split(":").map(Number);
+    const start = sh * 60 + sm; const end = eh * 60 + em;
+    const inside = end >= start ? cur >= start && cur <= end : cur >= start || cur <= end;
+    if (!inside) return false;
+  }
+  return true;
+}
+
+/** Estoque controlado: recusa venda acima do estoque e baixa a quantidade ao criar o pedido. */
+export function assertItemStock(item: typeof schema.items.$inferSelect, qty: number) {
+  if (item.stockControlled && item.stock !== null && item.stock !== undefined && qty > item.stock) {
+    throw new Error(item.stock <= 0 ? `O item ${item.name} está esgotado.` : `Só restam ${item.stock} un. de ${item.name} em estoque.`);
+  }
+}
+export async function decrementItemStock(db: Db, item: typeof schema.items.$inferSelect, qty: number) {
+  if (item.stockControlled && item.stock !== null && item.stock !== undefined) {
+    await db.update(schema.items).set({ stock: Math.max(0, item.stock - qty) }).where(eq(schema.items.id, item.id));
+  }
+}
+
 export type OnlineOrderInput = {
   orderType?: "delivery" | "retirada";
   customerCpf?: string;
   cep?: string;
+  scheduledAt?: string;
   customerName: string;
   customerPhone: string;
   address: string;
@@ -1388,14 +1436,21 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   if (orderType === "retirada" && !accepted.retirada) throw new Error("Esta loja trabalha só com entrega (delivery) — não tem retirada na loja. Informe o endereço de entrega.");
   if (orderType === "delivery" && !input.address.trim()) throw new Error("Informe o endereço de entrega para fechar o pedido.");
   let subtotal = 0;
+  let hasFreeShippingItem = false;
+  const boughtItems: { item: typeof schema.items.$inferSelect; qty: number }[] = [];
   const lineRows: (typeof schema.orderItems.$inferInsert)[] = [];
   for (const line of input.lines) {
     const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
     if (!item || item.storeId !== store.id) throw new Error("Um item do pedido não existe mais.");
     if (!item.available) throw new Error(`O item ${item.name} está pausado no momento.`);
+    if (!itemVisibleNowServer(item)) throw new Error(`O item ${item.name} não está disponível neste dia/horário.`);
+    assertItemStock(item, line.qty);
+    if (item.freeShipping) hasFreeShippingItem = true;
+    if (item.requiresSchedule && !(input.scheduledAt ?? "").trim()) throw new Error(`O item ${item.name} só pode ser pedido com agendamento — escolha o dia e o horário do pedido.`);
     const { unit, optionsText } = priceOrderLine(item, line);
     subtotal += unit * line.qty;
-    lineRows.push({ orderId: 0, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
+    boughtItems.push({ item, qty: line.qty });
+    lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
   }
   if (subtotal < store.minOrderCents) {
     throw new Error("O pedido está abaixo do valor mínimo da loja.");
@@ -1422,7 +1477,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
     couponUsed = found;
   }
   if (discount > subtotal) discount = subtotal;
-  const freeDelivery = couponUsed?.discountType === "entrega_gratis" || feat.freeDelivery;
+  const freeDelivery = couponUsed?.discountType === "entrega_gratis" || feat.freeDelivery || hasFreeShippingItem;
   const deliveryFee = orderType === "delivery" ? store.deliveryFeeCents : 0;
   const nowHour = new Date().getHours();
   const surcharge = feat.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && nowHour >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
@@ -1446,6 +1501,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
       notes: cepDigits && orderType === "delivery" ? `${input.notes}${input.notes ? " · " : ""}CEP ${cepDigits}` : input.notes,
       discountCents: discount,
       couponCode: couponUsed ? couponUsed.code : "",
+      scheduledAt: (input.scheduledAt ?? "").trim(),
       orderType,
       address: orderType === "delivery" ? input.address : "",
       source: "online" as const,
@@ -1455,6 +1511,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   for (const row of lineRows) {
     await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
   }
+  for (const b of boughtItems) await decrementItemStock(db, b.item, b.qty);
   if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
   return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount, pickupCode };
 }
@@ -2063,6 +2120,8 @@ export const Actions = {
             imageUrl3: await imageUrl(ctx, it.imageKey3 ?? null),
             imageKey4: it.imageKey4 ?? null,
             imageUrl4: await imageUrl(ctx, it.imageKey4 ?? null),
+            imageKey5: it.imageKey5 ?? null,
+            imageUrl5: await imageUrl(ctx, it.imageKey5 ?? null),
             optionsJson: it.optionsJson ?? "",
             sortOrder: it.sortOrder ?? 0,
           });
@@ -2081,6 +2140,7 @@ export const Actions = {
       orderType: z.enum(["delivery", "retirada"]).optional(),
       customerCpf: z.string().trim().max(20).default(""),
       cep: z.string().trim().max(12).default(""),
+      scheduledAt: z.string().trim().max(40).default(""),
       customerName: z.string().trim().min(1).max(80),
       customerPhone: z.string().trim().max(30).default(""),
       address: z.string().trim().max(300).default(""),
@@ -2393,6 +2453,7 @@ export const Actions = {
         await registerStorePhoto(db, item.storeId, item.imageKey2, item.name, "item");
         await registerStorePhoto(db, item.storeId, item.imageKey3, item.name, "item");
         await registerStorePhoto(db, item.storeId, item.imageKey4, item.name, "item");
+        await registerStorePhoto(db, item.storeId, item.imageKey5, item.name, "item");
       }
       await db.delete(schema.items).where(eq(schema.items.categoryId, args.id));
       await db.delete(schema.categories).where(eq(schema.categories.id, args.id));
@@ -2402,7 +2463,7 @@ export const Actions = {
   }),
 
   saveItem: defineAction({
-    description: "Cria ou edita um item do cardápio com o formulário completo: nome, descrição, estoque, grupo, fotos 1–4, preços, posição, ID no PDV, custo, dias ativos, complementos, etiquetas e opções de exibição.",
+    description: "Cria ou edita um item do cardápio com o formulário completo: nome, descrição, estoque, grupo, fotos 1–5, preços, posição, ID no PDV, custo, dias ativos, complementos, etiquetas e opções de exibição.",
     request: z.object({
       id: z.number().int().positive().nullable().default(null),
       storeId: z.number().int().positive(),
@@ -2442,6 +2503,7 @@ export const Actions = {
       imageKey2: z.string().max(300).nullable().default(null),
       imageKey3: z.string().max(300).nullable().default(null),
       imageKey4: z.string().max(300).nullable().default(null),
+      imageKey5: z.string().max(300).nullable().default(null),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -2483,6 +2545,7 @@ export const Actions = {
         imageKey2: args.imageKey2,
         imageKey3: args.imageKey3,
         imageKey4: args.imageKey4,
+        imageKey5: args.imageKey5,
       };
       if (args.id) {
         const [old] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
@@ -2494,6 +2557,7 @@ export const Actions = {
           await registerStorePhoto(db, args.storeId, old.imageKey2, old.name, "item");
           await registerStorePhoto(db, args.storeId, old.imageKey3, old.name, "item");
           await registerStorePhoto(db, args.storeId, old.imageKey4, old.name, "item");
+          await registerStorePhoto(db, args.storeId, old.imageKey5, old.name, "item");
         }
         await db
           .update(schema.items)
@@ -2503,6 +2567,7 @@ export const Actions = {
         await registerStorePhoto(db, args.storeId, args.imageKey2, args.name, "item");
         await registerStorePhoto(db, args.storeId, args.imageKey3, args.name, "item");
         await registerStorePhoto(db, args.storeId, args.imageKey4, args.name, "item");
+        await registerStorePhoto(db, args.storeId, args.imageKey5, args.name, "item");
         ctx.invalidateQueries();
         return { id: args.id };
       }
@@ -2520,6 +2585,7 @@ export const Actions = {
       await registerStorePhoto(db, args.storeId, args.imageKey2, args.name, "item");
       await registerStorePhoto(db, args.storeId, args.imageKey3, args.name, "item");
       await registerStorePhoto(db, args.storeId, args.imageKey4, args.name, "item");
+      await registerStorePhoto(db, args.storeId, args.imageKey5, args.name, "item");
       ctx.invalidateQueries();
       return { id: row.id };
     },
@@ -2552,6 +2618,7 @@ export const Actions = {
         await registerStorePhoto(db, old.storeId, old.imageKey2, old.name, "item");
         await registerStorePhoto(db, old.storeId, old.imageKey3, old.name, "item");
         await registerStorePhoto(db, old.storeId, old.imageKey4, old.name, "item");
+        await registerStorePhoto(db, old.storeId, old.imageKey5, old.name, "item");
       }
       await db.delete(schema.items).where(eq(schema.items.id, args.id));
       ctx.invalidateQueries();
@@ -2631,7 +2698,7 @@ export const Actions = {
       const photos = [];
       for (const row of rows) {
         const usedIn = storeItems
-          .filter((item) => [item.imageKey, item.imageKey2, item.imageKey3, item.imageKey4].includes(row.imageKey))
+          .filter((item) => [item.imageKey, item.imageKey2, item.imageKey3, item.imageKey4, item.imageKey5].includes(row.imageKey))
           .map((item) => item.name);
         photos.push({
           id: row.id,
@@ -3387,13 +3454,20 @@ export const Actions = {
       if ((args.orderType === "delivery" || args.orderType === "express") && !acceptedTypes.delivery) throw new Error("Esta loja não trabalha com entrega — desligue o Delivery em Configurações > Tipos de Pedido ou escolha Retirada/Mesa.");
       if (args.orderType === "retirada" && !acceptedTypes.retirada) throw new Error("Esta loja não aceita retirada — ela trabalha só com delivery. Ligue a Retirada em Configurações > Tipos de Pedido ou escolha Delivery.");
       let subtotal = 0;
+      let hasFreeShippingItem = false;
+      const boughtItems: { item: typeof schema.items.$inferSelect; qty: number }[] = [];
       const lineRows: (typeof schema.orderItems.$inferInsert)[] = [];
       for (const line of args.lines) {
         const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
         if (!item || item.storeId !== args.storeId) throw new Error("Um item do pedido não existe mais.");
+        if (args.orderType === "mesa" && !(item.showTable ?? true)) throw new Error(`O item ${item.name} não aparece no cardápio de Mesa.`);
+        assertItemStock(item, line.qty);
+        if (item.freeShipping) hasFreeShippingItem = true;
+        if (item.requiresSchedule && !args.scheduledAt.trim()) throw new Error(`O item ${item.name} só pode ser pedido com agendamento — preencha "Agendar pedido".`);
         const { unit, optionsText } = priceOrderLine(item, line);
         subtotal += unit * line.qty;
-        lineRows.push({ orderId: 0, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
+        boughtItems.push({ item, qty: line.qty });
+        lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
       }
       let discount = args.manualDiscountCents;
       let couponUsed: typeof schema.coupons.$inferSelect | null = null;
@@ -3413,7 +3487,7 @@ export const Actions = {
         throw new Error("Senha de desconto incorreta — peça a senha ao responsável para dar desconto.");
       }
       const deliveryFee = args.includeDeliveryFee && !feat.freeDelivery ? store.deliveryFeeCents : 0;
-      const isFreeDeliveryCoupon = couponUsed?.discountType === "entrega_gratis" || feat.freeDelivery;
+      const isFreeDeliveryCoupon = couponUsed?.discountType === "entrega_gratis" || feat.freeDelivery || hasFreeShippingItem;
       const serviceFee = args.orderType === "mesa" && !feat.disableServiceFee10 ? Math.round((subtotal - discount) * feat.tableServiceFeePercent / 100) : 0;
       const surcharge = feat.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && new Date().getHours() >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
       const total = subtotal - discount + (isFreeDeliveryCoupon ? 0 : deliveryFee) + serviceFee + surcharge;
@@ -3423,6 +3497,7 @@ export const Actions = {
       }).returning();
       if (!order) throw new Error("Não foi possível registrar o pedido.");
       for (const row of lineRows) await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
+      for (const b of boughtItems) await decrementItemStock(db, b.item, b.qty);
       if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
       // pedido de mesa abre/atualiza a comanda da mesa
       if (args.tableId) {
@@ -3753,6 +3828,8 @@ export const Actions = {
       byPayment: z.array(z.object({ method: z.string(), totalCents: z.number(), count: z.number() })),
       bySource: z.array(z.object({ source: z.string(), totalCents: z.number(), count: z.number() })),
       topItems: z.array(z.object({ name: z.string(), qty: z.number(), totalCents: z.number() })),
+      profitability: z.array(z.object({ name: z.string(), qty: z.number(), revenueCents: z.number(), costCents: z.number(), profitCents: z.number(), marginPercent: z.number() })),
+      profitabilityTotals: z.object({ revenueCents: z.number(), costCents: z.number(), profitCents: z.number(), itemsWithoutCost: z.number() }),
       last7: z.array(z.object({ label: z.string(), totalCents: z.number(), count: z.number() })),
     }),
     async handler(ctx, args) {
@@ -3778,7 +3855,26 @@ export const Actions = {
       const topItems = [...itemMap.entries()].map(([name,v])=>({name, qty:v.qty, totalCents:v.totalCents})).sort((a,b)=>b.qty-a.qty).slice(0,8);
       const last7: {label:string; totalCents:number; count:number}[] = [];
       for (let i=6;i>=0;i--) { const d = new Date(todayStart); d.setDate(d.getDate()-i); const next = new Date(d); next.setDate(next.getDate()+1); const dayOrders = valid.filter((o)=>o.createdAt>=d && o.createdAt<next); last7.push({ label: d.toLocaleDateString("pt-BR",{weekday:"short", day:"2-digit"}), totalCents: dayOrders.reduce((s,o)=>s+o.totalCents,0), count: dayOrders.length }); }
-      return { todayCents, todayCount: today.length, weekCents, weekCount: week.length, avgTicketCents: avg, byPayment: [...payMap.entries()].map(([method,v])=>({method, totalCents:v.totalCents, count:v.count})), bySource: [...srcMap.entries()].map(([source,v])=>({source, totalCents:v.totalCents, count:v.count})), topItems, last7 };
+      // Relatório de Lucratividade: usa o "Custo do item" do formulário do
+      // item. Item vendido sem custo cadastrado entra na receita com custo 0
+      // e é contado em itemsWithoutCost para o lojista completar o cadastro.
+      const storeItems = await db.select().from(schema.items).where(eq(schema.items.storeId, args.storeId));
+      const itemById = new Map(storeItems.map((i) => [i.id, i]));
+      const itemByName = new Map(storeItems.map((i) => [i.name, i]));
+      const profMap = new Map<string, { qty: number; revenueCents: number; costCents: number }>();
+      let itemsWithoutCost = 0;
+      for (const l of lines) {
+        if (!validIds.has(l.orderId)) continue;
+        const it = (l.itemId ? itemById.get(l.itemId) : undefined) ?? itemByName.get(l.itemName);
+        const cur = profMap.get(l.itemName) ?? { qty: 0, revenueCents: 0, costCents: 0 };
+        cur.qty += l.qty; cur.revenueCents += l.qty * l.unitPriceCents;
+        if (it?.costCents !== null && it?.costCents !== undefined) cur.costCents += l.qty * it.costCents;
+        else itemsWithoutCost += l.qty;
+        profMap.set(l.itemName, cur);
+      }
+      const profitability = [...profMap.entries()].map(([name, v]) => ({ name, qty: v.qty, revenueCents: v.revenueCents, costCents: v.costCents, profitCents: v.revenueCents - v.costCents, marginPercent: v.revenueCents > 0 ? Math.round(((v.revenueCents - v.costCents) / v.revenueCents) * 100) : 0 })).sort((a, b) => b.profitCents - a.profitCents).slice(0, 20);
+      const profitabilityTotals = profitability.reduce((acc, r) => ({ revenueCents: acc.revenueCents + r.revenueCents, costCents: acc.costCents + r.costCents, profitCents: acc.profitCents + r.profitCents, itemsWithoutCost }), { revenueCents: 0, costCents: 0, profitCents: 0, itemsWithoutCost });
+      return { todayCents, todayCount: today.length, weekCents, weekCount: week.length, avgTicketCents: avg, byPayment: [...payMap.entries()].map(([method,v])=>({method, totalCents:v.totalCents, count:v.count})), bySource: [...srcMap.entries()].map(([source,v])=>({source, totalCents:v.totalCents, count:v.count})), topItems, profitability, profitabilityTotals, last7 };
     },
   }),
 

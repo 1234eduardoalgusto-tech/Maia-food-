@@ -169,6 +169,13 @@
       "when": 1797050000000,
       "tag": "0024_tipos_e_funcionalidades",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "6",
+      "when": 1797060000000,
+      "tag": "0025_item_foto5_e_linha_pedido",
+      "breakpoints": true
     }
   ]
 }
