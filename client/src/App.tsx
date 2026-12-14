@@ -1672,7 +1672,7 @@ export function App() {
         {view.kind === "home" && (
           <HomeView stores={stores.data?.stores ?? []} loading={stores.isPending} onLoja={goLoja} onPainel={goPainel} onStoreCreated={goPainel} savedStore={referralLanding || panelAccess.kind === "equipe" ? null : savedStore} referralLanding={referralLanding} onExit={exitToHome} onMotoboy={() => { setView({ kind: "motoboy" }); window.scrollTo({ top: 0 }); }} onEquipe={() => { setView({ kind: "equipe" }); window.scrollTo({ top: 0 }); }} />
         )}
-        {view.kind === "loja" && <LojaView storeId={view.storeId} onAtendimento={() => { setView({ kind: "atendimento", storeId: view.storeId }); window.scrollTo({ top: 0 }); }} />}
+        {view.kind === "loja" && <LojaView key={view.storeId} storeId={view.storeId} onLojaStore={goLoja} onAtendimento={() => { setView({ kind: "atendimento", storeId: view.storeId }); window.scrollTo({ top: 0 }); }} />}
         {view.kind === "atendimento" && <AiChatView storeId={view.storeId} onBack={() => goLoja(view.storeId)} />}
         {view.kind === "painel" && (
           <PainelView
@@ -2311,7 +2311,7 @@ function saveLastOrder(storeId: number, orderId: number, phone: string) {
   try { window.localStorage.setItem(lastOrderKey(storeId), JSON.stringify({ orderId, phone })); } catch { /* sem armazenamento: acompanhamento manual continua */ }
 }
 
-function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: () => void }) {
+function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; onAtendimento: () => void; onLojaStore: (id: number) => void }) {
   const menu = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }) });
   // Número de Visitantes: registra a abertura do cardápio pelo cliente
   // (aparelho identificado por chave local, sem dado pessoal; o servidor
@@ -2364,11 +2364,16 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   // Multi Cidades: cidades de entrega cadastradas pela loja. Função ativada
   // + delivery = cliente escolhe a cidade ao enviar o pedido.
   const storeCitiesQ = useQuery({ queryKey: ["store-cities", storeId], queryFn: () => api.getStoreCities({ storeId }) });
+  // Todas as lojas da cidade: o link abre só esta loja primeiro; o cliente
+  // pode abrir a lista das outras lojas da mesma cidade quando quiser.
+  const [cityStoresOpen, setCityStoresOpen] = useState(false);
+  const allStoresQ = useQuery({ queryKey: ["stores"], queryFn: () => api.listStores({}), enabled: cityStoresOpen });
 
   const lines = useMemo(() => Object.values(cart), [cart]);
   const itemCount = lines.reduce((sum, l) => sum + l.qty, 0);
   const subtotal = lines.reduce((sum, l) => sum + l.qty * l.unitPriceCents, 0);
   const store = menu.data?.store;
+  const cityStores = store?.city ? (allStoresQ.data?.stores ?? []).filter((st) => st.approvalStatus === "aprovada" && st.city && cityKeyOf(st.city, st.state) === cityKeyOf(store.city, store.state)) : [];
   // Tipos de pedido que a loja aceita (Configurações > Tipos de Pedido):
   // o cliente só vê/escolhe os ligados. Loja só delivery nunca mostra retirada.
   const feat = store?.optionalFeatures;
@@ -2595,6 +2600,11 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
           {feat?.showWhatsAppButton !== false && waIntlPhone(store!.whatsapp) && (
             <a href={`https://wa.me/${waIntlPhone(store!.whatsapp)}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1.5 text-sm font-bold text-white"><MessageCircle size={15} /> Chamar no WhatsApp</a>
           )}
+          {store!.city && (
+            <button type="button" onClick={() => { setCityStoresOpen(true); window.setTimeout(() => document.getElementById("lojas-da-cidade")?.scrollIntoView({ behavior: "smooth", block: "start" }), 50); }} className="inline-flex items-center gap-1.5 rounded-full border-2 border-[var(--accent)] bg-[var(--surface)] px-3 py-1.5 text-sm font-bold text-[var(--accent)]">
+              <MapPin size={15} /> Todas as lojas de {store!.city}
+            </button>
+          )}
         </div>
       </div>
 
@@ -2745,6 +2755,45 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
           <button type="button" onClick={onAtendimento} className="mt-3 inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#7c3aed] px-4 py-3.5 font-display text-base font-black text-white">
             <MessageCircle size={20} /> Conversar com a loja
           </button>
+        </section>
+      )}
+
+      {store!.city && (
+        <section id="lojas-da-cidade" className="mt-8 scroll-mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-xl font-black">Todas as lojas de {store!.city}{store!.state ? `/${store!.state}` : ""}</h2>
+              <p className="mt-1 text-sm text-[var(--dim)]">Você está no cardápio da {store!.name}. Quer ver as outras lojas da cidade?</p>
+            </div>
+            <button type="button" aria-expanded={cityStoresOpen} onClick={() => setCityStoresOpen((v) => !v)} className="inline-flex items-center gap-1.5 rounded-full bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-bold text-[var(--on-accent)]">
+              <MapPin size={16} /> {cityStoresOpen ? "Fechar lista" : `Todas as lojas de ${store!.city}`}
+            </button>
+          </div>
+          {cityStoresOpen && (
+            allStoresQ.isPending ? <p className="mt-4 text-sm text-[var(--dim)]">Carregando lojas de {store!.city}…</p>
+            : allStoresQ.error ? <p className="mt-4 text-sm font-semibold text-red-700">Não foi possível carregar as lojas agora. Tente de novo.</p>
+            : cityStores.length === 0 ? <p className="mt-4 text-sm text-[var(--dim)]">Nenhuma outra loja em {store!.city} por enquanto.</p>
+            : (
+              <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                {cityStores.map((st) => (
+                  <article key={st.id} className="rounded-2xl border border-[var(--border)] bg-[var(--bg)] p-4">
+                    <div className="flex items-start justify-between gap-2">
+                      <h3 className="font-display font-black leading-tight">{st.name}</h3>
+                      <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${st.isOpen && st.onlineOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{st.isOpen && st.onlineOpen ? "Aberta" : "Fechada"}</span>
+                    </div>
+                    <p className="mt-1.5 flex flex-wrap gap-1.5">
+                      <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold">{st.segment}</span>
+                      {st.cityLabel && <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold"><MapPin size={12} /> {st.cityLabel}</span>}
+                    </p>
+                    <p className="mt-2 text-sm text-[var(--dim)]">{st.itemCount} {st.itemCount === 1 ? "item" : "itens"} no cardápio · Entrega {st.deliveryFeeCents === 0 ? "grátis" : fmt(st.deliveryFeeCents)}</p>
+                    {st.id === storeId
+                      ? <p className="mt-3 rounded-xl bg-[var(--surface-alt)] px-3 py-2.5 text-center font-display text-sm font-bold">Você está aqui</p>
+                      : <button type="button" onClick={() => onLojaStore(st.id)} className="mt-3 w-full rounded-xl bg-[var(--accent)] px-3 py-2.5 font-display text-sm font-bold text-[var(--on-accent)]">Ver cardápio</button>}
+                  </article>
+                ))}
+              </div>
+            )
+          )}
         </section>
       )}
 
