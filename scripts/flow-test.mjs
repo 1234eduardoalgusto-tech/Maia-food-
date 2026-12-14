@@ -1354,6 +1354,64 @@ await check("agente impressora: pareamento, fila automatica sem duplicar, erro/r
 });
 
 
+
+await check("multicidade: dono com varias lojas, marketplace por cidade e Multi Cidades no pedido", async () => {
+  const wa = `43912${String(Date.now() % 1000000).padStart(6, "0")}`;
+  const base = { name: "Burger Multi Teste", email: `multi-${stamp}@exemplo.com`, taxId: "10120230344", whatsapp: wa, password: "multi1234", segment: "Lanches / Hamburgueria", createdByOwner: false };
+  const a = await call("createStore", { ...base, city: "Rolândia", state: "pr" });
+  // Mesma marca, outra cidade, mesmo dono (mesmo e-mail/CPF/WhatsApp + mesma senha)
+  const b = await call("createStore", { ...base, city: "São Paulo", state: "SP" });
+  if (!b.slug.includes("sao-paulo")) throw new Error(`slug da 2a loja sem a cidade: ${b.slug}`);
+  // Cadastro repetido da MESMA loja (mesmo nome + mesma cidade) recusa
+  if (!/já está cadastrada/i.test(await callExpectError("createStore", { ...base, city: "rolandia", state: "PR" }))) throw new Error("duplicada mesma cidade nao recusou");
+  // Outra loja no cadastro dele com senha errada recusa
+  if (!/MESMA senha/i.test(await callExpectError("createStore", { ...base, city: "Cambé", state: "PR", password: "outrasenha" }))) throw new Error("senha errada do dono nao recusou");
+  // UF invalida recusa
+  if (!/UF/i.test(await callExpectError("createStore", { name: "Loja UF Teste", email: `uf-${stamp}@exemplo.com`, taxId: "20230340455", whatsapp: `43911${String(Date.now() % 1000000).padStart(6, "0")}`, city: "Rolândia", state: "XX", password: "multi1234", createdByOwner: false }))) throw new Error("UF invalida nao recusou");
+  // Minhas lojas: as duas juntas, com cidade; login devolve as duas
+  const mine = await call("listMyStores", { storeId: a.id });
+  if (mine.total !== 2 || !mine.stores.some((x) => x.cityLabel === "Rolândia/PR") || !mine.stores.some((x) => x.cityLabel === "São Paulo/SP")) throw new Error(`listMyStores: ${JSON.stringify(mine.stores.map((x) => x.cityLabel))}`);
+  const login = await call("loginStore", { identifier: base.email, password: "multi1234" });
+  if (login.stores.length !== 2) throw new Error(`login devia listar 2 lojas: ${login.stores.length}`);
+  // Marketplace por cidade: filtro nao mistura
+  const all = (await call("listStores", {})).stores;
+  const rolandia = all.filter((x) => x.approvalStatus === "aprovada" && x.city === "Rolândia");
+  if (!rolandia.some((x) => x.id === a.id) || rolandia.some((x) => x.id === b.id)) throw new Error("filtro de cidade misturou lojas");
+  const bySlug = await call("getStoreBySlug", { slug: b.slug });
+  if (!bySlug.found || bySlug.storeId !== b.id || bySlug.cityLabel !== "São Paulo/SP") throw new Error(`link direto 2a loja: ${JSON.stringify(bySlug)}`);
+  // Multi Cidades (tela): ativar, cadastrar, duplicada, excluir/restaurar/apagar
+  await call("setMultiCityEnabled", { storeId: a.id, enabled: true });
+  const c1 = await call("saveStoreCity", { storeId: a.id, name: "Rolândia", state: "PR", deliveryFeeCents: 700, minOrderCents: 2000, deliveryTimeMin: 40 });
+  const c2 = await call("saveStoreCity", { storeId: a.id, name: "Cambé", state: "PR" });
+  if (!/já está cadastrada/i.test(await callExpectError("saveStoreCity", { storeId: a.id, name: "rolandia", state: "PR" }))) throw new Error("cidade duplicada nao recusou");
+  if (!/não encontrada nesta loja/i.test(await callExpectError("deleteStoreCity", { id: c1.id, storeId: b.id }))) throw new Error("isolamento: excluir cidade de outra loja passou");
+  await call("deleteStoreCity", { id: c2.id, storeId: a.id });
+  let cities = await call("getStoreCities", { storeId: a.id });
+  if (!cities.enabled || cities.cities.length !== 1 || cities.deletedCities.length !== 1) throw new Error(`cadastradas/excluidas: ${JSON.stringify(cities)}`);
+  await call("restoreStoreCity", { id: c2.id, storeId: a.id });
+  await call("deleteStoreCity", { id: c2.id, storeId: a.id });
+  await call("purgeStoreCity", { id: c2.id, storeId: a.id });
+  cities = await call("getStoreCities", { storeId: a.id });
+  if (cities.deletedCities.length !== 0) throw new Error("apagar de vez nao apagou");
+  // Pedido: sem escolher cidade recusa; abaixo do minimo da cidade recusa; com cidade usa taxa dela
+  const cat = await call("saveCategory", { storeId: a.id, name: "Multi" });
+  const item = await call("saveItem", { storeId: a.id, categoryId: cat.id, name: "Burger Multi", priceCents: 1500 });
+  const orderArgs = { storeId: a.id, orderType: "delivery", customerName: "Cliente Multi", customerPhone: "43999999999", address: "Rua Teste, 123 — Centro", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 2 }] };
+  if (!/Escolha a cidade/i.test(await callExpectError("placeOrder", orderArgs))) throw new Error("pedido sem cidade nao recusou");
+  if (!/mínimo para entrega em Rolândia\/PR/i.test(await callExpectError("placeOrder", { ...orderArgs, deliveryCityId: c1.id, lines: [{ itemId: item.id, qty: 1 }] }))) throw new Error("minimo da cidade nao recusou");
+  const placed = await call("placeOrder", { ...orderArgs, deliveryCityId: c1.id });
+  if (placed.totalCents !== 3000 + 700) throw new Error(`total com taxa da cidade: ${placed.totalCents}`);
+  const orders = await call("listOrders", { storeId: a.id });
+  const mineOrder = orders.orders.find((o) => o.id === placed.orderId);
+  if (!mineOrder || mineOrder.deliveryCity !== "Rolândia/PR") throw new Error(`cidade no pedido: ${mineOrder?.deliveryCity}`);
+  // Desativada: pedido sem cidade volta ao normal
+  await call("setMultiCityEnabled", { storeId: a.id, enabled: false });
+  const placed2 = await call("placeOrder", orderArgs);
+  if (!placed2.orderId) throw new Error("pedido sem Multi Cidades nao entrou");
+  return `2 lojas do mesmo dono (${a.slug} + ${b.slug}), cidade no pedido com taxa R$ 7,00`;
+});
+
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

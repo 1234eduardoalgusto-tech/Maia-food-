@@ -8,6 +8,16 @@ export const stores = sqliteTable("stores", {
   description: text("description").notNull().default(""),
   // Segmento/tipo de comida escolhido pelo dono da loja (lista fechada em actions.ts).
   segment: text("segment").notNull().default("Outro"),
+  // Multicidade: cidade/UF onde a loja fica. O cliente escolhe a cidade no
+  // marketplace e vê só as lojas dela; o dono com várias lojas gerencia
+  // todas em Minhas lojas. Loja antiga sem cidade: dono preenche em
+  // Configurações > Multi Cidades (ou Gerais/Perfil).
+  city: text("city").notNull().default(""),
+  state: text("state").notNull().default(""),
+  // Multi Cidades (tela do print): função ligada = cliente escolhe a cidade
+  // de entrega ao enviar o pedido, entre as cidades cadastradas da loja
+  // (tabela store_cities), cada uma com taxa/mínimo/tempo próprios opcionais.
+  multiCityEnabled: integer("multi_city_enabled", { mode: "boolean" }).notNull().default(false),
   // Indique e ganhe: código estável de indicação da loja (nasce igual ao
   // slug inicial e não muda se o dono trocar o final do link depois) e
   // vínculo com a loja que indicou esta (null = entrou sem indicação).
@@ -82,6 +92,23 @@ export const stores = sqliteTable("stores", {
   // carrinho abandonado, Instagram, Google, automação, bônus, redes sociais
   // e histórico de sorteios. Ver MARKETING_DEFAULT em actions.ts.
   marketingJson: text("marketing_json").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Cidades de entrega cadastradas pela loja (Configurações > Multi Cidades).
+// Excluir é lixeira (deleted): some para o cliente, fica em "Cidades
+// excluídas" para restaurar ou apagar de vez.
+export const storeCities = sqliteTable("store_cities", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull(),
+  state: text("state").notNull().default(""),
+  deliveryFeeCents: integer("delivery_fee_cents"),
+  minOrderCents: integer("min_order_cents"),
+  deliveryTimeMin: integer("delivery_time_min"),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  deleted: integer("deleted", { mode: "boolean" }).notNull().default(false),
+  sortOrder: integer("sort_order").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
@@ -211,6 +238,8 @@ export const orders = sqliteTable("orders", {
   dispatchedAt: integer("dispatched_at", { mode: "timestamp_ms" }),
   deliveredAt: integer("delivered_at", { mode: "timestamp_ms" }),
   deliveryProblem: text("delivery_problem").notNull().default(""),
+  // Cidade de entrega escolhida pelo cliente (Multi Cidades), ex.: "Rolândia/PR".
+  deliveryCity: text("delivery_city").notNull().default(""),
   waAcceptedNotifiedAt: integer("wa_accepted_notified_at", { mode: "timestamp_ms" }),
   waDispatchedNotifiedAt: integer("wa_dispatched_notified_at", { mode: "timestamp_ms" }),
   customerCpf: text("customer_cpf").notNull().default(""),

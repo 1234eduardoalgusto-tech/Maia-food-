@@ -660,6 +660,73 @@ const segmentInputEnum = z
   .enum([...STORE_SEGMENTS, ...(Object.keys(LEGACY_SEGMENT_ALIASES) as [string, ...string[]])])
   .transform((v) => normalizeSegment(v));
 
+/* Multicidade (decisão do Eduardo, 2026-12-14): cada loja informa a cidade
+   e a UF onde fica. O cliente escolhe a cidade dele no marketplace e vê SÓ
+   as lojas daquela cidade (quem está em Rolândia não pede de São Paulo);
+   o link direto de cada loja continua abrindo só ela. E o dono com várias
+   lojas (ex.: 10, em cidades diferentes) acha e troca entre todas as dele
+   pelo painel: lojas do mesmo dono são as que compartilham e-mail, CPF/CNPJ
+   ou WhatsApp do cadastro (ver sameOwnerStores). */
+export const BRAZIL_UFS = ["AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA","PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"] as const;
+export function normalizeCity(raw: string | null | undefined): string {
+  return (raw ?? "").trim().replace(/\s+/g, " ").slice(0, 60);
+}
+export function normalizeUf(raw: string | null | undefined): string {
+  const uf = (raw ?? "").trim().toUpperCase();
+  return (BRAZIL_UFS as readonly string[]).includes(uf) ? uf : "";
+}
+/** Chave de comparação de cidade/nome: sem acento, minúscula ("Rolândia" == "rolandia"). */
+export function foldKey(raw: string | null | undefined): string {
+  return (raw ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().trim().replace(/\s+/g, " ");
+}
+export function cityLabelOf(store: { city?: string | null; state?: string | null }): string {
+  const city = normalizeCity(store.city);
+  const uf = normalizeUf(store.state);
+  if (!city) return "";
+  return uf ? `${city}/${uf}` : city;
+}
+const cityInput = z.string().trim().max(60).default("");
+const ufInput = z.string().trim().max(2).default("");
+function checkedCityUf(cityRaw: string, ufRaw: string): { city: string; state: string } {
+  const city = normalizeCity(cityRaw);
+  const state = normalizeUf(ufRaw);
+  if (ufRaw.trim() && !state) throw new Error("Escolha a UF (estado) da loja na lista, ex.: PR, SP, RJ.");
+  if (city && !state) throw new Error("Informe também a UF (estado) da cidade da loja, ex.: Rolândia/PR.");
+  return { city, state };
+}
+type OwnerIdentity = { email?: string | null; taxId?: string | null; whatsapp?: string | null };
+function ownerKeysOf(store: OwnerIdentity): string[] {
+  const keys: string[] = [];
+  const email = (store.email ?? "").trim().toLowerCase();
+  if (email) keys.push(`email:${email}`);
+  const tax = (store.taxId ?? "").replace(/\D/g, "");
+  if (tax.length === 11 || tax.length === 14) keys.push(`tax:${tax}`);
+  const wa = (store.whatsapp ?? "").replace(/\D/g, "");
+  if (wa.length >= 10) keys.push(`wa:${wa.startsWith("55") && wa.length > 11 ? wa.slice(2) : wa}`);
+  return keys;
+}
+/** Lojas do mesmo dono: compartilham e-mail, CPF/CNPJ ou WhatsApp (transitivo). */
+export function sameOwnerStores<T extends OwnerIdentity & { id: number }>(rows: T[], storeId: number): T[] {
+  const mine = rows.find((r) => r.id === storeId);
+  if (!mine) return [];
+  const keys = new Set(ownerKeysOf(mine));
+  const found = new Map<number, T>([[mine.id, mine]]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const row of rows) {
+      if (found.has(row.id)) continue;
+      const rowKeys = ownerKeysOf(row);
+      if (rowKeys.some((k) => keys.has(k))) {
+        found.set(row.id, row);
+        for (const k of rowKeys) keys.add(k);
+        grew = true;
+      }
+    }
+  }
+  return [...found.values()].sort((a, b) => foldKey(cityLabelOf(a as { city?: string; state?: string })).localeCompare(foldKey(cityLabelOf(b as { city?: string; state?: string }))) || a.id - b.id);
+}
+
 /* Funcionalidades Opcionais: interruptores por loja (Configurações >
    Funcionalidades Opcionais). Guardados em JSON na loja; senhas de
    cancelamento/desconto só como hash e nunca devolvidas ao cliente. */
@@ -869,6 +936,10 @@ const storeShape = z.object({
   slug: z.string(),
   description: z.string(),
   segment: segmentEnum,
+  city: z.string(),
+  state: z.string(),
+  cityLabel: z.string(),
+  multiCityEnabled: z.boolean(),
   referralCode: z.string(),
   referredByStoreId: z.number().nullable(),
   whatsapp: z.string(),
@@ -1045,6 +1116,7 @@ const orderShape = z.object({
   dispatchedAt: z.string().nullable(),
   deliveredAt: z.string().nullable(),
   deliveryProblem: z.string(),
+  deliveryCity: z.string(),
   customerCpf: z.string(),
   pickupCode: z.string(),
   surchargeCents: z.number(),
@@ -1098,6 +1170,10 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     slug: row.slug,
     description: row.description,
     segment: normalizeSegment(row.segment),
+    city: normalizeCity(row.city),
+    state: normalizeUf(row.state),
+    cityLabel: cityLabelOf(row),
+    multiCityEnabled: row.multiCityEnabled ?? false,
     referralCode: row.referralCode || row.slug,
     referredByStoreId: row.referredByStoreId ?? null,
     whatsapp: row.whatsapp,
@@ -1767,6 +1843,43 @@ export async function deductIngredients(db: Db, needs: Map<number, number>) {
   }
 }
 
+const storeCityShape = z.object({
+  id: z.number(), name: z.string(), state: z.string(), label: z.string(),
+  deliveryFeeCents: z.number().nullable(), minOrderCents: z.number().nullable(),
+  deliveryTimeMin: z.number().nullable(), active: z.boolean(), deleted: z.boolean(),
+});
+function storeCityRow(row: typeof schema.storeCities.$inferSelect) {
+  return {
+    id: row.id, name: row.name, state: normalizeUf(row.state),
+    label: cityLabelOf({ city: row.name, state: row.state }),
+    deliveryFeeCents: row.deliveryFeeCents ?? null,
+    minOrderCents: row.minOrderCents ?? null,
+    deliveryTimeMin: row.deliveryTimeMin ?? null,
+    active: row.active ?? true, deleted: row.deleted ?? false,
+  };
+}
+/**
+ * Multi Cidades no pedido: função ligada + delivery = cliente escolhe a
+ * cidade entre as cadastradas/ativas da loja. Sem id (ex.: Atendimento IA),
+ * tenta achar UMA cidade cadastrada citada no endereço; sem achar, recusa
+ * pedindo a escolha — nunca entrega em cidade fora da lista em silêncio.
+ */
+export async function resolveDeliveryCity(db: Db, store: typeof schema.stores.$inferSelect, orderType: string, cityId: number | null | undefined, address: string) {
+  if (orderType !== "delivery" || !(store.multiCityEnabled ?? false)) return null;
+  const cities = (await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, store.id)))
+    .filter((c) => (c.active ?? true) && !(c.deleted ?? false));
+  if (cities.length === 0) throw new Error(`A ${store.name} ainda não cadastrou as cidades de entrega. Fale com a loja pelo WhatsApp para fechar o pedido.`);
+  if (cityId) {
+    const found = cities.find((c) => c.id === cityId);
+    if (!found) throw new Error("Escolha uma cidade de entrega da lista da loja para enviar o pedido.");
+    return found;
+  }
+  const addr = foldKey(address);
+  const cited = cities.filter((c) => addr.includes(foldKey(c.name)));
+  if (cited.length === 1) return cited[0]!;
+  throw new Error(`Escolha a cidade de entrega ao enviar o pedido: ${cities.map((c) => cityLabelOf({ city: c.name, state: c.state })).join(", ")}.`);
+}
+
 export type OnlineOrderInput = {
   orderType?: "delivery" | "retirada";
   customerCpf?: string;
@@ -1780,6 +1893,7 @@ export type OnlineOrderInput = {
   changeForCents: number | null;
   couponCode: string;
   useCashback?: boolean;
+  deliveryCityId?: number | null;
   lines: {
     itemId: number;
     qty: number;
@@ -1827,8 +1941,12 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
     lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
   }
   const ingredientNeeds = await assertIngredientsStock(db, boughtItems);
-  if (subtotal < store.minOrderCents) {
-    throw new Error("O pedido está abaixo do valor mínimo da loja.");
+  const deliveryCity = await resolveDeliveryCity(db, store, orderType, input.deliveryCityId, input.address);
+  const minOrderCents = deliveryCity?.minOrderCents ?? store.minOrderCents;
+  if (subtotal < minOrderCents) {
+    throw new Error(deliveryCity
+      ? `O pedido mínimo para entrega em ${cityLabelOf({ city: deliveryCity.name, state: deliveryCity.state })} é ${fmtBRLServer(minOrderCents)}.`
+      : "O pedido está abaixo do valor mínimo da loja.");
   }
   const feat = optionalFeaturesOf(store);
   if (orderType === "delivery" && feat.deliveryMinOrderEnabled && subtotal < feat.deliveryMinOrderCents) {
@@ -1855,7 +1973,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   }
   if (discount > subtotal) discount = subtotal;
   const freeDelivery = couponUsed?.discountType === "entrega_gratis" || feat.freeDelivery || hasFreeShippingItem;
-  const deliveryFee = orderType === "delivery" ? store.deliveryFeeCents : 0;
+  const deliveryFee = orderType === "delivery" ? (deliveryCity?.deliveryFeeCents ?? store.deliveryFeeCents) : 0;
   const nowHour = new Date().getHours();
   const surcharge = feat.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && nowHour >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
   const grossTotal = subtotal - discount + (freeDelivery ? 0 : deliveryFee) + surcharge;
@@ -1892,6 +2010,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
       couponCode: couponUsed ? couponUsed.code : "",
       scheduledAt: (input.scheduledAt ?? "").trim(),
       orderType,
+      deliveryCity: deliveryCity ? cityLabelOf({ city: deliveryCity.name, state: deliveryCity.state }) : "",
       address: orderType === "delivery" ? input.address : "",
       source: "online" as const,
     })
@@ -2505,7 +2624,7 @@ export const Actions = {
   }),
 
   listStores: defineAction({
-    description: "Lista todas as lojas cadastradas no Maia Food, com contagem de itens e pedidos pendentes.",
+    description: "Lista todas as lojas cadastradas no Maia Food (com cidade/UF de cada uma), com contagem de itens e pedidos pendentes. O marketplace do cliente filtra pela cidade escolhida; o link direto abre só a loja dele.",
     request: z.object({}),
     response: z.object({ stores: z.array(storeShape) }),
     async handler(ctx) {
@@ -2514,6 +2633,132 @@ export const Actions = {
       const stores = [];
       for (const row of rows) stores.push(await storeRow(db, row));
       return { stores };
+    },
+  }),
+
+  listMyStores: defineAction({
+    description: "Multicidade: lista todas as lojas do mesmo dono da loja informada (mesmo e-mail, CPF/CNPJ ou WhatsApp do cadastro), para o dono com várias lojas achar e trocar entre elas no painel. Cada loja vem com cidade/UF, aberta/fechada, pedidos pendentes e vendas de hoje/do mês.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ stores: z.array(storeShape), total: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const mine = sameOwnerStores(rows, args.storeId);
+      const stores = [];
+      for (const row of mine) stores.push(await storeRow(db, row));
+      return { stores, total: stores.length };
+    },
+  }),
+
+  getStoreCities: defineAction({
+    description: "Multi Cidades da loja: se a função está ativada, as cidades de entrega cadastradas (ativas e pausadas) e as excluídas (lixeira, para restaurar). O cliente escolhe entre as ativas ao enviar o pedido de delivery.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ enabled: z.boolean(), cities: z.array(storeCityShape), deletedCities: z.array(storeCityShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, args.storeId)).orderBy(asc(schema.storeCities.sortOrder), asc(schema.storeCities.id));
+      return {
+        enabled: store.multiCityEnabled ?? false,
+        cities: rows.filter((r) => !(r.deleted ?? false)).map(storeCityRow),
+        deletedCities: rows.filter((r) => r.deleted ?? false).map(storeCityRow),
+      };
+    },
+  }),
+
+  setMultiCityEnabled: defineAction({
+    description: "Ativa ou desativa a função Multi Cidades da loja. Ativada, o cliente escolhe a cidade de entrega ao enviar o pedido, entre as cidades cadastradas; desativada, o pedido segue como antes, sem escolha de cidade.",
+    request: z.object({ storeId: z.number().int().positive(), enabled: z.boolean() }),
+    response: z.object({ ok: z.literal(true), enabled: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; enabled: boolean }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({ multiCityEnabled: args.enabled }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true, enabled: args.enabled };
+    },
+  }),
+
+  saveStoreCity: defineAction({
+    description: "Cadastra ou edita uma cidade de entrega da loja (Multi Cidades): nome, UF e, se quiser, taxa de entrega, pedido mínimo e tempo próprios daquela cidade (vazio usa os da loja). Cidade repetida na mesma loja é recusada.",
+    request: z.object({
+      id: z.number().int().positive().nullable().default(null),
+      storeId: z.number().int().positive(),
+      name: z.string().trim().min(1, "Digite o nome da cidade.").max(60),
+      state: ufInput,
+      deliveryFeeCents: z.number().int().min(0).max(100000).nullable().default(null),
+      minOrderCents: z.number().int().min(0).max(10000000).nullable().default(null),
+      deliveryTimeMin: z.number().int().min(0).max(600).nullable().default(null),
+      active: z.boolean().default(true),
+    }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const { city: name, state } = checkedCityUf(args.name, args.state);
+      if (!name) throw new Error("Digite o nome da cidade.");
+      const rows = await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, args.storeId));
+      const dup = rows.find((r) => r.id !== args.id && !(r.deleted ?? false) && foldKey(r.name) === foldKey(name) && normalizeUf(r.state) === state);
+      if (dup) throw new Error(`A cidade ${cityLabelOf({ city: name, state })} já está cadastrada nesta loja.`);
+      const fields = { name, state, deliveryFeeCents: args.deliveryFeeCents, minOrderCents: args.minOrderCents, deliveryTimeMin: args.deliveryTimeMin, active: args.active };
+      if (args.id) {
+        const [old] = await db.select().from(schema.storeCities).where(eq(schema.storeCities.id, args.id));
+        if (!old || old.storeId !== args.storeId) throw new Error("Cidade não encontrada nesta loja.");
+        await db.update(schema.storeCities).set({ ...fields, deleted: false }).where(eq(schema.storeCities.id, args.id));
+        ctx.invalidateQueries();
+        return { id: args.id };
+      }
+      const [row] = await db.insert(schema.storeCities).values({ storeId: args.storeId, ...fields, sortOrder: rows.length }).returning();
+      if (!row) throw new Error("Não foi possível cadastrar a cidade.");
+      ctx.invalidateQueries();
+      return { id: row.id };
+    },
+  }),
+
+  deleteStoreCity: defineAction({
+    description: "Exclui uma cidade de entrega da loja (vai para Cidades excluídas, some para o cliente na hora e pode ser restaurada).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [old] = await db.select().from(schema.storeCities).where(eq(schema.storeCities.id, args.id));
+      if (!old || old.storeId !== args.storeId) throw new Error("Cidade não encontrada nesta loja.");
+      await db.update(schema.storeCities).set({ deleted: true }).where(eq(schema.storeCities.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  restoreStoreCity: defineAction({
+    description: "Restaura uma cidade de Cidades excluídas de volta para as cidades cadastradas da loja.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [old] = await db.select().from(schema.storeCities).where(eq(schema.storeCities.id, args.id));
+      if (!old || old.storeId !== args.storeId) throw new Error("Cidade não encontrada nesta loja.");
+      const rows = await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, args.storeId));
+      const dup = rows.find((r) => r.id !== args.id && !(r.deleted ?? false) && foldKey(r.name) === foldKey(old.name) && normalizeUf(r.state) === normalizeUf(old.state));
+      if (dup) throw new Error(`A cidade ${cityLabelOf({ city: old.name, state: old.state })} já está cadastrada — exclua a repetida antes de restaurar.`);
+      await db.update(schema.storeCities).set({ deleted: false }).where(eq(schema.storeCities.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  purgeStoreCity: defineAction({
+    description: "Apaga de vez uma cidade que está em Cidades excluídas da loja (sem volta).",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [old] = await db.select().from(schema.storeCities).where(eq(schema.storeCities.id, args.id));
+      if (!old || old.storeId !== args.storeId) throw new Error("Cidade não encontrada nesta loja.");
+      if (!(old.deleted ?? false)) throw new Error("Exclua a cidade primeiro — apagar de vez só em Cidades excluídas.");
+      await db.delete(schema.storeCities).where(eq(schema.storeCities.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 
@@ -2617,6 +2862,8 @@ export const Actions = {
       changeForCents: z.number().int().nonnegative().nullable().default(null),
       couponCode: z.string().trim().max(30).default(""),
       useCashback: z.boolean().default(false),
+      // Multi Cidades: cidade de entrega escolhida pelo cliente ao enviar.
+      deliveryCityId: z.number().int().positive().nullable().default(null),
       lines: z
         .array(
           z.object({
@@ -2818,6 +3065,7 @@ export const Actions = {
           dispatchedAt: o.dispatchedAt ? o.dispatchedAt.toISOString() : null,
           deliveredAt: o.deliveredAt ? o.deliveredAt.toISOString() : null,
           deliveryProblem: o.deliveryProblem ?? "",
+          deliveryCity: o.deliveryCity ?? "",
           customerCpf: o.customerCpf ?? "",
           pickupCode: o.pickupCode ?? "",
           surchargeCents: o.surchargeCents ?? 0,
@@ -3464,6 +3712,8 @@ export const Actions = {
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().max(300).default(""),
       segment: segmentInputEnum.optional(),
+      city: cityInput.optional(),
+      state: ufInput.optional(),
       whatsapp: z.string().trim().max(30).default(""),
       address: z.string().trim().max(200).default(""),
       hours: z.string().trim().max(120).default(""),
@@ -3474,13 +3724,16 @@ export const Actions = {
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
+      const current = await requireStore(db, args.storeId);
+      const cityUf = checkedCityUf(args.city ?? current.city ?? "", args.state ?? current.state ?? "");
       await db
         .update(schema.stores)
         .set({
           name: args.name,
           description: args.description,
           ...(args.segment ? { segment: args.segment } : {}),
+          city: cityUf.city,
+          state: cityUf.state,
           whatsapp: args.whatsapp.replace(/\D/g, ""),
           address: args.address,
           hours: args.hours,
@@ -3506,13 +3759,15 @@ export const Actions = {
   }),
 
   createStore: defineAction({
-    description: "Cadastra uma nova loja no Maia Food de forma simples: nome da loja, e-mail, CPF ou CNPJ, WhatsApp/telefone da loja e, opcionalmente, o segmento/tipo de comida escolhido pelo dono (padrão: Outro). A loja nasce aprovada automaticamente, pronta no plano Grátis, já podendo vender, e cai direto no painel dela.",
+    description: "Cadastra uma nova loja no Maia Food de forma simples: nome da loja, cidade/UF onde ela fica, e-mail, CPF ou CNPJ, WhatsApp/telefone da loja e, opcionalmente, o segmento/tipo de comida escolhido pelo dono (padrão: Outro). A loja nasce aprovada automaticamente, pronta no plano Grátis, já podendo vender, e cai direto no painel dela. Multicidade: o mesmo dono pode criar várias lojas (outra cidade ou outro nome) com o mesmo e-mail/CPF/CNPJ/WhatsApp, usando a mesma senha — elas ficam agrupadas em Minhas lojas no painel.",
     request: z.object({
       name: z.string().trim().min(1).max(80),
       email: z.string().trim().email("Digite um e-mail válido.").max(120),
       taxId: z.string().trim().min(11).max(20),
       whatsapp: z.string().trim().min(10).max(30),
       segment: segmentInputEnum.default("Outro"),
+      city: cityInput,
+      state: ufInput,
       // Código de quem indicou, vindo do link individual (/?r=<código>).
       referralCode: z.string().trim().max(60).default(""),
       password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72).default(""),
@@ -3530,8 +3785,25 @@ export const Actions = {
       if (waDigits.length < 10) throw new Error("Digite o WhatsApp da loja com DDD.");
       const allStores = await db.select().from(schema.stores);
       const emailNorm = args.email.trim().toLowerCase();
-      const dup = allStores.find((s) => (s.email ?? "").trim().toLowerCase() === emailNorm || (s.taxId ?? "").replace(/\D/g, "") === taxDigits || (s.whatsapp ?? "").replace(/\D/g, "") === waDigits);
-      if (dup) throw new Error(`Esta loja já está cadastrada: ${dup.name}. Não crie de novo — use "Já tenho loja — entrar" com o e-mail, WhatsApp ou CPF/CNPJ cadastrado para voltar ao painel dela.`);
+      const cityUf = checkedCityUf(args.city, args.state);
+      // Multicidade: mesmo dono, várias lojas. E-mail/CPF/CNPJ/WhatsApp iguais
+      // NÃO bloqueiam outra loja do mesmo dono (outra cidade ou outro nome) —
+      // bloqueia só o cadastro repetido da MESMA loja (mesmo nome e mesma
+      // cidade) e exige a mesma senha das lojas dele, para ninguém criar loja
+      // no cadastro de outro lojista.
+      const sameOwner = allStores.filter((s) => (s.email ?? "").trim().toLowerCase() === emailNorm || (s.taxId ?? "").replace(/\D/g, "") === taxDigits || (s.whatsapp ?? "").replace(/\D/g, "") === waDigits);
+      const dup = sameOwner.find((s) => foldKey(s.name) === foldKey(args.name) && foldKey(s.city) === foldKey(cityUf.city));
+      if (dup) throw new Error(`Esta loja já está cadastrada: ${dup.name}${cityLabelOf(dup) ? ` (${cityLabelOf(dup)})` : ""}. Não crie de novo — use "Já tenho loja — entrar" com o e-mail, WhatsApp ou CPF/CNPJ cadastrado para voltar ao painel dela. Se é outra loja sua, em outra cidade, informe a cidade dela aqui.`);
+      if (sameOwner.length > 0 && !args.createdByOwner) {
+        const withPassword = sameOwner.filter((s) => s.passwordHash);
+        if (withPassword.length > 0) {
+          let passwordOk = false;
+          for (const s of withPassword) {
+            if (args.password && (await verifyPassword(args.password, s.passwordHash))) { passwordOk = true; break; }
+          }
+          if (!passwordOk) throw new Error(`Este e-mail, CPF/CNPJ ou WhatsApp já tem loja no MaiaFood (${sameOwner[0]!.name}). Se é você criando outra loja sua, use a MESMA senha da sua loja. Se não é você, confira os dados — ou entre na sua loja em "Já tenho loja — entrar".`);
+        }
+      }
       let slug = slugify(args.name);
       const existing = await db.select({ slug: schema.stores.slug, referralCode: schema.stores.referralCode }).from(schema.stores);
       // Colisão conta ignorando hífen: "brangus-burguer" não pode nascer se já
@@ -3540,9 +3812,16 @@ export const Actions = {
       const taken = new Set(existing.flatMap((s) => [slugKey(s.slug), slugKey(referralCodeOf(s))]));
       const reserved = new Set([...RESERVED_SLUGS].map(slugKey));
       if (taken.has(slugKey(slug)) || reserved.has(slugKey(slug))) {
+        // Mesma marca em outra cidade: o link ganha a cidade
+        // (brangus-burguer-rolandia) antes de virar número.
+        const withCity = cityUf.city ? slugify(`${args.name} ${cityUf.city}`) : "";
+        if (withCity && withCity !== slug && !taken.has(slugKey(withCity)) && !reserved.has(slugKey(withCity))) {
+          slug = withCity;
+        } else {
         let n = 2;
         while (taken.has(slugKey(`${slug}-${n}`)) || reserved.has(slugKey(`${slug}-${n}`))) n += 1;
         slug = `${slug}-${n}`;
+        }
       }
       // Indique e ganhe: vincula a loja nova a quem indicou. Auto-indicação
       // não vale: se o código é de uma loja com o mesmo e-mail, CPF/CNPJ ou
@@ -3560,6 +3839,8 @@ export const Actions = {
           name: args.name,
           slug,
           segment: args.segment,
+          city: cityUf.city,
+          state: cityUf.state,
           referralCode: slug,
           referredByStoreId: referredBy?.id ?? null,
           email: args.email,
@@ -3573,7 +3854,7 @@ export const Actions = {
         })
         .returning();
       if (!row) throw new Error("Não foi possível cadastrar a loja.");
-      await auditLog(db, args.createdByOwner ? "loja_criada_pelo_dono" : "loja_cadastrada", `${row.name} (#${row.id}) — aprovação: aprovada (automática)${referredBy ? ` — indicada por ${referredBy.name} (#${referredBy.id})` : ""}`);
+      await auditLog(db, args.createdByOwner ? "loja_criada_pelo_dono" : "loja_cadastrada", `${row.name} (#${row.id})${cityLabelOf(row) ? ` — ${cityLabelOf(row)}` : ""} — aprovação: aprovada (automática)${sameOwner.length > 0 ? ` — outra loja do mesmo dono (${sameOwner.length + 1} no total)` : ""}${referredBy ? ` — indicada por ${referredBy.name} (#${referredBy.id})` : ""}`);
       const starter = ["Lanches", "Bebidas"];
       for (let i = 0; i < starter.length; i += 1) {
         await db.insert(schema.categories).values({ storeId: row.id, name: starter[i]!, sortOrder: i });
@@ -3632,21 +3913,24 @@ export const Actions = {
       storeId: z.number().nullable(),
       name: z.string(),
       segment: segmentEnum,
+      city: z.string(),
+      state: z.string(),
+      cityLabel: z.string(),
       approvalStatus: z.enum(["aguardando", "aprovada", "recusada", "suspensa"]),
     }),
-    async handler(ctx, args): Promise<{ found: boolean; storeId: number | null; name: string; segment: StoreSegment; approvalStatus: "aguardando" | "aprovada" | "recusada" | "suspensa" }> {
+    async handler(ctx, args): Promise<{ found: boolean; storeId: number | null; name: string; segment: StoreSegment; city: string; state: string; cityLabel: string; approvalStatus: "aguardando" | "aprovada" | "recusada" | "suspensa" }> {
       const db = ctx.db<typeof schema>();
       const rows = await db.select().from(schema.stores);
       const store = findStoreByLinkSlug(rows, args.slug);
-      if (!store) return { found: false, storeId: null, name: "", segment: "Outro", approvalStatus: "aguardando" };
-      return { found: true, storeId: store.id, name: store.name, segment: normalizeSegment(store.segment), approvalStatus: (store.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa" };
+      if (!store) return { found: false, storeId: null, name: "", segment: "Outro", city: "", state: "", cityLabel: "", approvalStatus: "aguardando" };
+      return { found: true, storeId: store.id, name: store.name, segment: normalizeSegment(store.segment), city: normalizeCity(store.city), state: normalizeUf(store.state), cityLabel: cityLabelOf(store), approvalStatus: (store.approvalStatus ?? "aprovada") as "aguardando" | "aprovada" | "recusada" | "suspensa" };
     },
   }),
 
   findStoresForLogin: defineAction({
     description: "Encontra lojas já cadastradas pelo e-mail, WhatsApp/telefone ou CPF/CNPJ, para o lojista voltar ao painel da loja sem recadastrar e sem senha.",
     request: z.object({ identifier: z.string().trim().min(3).max(120) }),
-    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), email: z.string(), whatsapp: z.string(), taxId: z.string() })) }),
+    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), email: z.string(), whatsapp: z.string(), taxId: z.string(), city: z.string(), state: z.string(), cityLabel: z.string() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const raw = args.identifier.trim();
@@ -3665,14 +3949,14 @@ export const Actions = {
         if (!raw.includes("@") && digits.length < 10 && (s.email ?? "").trim().toLowerCase() === emailNorm) return true;
         return false;
       });
-      return { stores: matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug, email: s.email ?? "", whatsapp: s.whatsapp ?? "", taxId: s.taxId ?? "" })) };
+      return { stores: matches.map((s) => ({ id: s.id, name: s.name, slug: s.slug, email: s.email ?? "", whatsapp: s.whatsapp ?? "", taxId: s.taxId ?? "", city: normalizeCity(s.city), state: normalizeUf(s.state), cityLabel: cityLabelOf(s) })) };
     },
   }),
 
   loginStore: defineAction({
     description: "Login do lojista: encontra a loja pelo e-mail, WhatsApp ou CPF/CNPJ e confere a senha (hash). Lojas antigas sem senha cadastrada entram só com o identificador e podem criar a senha no Perfil.",
     request: z.object({ identifier: z.string().trim().min(3).max(120), password: z.string().max(72).default("") }),
-    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), hasPassword: z.boolean(), totalOrders: z.number() })) }),
+    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), hasPassword: z.boolean(), totalOrders: z.number(), city: z.string(), state: z.string(), cityLabel: z.string() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const raw = args.identifier.trim();
@@ -3698,7 +3982,7 @@ export const Actions = {
       const allOrders = await db.select({ storeId: schema.orders.storeId }).from(schema.orders);
       const countByStore = new Map<number, number>();
       for (const o of allOrders) countByStore.set(o.storeId, (countByStore.get(o.storeId) ?? 0) + 1);
-      return { stores: ok.map((s) => ({ id: s.id, name: s.name, slug: s.slug, hasPassword: Boolean(s.passwordHash), totalOrders: countByStore.get(s.id) ?? 0 })) };
+      return { stores: ok.map((s) => ({ id: s.id, name: s.name, slug: s.slug, hasPassword: Boolean(s.passwordHash), totalOrders: countByStore.get(s.id) ?? 0, city: normalizeCity(s.city), state: normalizeUf(s.state), cityLabel: cityLabelOf(s) })) };
     },
   }),
 
@@ -4371,6 +4655,8 @@ export const Actions = {
       name: z.string().trim().min(1).max(80),
       description: z.string().trim().max(300).default(""),
       segment: segmentInputEnum.optional(),
+      city: cityInput.optional(),
+      state: ufInput.optional(),
       whatsapp: z.string().trim().max(30).default(""),
       email: z.string().trim().max(120).default(""),
       taxId: z.string().trim().max(20).default(""),
@@ -4402,8 +4688,9 @@ export const Actions = {
       const nextAcceptsDelivery = args.acceptsDelivery ?? currentStore.acceptsDelivery ?? true;
       const nextAcceptsPickup = args.acceptsPickup ?? currentStore.acceptsPickup ?? true;
       if (!nextAcceptsDelivery && !nextAcceptsPickup) throw new Error("Deixe pelo menos um tipo de pedido ligado: Delivery ou Retirada.");
+      const cityUf = checkedCityUf(args.city ?? currentStore.city ?? "", args.state ?? currentStore.state ?? "");
       await db.update(schema.stores).set({
-        name: args.name, description: args.description, ...(args.segment ? { segment: args.segment } : {}), whatsapp: args.whatsapp.replace(/\D/g, ""), email: args.email, taxId: args.taxId.replace(/\D/g, ""), address: args.address, hours: args.hours,
+        name: args.name, description: args.description, ...(args.segment ? { segment: args.segment } : {}), city: cityUf.city, state: cityUf.state, whatsapp: args.whatsapp.replace(/\D/g, ""), email: args.email, taxId: args.taxId.replace(/\D/g, ""), address: args.address, hours: args.hours,
         deliveryFeeCents: args.deliveryFeeCents, minOrderCents: args.minOrderCents, isOpen: args.isOpen,
         pixKey: args.pixKey, paymentMethods: args.paymentMethods, prepTimeMin: args.prepTimeMin, deliveryTimeMin: args.deliveryTimeMin,
         deliveryRadiusKm: args.deliveryRadiusKm, neighborhoodFees: args.neighborhoodFees, autoPrint: args.autoPrint, printerName: args.printerName,

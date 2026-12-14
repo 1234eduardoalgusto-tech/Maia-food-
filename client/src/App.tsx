@@ -533,6 +533,33 @@ function SegmentPicker({ value, onChange, label }: { value: StoreSegment; onChan
   );
 }
 
+// Multicidade: cidade/UF da loja (cadastro, Configurações e Perfil) e
+// cidade do cliente no marketplace. Mesma lista de UF do servidor.
+const BRAZIL_UFS = ["AC","AL","AP","AM","BA","CE","DF","ES","GO","MA","MT","MS","MG","PA","PB","PR","PE","PI","RJ","RN","RS","RO","RR","SC","SP","SE","TO"] as const;
+function cityKeyOf(city: string, state: string): string {
+  return `${foldText(city.trim())}|${state.trim().toUpperCase()}`;
+}
+function CityFields({ idPrefix, city, state, onCity, onState, required }: {
+  idPrefix: string; city: string; state: string;
+  onCity: (v: string) => void; onState: (v: string) => void; required?: boolean;
+}) {
+  return (
+    <div className="grid grid-cols-[1fr_110px] gap-3">
+      <div>
+        <label htmlFor={`${idPrefix}-city`} className={labelCls}>Cidade da loja{required ? " *" : ""}</label>
+        <input id={`${idPrefix}-city`} className={inputCls} value={city} onChange={(e) => onCity(e.target.value)} placeholder="Ex.: Rolândia" autoComplete="address-level2" maxLength={60} />
+      </div>
+      <div>
+        <label htmlFor={`${idPrefix}-uf`} className={labelCls}>UF{required ? " *" : ""}</label>
+        <select id={`${idPrefix}-uf`} className={inputCls} value={state} onChange={(e) => onState(e.target.value)} aria-label="UF (estado) da loja">
+          <option value="">Escolher</option>
+          {BRAZIL_UFS.map((uf) => (<option key={uf} value={uf}>{uf}</option>))}
+        </select>
+      </div>
+    </div>
+  );
+}
+
 export const LS_STORE_KEY = "maia-food:current-store-id";
 export function readSavedStoreId(): number | null {
   try { const v = window.localStorage.getItem(LS_STORE_KEY); const n = v ? Number(v) : NaN; if (Number.isFinite(n) && n > 0) return n; } catch { /* tenta o cookie abaixo */ }
@@ -900,6 +927,7 @@ function buildReceiptText(store: Store, order: Order, s: PrinterSettings): strin
   if (b.cliente) lines.push(`Cliente: ${order.customerName}`);
   if (b.telefone && order.customerPhone) lines.push(`Telefone: ${fmtPhoneBR(order.customerPhone)}`);
   if (b.endereco && order.address) lines.push(`Endereço: ${order.address}`);
+  if (b.endereco && order.deliveryCity) lines.push(`Cidade: ${order.deliveryCity}`);
   if (order.customerCpf) lines.push(`CPF: ${order.customerCpf}`);
   lines.push("--------------------------------");
   for (const l of order.lines) {
@@ -1501,6 +1529,7 @@ export function App() {
             stores={stores.data?.stores ?? []}
             onSelectStore={goPainel}
             onLoja={() => goLoja(view.storeId)}
+            onLojaStore={goLoja}
             onExit={exitToHome}
           />
         )}
@@ -1542,7 +1571,7 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [found, setFound] = useState<{ id: number; name: string; slug: string; totalOrders: number }[]>([]);
+  const [found, setFound] = useState<{ id: number; name: string; slug: string; totalOrders: number; cityLabel: string }[]>([]);
   const [searching, setSearching] = useState(false);
   const [showRecovery, setShowRecovery] = useState(false);
   const [recoveryMsg, setRecoveryMsg] = useState("");
@@ -1557,7 +1586,7 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
     try {
       const r = await api.loginStore({ identifier: idf, password });
       if (r.stores.length === 1) { onEnter(r.stores[0]!.id); return; }
-      setFound(r.stores.map((s) => ({ id: s.id, name: s.name, slug: s.slug, totalOrders: s.totalOrders })));
+      setFound(r.stores.map((s) => ({ id: s.id, name: s.name, slug: s.slug, totalOrders: s.totalOrders, cityLabel: s.cityLabel })));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Não foi possível entrar agora. Tente de novo.");
     } finally { setSearching(false); }
@@ -1609,10 +1638,10 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
       </button>
       {found.length > 1 && (
         <div className="grid gap-2">
-          <p className="text-sm font-semibold">Achamos mais de uma loja com esse dado. Toque na sua para entrar — a loja de verdade é a do link que você divulga e que tem pedidos:</p>
+          <p className="text-sm font-semibold">Você tem mais de uma loja com esse dado. Toque na loja que quer abrir — dá para trocar entre todas depois, em Minhas lojas no painel:</p>
           {found.map((s) => (
             <button key={s.id} type="button" onClick={() => onEnter(s.id)} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left font-display font-bold">
-              <span>{s.name}<span className="block text-sm font-semibold text-[var(--dim)]">maiafood.com.br/{s.slug} · {s.totalOrders} pedido{s.totalOrders === 1 ? "" : "s"}</span></span> <ChevronRight size={18} className="shrink-0 text-[var(--dim)]" />
+              <span>{s.name}{s.cityLabel ? ` — ${s.cityLabel}` : ""}<span className="block text-sm font-semibold text-[var(--dim)]">maiafood.com.br/{s.slug} · {s.totalOrders} pedido{s.totalOrders === 1 ? "" : "s"}</span></span> <ChevronRight size={18} className="shrink-0 text-[var(--dim)]" />
             </button>
           ))}
         </div>
@@ -1638,13 +1667,19 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
 }
 
 /** Cadastro de loja bem simples: só nome, e-mail, CPF ou CNPJ e WhatsApp da loja. Ao criar, cai direto no painel da loja. */
-export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (id: number) => void; compact?: boolean; byOwner?: boolean }) {
+export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
+  onCreated: (id: number) => void; compact?: boolean; byOwner?: boolean;
+  // Outra loja do mesmo dono (Minhas lojas): já vem com os dados dele.
+  initial?: { name?: string; email?: string; taxId?: string; whatsapp?: string; segment?: StoreSegment };
+}) {
   const queryClient = useQueryClient();
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [taxId, setTaxId] = useState("");
-  const [whatsapp, setWhatsapp] = useState("");
-  const [segment, setSegment] = useState<StoreSegment>("Outro");
+  const [name, setName] = useState(initial?.name ?? "");
+  const [email, setEmail] = useState(initial?.email ?? "");
+  const [taxId, setTaxId] = useState(initial?.taxId ?? "");
+  const [whatsapp, setWhatsapp] = useState(initial?.whatsapp ?? "");
+  const [city, setCity] = useState("");
+  const [state, setState] = useState("");
+  const [segment, setSegment] = useState<StoreSegment>(initial?.segment ?? "Outro");
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
   const [error, setError] = useState("");
@@ -1657,7 +1692,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
     enabled: Boolean(referralCode),
   });
   const create = useMutation({
-    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), segment, referralCode, password, createdByOwner: Boolean(byOwner), adminToken: byOwner ? readOwnerToken() : "" }),
+    mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), segment, city: city.trim(), state, referralCode, password, createdByOwner: Boolean(byOwner), adminToken: byOwner ? readOwnerToken() : "" }),
     onSuccess: (result) => {
       clearReferralCode();
       queryClient.invalidateQueries({ queryKey: ["stores"] });
@@ -1669,14 +1704,20 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
   const checkDuplicateThenCreate = async () => {
     setChecking(true); setDuplicate(null);
     try {
+      // Multicidade: mesmo dono pode ter várias lojas. Só barra o cadastro
+      // repetido da MESMA loja (mesmo nome e mesma cidade); outra loja dele
+      // (outra cidade/nome) cria normal, com a mesma senha — o servidor confere.
+      const seen = new Map<number, { id: number; name: string; city: string; state: string }>();
       for (const idf of [email.trim(), whatsapp.trim(), taxId.trim()]) {
         if (idf.trim().length < 3) continue;
         const r = await api.findStoresForLogin({ identifier: idf.trim() });
-        if (r.stores.length > 0) {
-          setDuplicate({ id: r.stores[0]!.id, name: r.stores[0]!.name });
-          setError(`Esta loja já existe: ${r.stores[0]!.name}. Você não precisa criar de novo — entre nela pelo botão abaixo.`);
-          return;
-        }
+        for (const st of r.stores) seen.set(st.id, st);
+      }
+      const sameStore = [...seen.values()].find((st) => foldText(st.name) === foldText(name.trim()) && cityKeyOf(st.city, st.state) === cityKeyOf(city, state));
+      if (sameStore) {
+        setDuplicate({ id: sameStore.id, name: sameStore.name });
+        setError(`Esta loja já existe: ${sameStore.name}${sameStore.city ? ` (${sameStore.city}${sameStore.state ? `/${sameStore.state}` : ""})` : ""}. Você não precisa criar de novo — entre nela pelo botão abaixo. Se é outra loja sua, em outra cidade, informe a cidade dela aqui em cima.`);
+        return;
       }
       create.mutate();
     } catch {
@@ -1689,6 +1730,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
         e.preventDefault();
         setError("");
         if (!name.trim()) { setError("Digite o nome da sua loja."); return; }
+        if (!city.trim() || !state) { setError("Informe a cidade e a UF onde a loja fica — é assim que o cliente da sua cidade acha sua loja, sem misturar com loja de outra cidade."); return; }
         if (!email.trim() || !email.includes("@")) { setError("Digite um e-mail válido — é com ele que você acessa a loja."); return; }
         const taxDigits = taxId.replace(/\D/g, "");
         if (taxDigits.length !== 11 && taxDigits.length !== 14) { setError("Digite o CPF (11 números) ou o CNPJ (14 números) da loja."); return; }
@@ -1706,6 +1748,8 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
         <label htmlFor="cs-name" className={labelCls}>Nome da loja *</label>
         <input id="cs-name" {...FIELDS.createStore.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pizzaria do Bairro" autoComplete="organization" />
       </div>
+      <CityFields idPrefix="cs" city={city} state={state} onCity={setCity} onState={setState} required />
+      <p className="-mt-1 text-xs text-[var(--dim)]">O cliente escolhe a cidade dele e vê só as lojas de lá. Tem loja em mais de uma cidade? Crie uma para cada cidade, com o mesmo e-mail e a mesma senha — você gerencia todas juntas em Minhas lojas.</p>
       <div>
         <label htmlFor="cs-email" className={labelCls}>E-mail *</label>
         <input id="cs-email" {...FIELDS.createStore.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@sualoja.com.br" autoComplete="email" />
@@ -1740,7 +1784,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner }: { onCreated: (i
       <button type="submit" disabled={create.isPending || checking} className={`${btnPrimary} w-full py-3.5 text-base`}>
         {create.isPending || checking ? "Criando sua loja…" : "Criar minha loja — é grátis"}
       </button>
-      <p className="text-center text-xs text-[var(--dim)]">Sem foto da loja, sem complicação. A loja nova já nasce aprovada automaticamente: você monta o cardápio e ela já aparece no marketplace e recebe pedidos, sem esperar aprovação. O plano começa Grátis.</p>
+      <p className="text-center text-xs text-[var(--dim)]">Sem foto da loja, sem complicação. A loja nova já nasce aprovada automaticamente: você monta o cardápio e ela já aparece no marketplace da cidade dela e recebe pedidos, sem esperar aprovação. O plano começa Grátis.</p>
     </form>
   );
 }
@@ -1767,6 +1811,46 @@ function HomeView({
   const demo = stores.find((s) => s.approvalStatus === "aprovada") ?? stores[0];
   const [storeSearch, setStoreSearch] = useState("");
   const [segmentFilter, setSegmentFilter] = useState<"Todos" | StoreSegment>("Todos");
+  // Marketplace por cidade (multicidade): o cliente escolhe a cidade dele e
+  // vê SÓ as lojas daquela cidade — Rolândia não mistura com São Paulo. A
+  // escolha fica salva neste aparelho. Loja sem cidade cadastrada não entra
+  // na lista de cidade nenhuma (o link direto dela continua abrindo só ela).
+  const approvedStores = stores.filter((st) => st.approvalStatus === "aprovada");
+  const marketCities = (() => {
+    const byKey = new Map<string, { key: string; label: string; count: number }>();
+    for (const st of approvedStores) {
+      if (!st.city) continue;
+      const key = cityKeyOf(st.city, st.state);
+      const cur = byKey.get(key);
+      if (cur) cur.count += 1;
+      else byKey.set(key, { key, label: st.cityLabel || st.city, count: 1 });
+    }
+    return [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label, "pt-BR"));
+  })();
+  const [cityChoice, setCityChoice] = useState<string>(() => {
+    try { return window.localStorage.getItem("maia-food:marketplace-city") ?? ""; } catch { return ""; }
+  });
+  const [citySearch, setCitySearch] = useState("");
+  const chooseCity = (key: string) => {
+    setCityChoice(key);
+    try { if (key) window.localStorage.setItem("maia-food:marketplace-city", key); else window.localStorage.removeItem("maia-food:marketplace-city"); } catch { /* sem armazenamento: vale nesta visita */ }
+  };
+  // Uma cidade só com loja: já entra nela. Várias: o cliente escolhe antes
+  // de ver loja (nada de lista misturada). Nenhuma loja com cidade ainda
+  // (cadastros antigos): mostra todas, como antes, até informarem a cidade.
+  const effectiveCityKey = marketCities.length === 0 ? ""
+    : marketCities.some((c) => c.key === cityChoice) ? cityChoice
+    : marketCities.length === 1 ? marketCities[0]!.key
+    : "";
+  const chosenCity = marketCities.find((c) => c.key === effectiveCityKey) ?? null;
+  const cityStores = marketCities.length === 0 ? approvedStores
+    : effectiveCityKey ? approvedStores.filter((st) => st.city && cityKeyOf(st.city, st.state) === effectiveCityKey)
+    : [];
+  const visibleStores = cityStores
+    .filter((st) => segmentFilter === "Todos" || st.segment === segmentFilter)
+    .filter((st) => { const q = foldText(storeSearch.trim()); return !q || foldText(st.name).includes(q) || foldText(st.description).includes(q) || foldText(st.segment).includes(q); });
+  const citySearchFold = foldText(citySearch.trim());
+  const searchedCityHasStore = !citySearchFold || marketCities.some((c) => foldText(c.label).includes(citySearchFold));
   return (
     <div>
       {savedStore && (
@@ -1845,7 +1929,7 @@ function HomeView({
       <section id="criar-loja" className="mt-8 scroll-mt-24 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-6 sm:p-8">
         <h2 className="font-display text-2xl font-black sm:text-3xl">Criar minha loja</h2>
         <p className="mt-1 max-w-xl text-[var(--dim)]">
-          Preencha os campos abaixo — nome, e-mail, CPF ou CNPJ, WhatsApp e uma senha — e pronto: sua loja nasce no plano Grátis e você cai direto no painel dela para montar o cardápio.
+          Preencha os campos abaixo — nome, cidade/UF, e-mail, CPF ou CNPJ, WhatsApp e uma senha — e pronto: sua loja nasce no plano Grátis e você cai direto no painel dela para montar o cardápio.
         </p>
         <div className="mt-5 max-w-xl">
           <CreateStoreForm onCreated={onStoreCreated} />
@@ -1856,7 +1940,7 @@ function HomeView({
         <h2 className="font-display text-2xl font-black">Como funciona</h2>
         <ol className="mt-4 grid gap-4 sm:grid-cols-3">
           {[
-            ["1", "Cadastre sua loja", "Nome da loja, e-mail, CPF ou CNPJ, WhatsApp da loja e uma senha. Nada além disso para criar."],
+            ["1", "Cadastre sua loja", "Nome da loja, cidade/UF, e-mail, CPF ou CNPJ, WhatsApp da loja e uma senha. Nada além disso para criar."],
             ["2", "Monte o cardápio", "Categorias, fotos, preços e descrições. Pausou um item? Ele some das vendas na hora, sem excluir."],
             ["3", "Receba pedidos", "O cliente monta a sacola e o pedido chega no seu WhatsApp e no painel de pedidos da loja."],
           ].map(([n, title, text]) => (
@@ -1871,13 +1955,65 @@ function HomeView({
 
       <section className="mt-10">
         <h2 className="font-display text-2xl font-black">Marketplace — lojas no MaiaFood</h2>
-        <p className="mt-1 text-[var(--dim)]">Restaurantes com loja própria no MaiaFood. Toque em uma loja para ver o cardápio e pedir. Loja nova já nasce aprovada e aparece aqui automaticamente.</p>
+        <p className="mt-1 text-[var(--dim)]">Escolha a sua cidade e veja só as lojas de lá — sem misturar com loja de outra cidade. Toque em uma loja para ver o cardápio e pedir.</p>
+        {marketCities.length > 0 && (
+          <div className="mt-4 rounded-3xl border-2 border-[var(--accent)] bg-[var(--surface)] p-4">
+            <label htmlFor="market-city" className={labelCls}>Qual é a sua cidade?</label>
+            <input
+              id="market-city"
+              className={inputCls}
+              value={citySearch}
+              onChange={(e) => setCitySearch(e.target.value)}
+              placeholder="Digite sua cidade… ex.: Rolândia"
+              list="market-city-list"
+              autoComplete="address-level2"
+            />
+            <datalist id="market-city-list">
+              {marketCities.map((c) => (<option key={c.key} value={c.label} />))}
+            </datalist>
+            <div className="mt-3 flex flex-wrap gap-2" role="radiogroup" aria-label="Escolher a cidade para ver as lojas">
+              {marketCities
+                .filter((c) => !citySearchFold || foldText(c.label).includes(citySearchFold))
+                .map((c) => (
+                  <button
+                    key={c.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={effectiveCityKey === c.key}
+                    onClick={() => { chooseCity(c.key); setCitySearch(""); }}
+                    className={effectiveCityKey === c.key
+                      ? "rounded-full bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]"
+                      : "rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 font-display text-sm font-bold text-[var(--text)]"}
+                  >
+                    {c.label} · {c.count} {c.count === 1 ? "loja" : "lojas"}
+                  </button>
+                ))}
+            </div>
+            {citySearchFold && !searchedCityHasStore && (
+              <p role="status" className="mt-3 rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">
+                Ainda não tem loja do MaiaFood em “{citySearch.trim()}”. Escolha uma das cidades acima — ou, se você tem loja aí, crie a sua aqui na página e seja a primeira da cidade.
+              </p>
+            )}
+            {chosenCity && (
+              <p role="status" className="mt-3 text-sm font-semibold">
+                Mostrando só as lojas de <strong>{chosenCity.label}</strong>.{" "}
+                {marketCities.length > 1 && (
+                  <button type="button" className="font-bold text-[var(--accent)] underline underline-offset-2" onClick={() => chooseCity("")}>Trocar de cidade</button>
+                )}
+              </p>
+            )}
+            {!chosenCity && marketCities.length > 1 && (
+              <p role="status" className="mt-3 text-sm font-semibold">Toque na sua cidade para ver as lojas dela.</p>
+            )}
+          </div>
+        )}
+        {chosenCity || marketCities.length === 0 ? (<>
         <div className="mt-3 max-w-md">
-          <label htmlFor="market-search" className={labelCls}>Buscar restaurante ou tipo de comida</label>
+          <label htmlFor="market-search" className={labelCls}>Buscar restaurante ou tipo de comida{chosenCity ? ` em ${chosenCity.label}` : ""}</label>
           <input id="market-search" className={inputCls} value={storeSearch} onChange={(e) => setStoreSearch(e.target.value)} placeholder="Ex.: burger, pizza, nome da loja…" />
         </div>
         <div className="-mx-1 mt-3 flex gap-2 overflow-x-auto px-1 pb-1" role="radiogroup" aria-label="Filtrar lojas por tipo de comida">
-          {(["Todos", ...STORE_SEGMENTS.filter((seg) => seg === segmentFilter || stores.some((st) => st.approvalStatus === "aprovada" && st.segment === seg))] as const).map((seg) => (
+          {((["Todos", ...STORE_SEGMENTS.filter((seg) => seg === segmentFilter || cityStores.some((st) => st.segment === seg))]) as const).map((seg) => (
             <button
               key={seg}
               type="button"
@@ -1893,15 +2029,25 @@ function HomeView({
           ))}
         </div>
         {loading && <p className="mt-4 text-[var(--dim)]">Carregando lojas…</p>}
-        {!loading && stores.filter((s) => s.approvalStatus === "aprovada").length === 0 && <p className="mt-4 text-[var(--dim)]">Nenhuma loja ainda. Crie a sua acima — ela já nasce aprovada e aparece aqui automaticamente.</p>}
+        {!loading && approvedStores.length === 0 && <p className="mt-4 text-[var(--dim)]">Nenhuma loja ainda. Crie a sua acima — ela já nasce aprovada e aparece aqui automaticamente.</p>}
+        {!loading && approvedStores.length > 0 && visibleStores.length === 0 && (
+          <p role="status" className="mt-4 rounded-xl bg-[var(--surface-alt)] px-4 py-3 font-semibold">
+            {chosenCity
+              ? `Nenhuma loja${segmentFilter !== "Todos" ? ` de ${segmentFilter}` : ""}${storeSearch.trim() ? ` com “${storeSearch.trim()}”` : ""} em ${chosenCity.label} por enquanto. Tente outro tipo de comida ou troque de cidade acima.`
+              : "Nenhuma loja com essa busca. Apague a busca para ver todas."}
+          </p>
+        )}
         <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {stores.filter((s) => s.approvalStatus === "aprovada").filter((s) => segmentFilter === "Todos" || s.segment === segmentFilter).filter((s) => { const q = foldText(storeSearch.trim()); return !q || foldText(s.name).includes(q) || foldText(s.description).includes(q) || foldText(s.segment).includes(q); }).map((store) => (
+          {visibleStores.map((store) => (
             <article key={store.id} className="flex flex-col rounded-[var(--radius)] border border-[var(--border)] bg-[var(--surface)] p-5">
               <div className="flex items-start justify-between gap-2">
                 <h3 className="font-display text-lg font-black">{store.name}</h3>
                 <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300" : "bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"}`}>{store.isOpen ? "Aberta" : "Fechada"}</span>
               </div>
-              <p className="mt-1"><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store.segment}</span></p>
+              <p className="mt-1 flex flex-wrap gap-1.5">
+                <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store.segment}</span>
+                {store.cityLabel && <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]"><MapPin size={12} /> {store.cityLabel}</span>}
+              </p>
               <p className="mt-1 line-clamp-2 flex-1 text-sm text-[var(--dim)]">{store.description || "Cardápio digital desta loja no MaiaFood."}</p>
               <p className="mt-2 text-sm text-[var(--dim)]">{store.itemCount} {store.itemCount === 1 ? "item" : "itens"} no cardápio · Entrega {store.deliveryFeeCents === 0 ? "grátis" : fmt(store.deliveryFeeCents)}</p>
               <div className="mt-4">
@@ -1910,6 +2056,7 @@ function HomeView({
             </article>
           ))}
         </div>
+        </>) : null}
       </section>
 
       <section className="mt-10 grid gap-4 md:grid-cols-2">
@@ -2029,6 +2176,10 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const [loyaltyMsg, setLoyaltyMsg] = useState("");
   const [useCashback, setUseCashback] = useState(false);
   const [linkCouponTried, setLinkCouponTried] = useState(false);
+  const [deliveryCityId, setDeliveryCityId] = useState<number | null>(null);
+  // Multi Cidades: cidades de entrega cadastradas pela loja. Função ativada
+  // + delivery = cliente escolhe a cidade ao enviar o pedido.
+  const storeCitiesQ = useQuery({ queryKey: ["store-cities", storeId], queryFn: () => api.getStoreCities({ storeId }) });
 
   const lines = useMemo(() => Object.values(cart), [cart]);
   const itemCount = lines.reduce((sum, l) => sum + l.qty, 0);
@@ -2043,7 +2194,12 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const finalAddress = isPickup ? "" : [street.trim() ? `${street.trim()}${addrNumber.trim() ? `, ${addrNumber.trim()}` : ""}` : "", neighborhood.trim(), addrComplement.trim()].filter(Boolean).join(" — ");
   const hasFreeShippingItem = lines.some((l) => l.item.freeShipping);
   const needsSchedule = lines.some((l) => l.item.requiresSchedule);
-  const deliveryFee = finalAddress && store && !feat?.freeDelivery && !hasFreeShippingItem ? store.deliveryFeeCents : 0;
+  const multiCityOn = Boolean(store?.multiCityEnabled) && (storeCitiesQ.data?.enabled ?? store?.multiCityEnabled ?? false);
+  const deliveryCities = (storeCitiesQ.data?.cities ?? []).filter((c) => c.active);
+  const chosenDeliveryCity = !isPickup && multiCityOn ? (deliveryCities.find((c) => c.id === deliveryCityId) ?? null) : null;
+  const cityDeliveryFee = chosenDeliveryCity?.deliveryFeeCents ?? store?.deliveryFeeCents ?? 0;
+  const cityMinOrder = chosenDeliveryCity?.minOrderCents ?? store?.minOrderCents ?? 0;
+  const deliveryFee = finalAddress && store && !feat?.freeDelivery && !hasFreeShippingItem ? cityDeliveryFee : 0;
   const nightSurcharge = feat?.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && new Date().getHours() >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
   const couponDiscount = couponApplied ? Math.min(couponApplied.discountCents, subtotal) : 0;
   const effectiveFee = couponApplied?.freeDelivery ? 0 : deliveryFee;
@@ -2147,6 +2303,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         changeForCents: paymentMethod.toLowerCase().includes("dinheiro") ? parseBRL(changeFor) : null,
         couponCode: couponApplied?.code ?? "",
         useCashback: cashbackDiscount > 0,
+        deliveryCityId: chosenDeliveryCity?.id ?? null,
         scheduledAt: scheduledAt.trim(),
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })),
       }),
@@ -2168,6 +2325,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         `Nome: ${customerName.trim()}`,
         customerPhone.trim() ? `Telefone: ${customerPhone.trim()}` : "",
         finalAddress ? `Endereço: ${finalAddress}` : "",
+        chosenDeliveryCity ? `Cidade: ${chosenDeliveryCity.label}` : "",
         `Pagamento: ${paymentMethod}${paymentMethod === "Dinheiro" && changeFor.trim() ? ` (troco para ${changeFor.trim()})` : ""}`,
         scheduledAt.trim() ? `Agendado: ${scheduledAt.trim()}` : "",
         notes.trim() ? `Observações: ${notes.trim()}` : "",
@@ -2200,12 +2358,20 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
     if (feat?.requireCpf && customerCpf.replace(/\D/g, "").length !== 11) { setFormError("Informe o CPF (11 números) para fechar o pedido."); return; }
     if (!isPickup && feat?.cepMode === "obrigatorio" && cep.replace(/\D/g, "").length !== 8) { setFormError("Informe o CEP de entrega (8 números)."); return; }
     if (!isPickup && feat?.deliveryMinOrderEnabled && subtotal < feat.deliveryMinOrderCents) { setFormError(`O pedido mínimo para delivery é ${fmt(feat.deliveryMinOrderCents)}.`); return; }
+    if (!isPickup && multiCityOn && !chosenDeliveryCity) {
+      setFormError(deliveryCities.length > 0
+        ? "Escolha a cidade de entrega para enviar o pedido."
+        : "Esta loja ainda não cadastrou as cidades de entrega. Fale com a loja pelo WhatsApp para fechar o pedido.");
+      return;
+    }
     if (!isPickup && (!street.trim() || !addrNumber.trim() || !neighborhood.trim())) {
       setFormError("Informe o endereço de entrega completo: rua, número e bairro.");
       return;
     }
-    if (store && subtotal < store.minOrderCents) {
-      setFormError(`O pedido mínimo desta loja é ${fmt(store.minOrderCents)}.`);
+    if (store && subtotal < cityMinOrder) {
+      setFormError(chosenDeliveryCity
+        ? `O pedido mínimo para entrega em ${chosenDeliveryCity.label} é ${fmt(cityMinOrder)}.`
+        : `O pedido mínimo desta loja é ${fmt(cityMinOrder)}.`);
       return;
     }
     placeOrder.mutate();
@@ -2222,7 +2388,10 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl font-black">{store!.name}</h1>
-          <p className="mt-1"><span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store!.segment}</span></p>
+          <p className="mt-1 flex flex-wrap gap-1.5">
+            <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]">{store!.segment}</span>
+            {store!.cityLabel && <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold text-[var(--text)]"><MapPin size={12} /> {store!.cityLabel}</span>}
+          </p>
           {store!.description && <p className="mt-1 max-w-xl text-[var(--dim)]">{store!.description}</p>}
           <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-sm text-[var(--dim)]">
             {store!.address && !feat?.hideAddress && <span className="inline-flex items-center gap-1"><MapPin size={14} /> {store!.address}</span>}
@@ -2584,6 +2753,37 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                   )}
                   {!acceptsPickup && <p className="rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm font-semibold">Esta loja trabalha só com delivery — informe o endereço de entrega.</p>}
                   {isPickup && !acceptsDelivery && <p className="rounded-xl bg-[var(--surface-alt)] px-3 py-2 text-sm font-semibold">Retirada na loja — sem taxa de entrega.</p>}
+                  {!isPickup && multiCityOn && (
+                    <div>
+                      <span className={labelCls}>Cidade de entrega *</span>
+                      {deliveryCities.length === 0 ? (
+                        <p role="status" className="rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">Esta loja ainda não cadastrou as cidades de entrega. Fale com a loja pelo WhatsApp para fechar o pedido.</p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Escolher a cidade de entrega">
+                          {deliveryCities.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={deliveryCityId === c.id}
+                              onClick={() => setDeliveryCityId(c.id)}
+                              className={deliveryCityId === c.id
+                                ? "rounded-full bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]"
+                                : "rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 font-display text-sm font-bold text-[var(--text)]"}
+                            >
+                              {c.label}
+                              <span className="block text-xs font-semibold opacity-80">
+                                Entrega {(c.deliveryFeeCents ?? store!.deliveryFeeCents) === 0 ? "grátis" : fmt(c.deliveryFeeCents ?? store!.deliveryFeeCents)}
+                                {(c.minOrderCents ?? store!.minOrderCents) > 0 ? ` · mínimo ${fmt(c.minOrderCents ?? store!.minOrderCents)}` : ""}
+                                {c.deliveryTimeMin ? ` · ~${c.deliveryTimeMin} min` : ""}
+                              </span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      <p className="mt-1 text-xs text-[var(--dim)]">Escolha a cidade onde você vai receber o pedido.</p>
+                    </div>
+                  )}
                   {!isPickup && (
                     <div className="grid gap-3">
                       <div>
@@ -2692,7 +2892,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                   {cashbackDiscount > 0 && <div className="flex justify-between text-emerald-600"><dt>Cashback usado</dt><dd className="font-semibold">-{fmt(cashbackDiscount)}</dd></div>}
                   <div className="flex justify-between"><dt>{finalAddress ? "Entrega" : "Retirada"}</dt><dd className="font-semibold">{effectiveFee > 0 ? fmt(effectiveFee) : "Grátis"}</dd></div>
                   {nightSurcharge > 0 && <div className="flex justify-between"><dt>Adicional noturno</dt><dd className="font-semibold">{fmt(nightSurcharge)}</dd></div>}
-                  {store!.minOrderCents > 0 && <div className="flex justify-between text-[var(--dim)]"><dt>Pedido mínimo</dt><dd>{fmt(store!.minOrderCents)}</dd></div>}
+                  {cityMinOrder > 0 && <div className="flex justify-between text-[var(--dim)]"><dt>Pedido mínimo{chosenDeliveryCity ? ` (${chosenDeliveryCity.label})` : ""}</dt><dd>{fmt(cityMinOrder)}</dd></div>}
                   <div className="flex justify-between border-t border-[var(--border)] pt-2 font-display text-base font-black"><dt>Total</dt><dd>{fmt(total)}</dd></div>
                 </dl>
 
@@ -2712,10 +2912,11 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
 
 /* -------------------------------- Store panel ------------------------------ */
 
-type PanelScreen = "inicio" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
+type PanelScreen = "inicio" | "minhaslojas" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
 
 export const PANEL_TITLES: Record<PanelScreen, string> = {
   inicio: "Início",
+  minhaslojas: "Minhas lojas",
   pedidos: "Pedidos",
   pdv: "PDV — novo pedido",
   mesas: "Mesas / Comandas",
@@ -2827,7 +3028,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
   const scopeLabel = (sc: string) => sc === "tudo" ? "Tudo" : sc === "delivery" ? "Delivery" : "MaiaFood + iFood";
   const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
   const checklist: { label: string; done: boolean; action: () => void; cta: string }[] = [
-    { label: "Nome e WhatsApp da loja confirmados", done: Boolean(store.name.trim() && store.whatsapp.trim()), action: () => onTab("config"), cta: "Conferir" },
+    { label: "Nome, WhatsApp e cidade da loja confirmados", done: Boolean(store.name.trim() && store.whatsapp.trim() && store.city.trim()), action: () => onTab("config"), cta: "Conferir" },
     { label: "Horário de funcionamento", done: Boolean(store.hours.trim()), action: () => onTab("config"), cta: "Preencher" },
     { label: "Taxa de entrega definida (ou grátis, se você não cobra)", done: store.deliveryFeeCents > 0 || Boolean(store.hours.trim()) || store.minOrderCents > 0, action: () => onTab("config"), cta: "Definir" },
     { label: "Formas de pagamento", done: Boolean(store.paymentMethods.trim()), action: () => onTab("config"), cta: "Conferir" },
@@ -2857,6 +3058,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
       { key: "cardapio", label: "Editar Cardápio", icon: <Pencil size={22} />, bg: "#333333" },
       { key: "pausar", label: "Pausar Itens", icon: <PauseCircle size={22} />, bg: "#333333" },
       { key: "config", label: "Configurações", icon: <Settings size={22} />, bg: "#3b9eff" },
+      { key: "minhaslojas", label: "Minhas lojas", icon: <MapPin size={22} />, bg: "#0e7490" },
       { key: "relatorios", label: "Relatórios", icon: <TrendingUp size={22} />, bg: "#808080" },
       { key: "consultor", label: "Consultor IA", icon: <Bot size={22} />, bg: "#14b8a6" },
       { key: "saude", label: "Saúde do Sistema", icon: <HeartPulse size={22} />, bg: "#0e7490", badge: healthOpen > 0 ? String(healthOpen) : undefined },
@@ -3592,17 +3794,114 @@ function MensalidadeBanner({ storeId, onOpen }: { storeId: number; onOpen: () =>
   );
 }
 
+/**
+ * Minhas lojas (multicidade): todas as lojas do mesmo dono num lugar só —
+ * achar pela busca/cidade, ver aberta/fechada, pendentes e vendas, trocar
+ * de loja com um toque e criar outra loja (outra cidade) já com os dados dele.
+ */
+function MinhasLojasTab({ store, onSelectStore, onLoja }: {
+  store: Store;
+  onSelectStore: (id: number) => void;
+  onLoja: (id: number) => void;
+}) {
+  const mine = useQuery({ queryKey: ["my-stores", store.id], queryFn: () => api.listMyStores({ storeId: store.id }) });
+  const [search, setSearch] = useState("");
+  const [creating, setCreating] = useState(false);
+  const all = mine.data?.stores ?? [store];
+  const q = foldText(search.trim());
+  const visible = all.filter((st) => !q || foldText(st.name).includes(q) || foldText(st.cityLabel).includes(q) || foldText(st.segment).includes(q) || foldText(st.slug).includes(q));
+  const byCity = new Map<string, Store[]>();
+  for (const st of visible) {
+    const key = st.cityLabel || "Sem cidade cadastrada";
+    byCity.set(key, [...(byCity.get(key) ?? []), st]);
+  }
+  const totalPending = all.reduce((sum, st) => sum + st.pendingOrders, 0);
+  const totalToday = all.reduce((sum, st) => sum + st.todaySalesCents, 0);
+  const totalMonth = all.reduce((sum, st) => sum + st.monthSalesCents, 0);
+  return (
+    <section className="mt-5 space-y-4">
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <p className="font-display text-lg font-black">
+          {all.length === 1 ? "Você tem 1 loja no MaiaFood" : `Você tem ${all.length} lojas no MaiaFood`}
+        </p>
+        <p className="mt-1 text-sm text-[#5c6b62]">
+          Todas as suas lojas juntas aqui: toque em <strong>Abrir painel</strong> para trocar de loja sem sair e sem digitar senha de novo.
+          {all.length > 1 ? ` Hoje: ${fmt(totalToday)} · Mês: ${fmt(totalMonth)} · ${totalPending} pedido${totalPending === 1 ? "" : "s"} pendente${totalPending === 1 ? "" : "s"} somando todas.` : " Tem loja em outra cidade? Crie abaixo com o mesmo e-mail e a mesma senha — ela entra nesta lista."}
+        </p>
+        <div className="mt-3 max-w-md">
+          <label htmlFor="my-stores-search" className={labelCls}>Buscar minha loja ou cidade</label>
+          <input id="my-stores-search" className={inputCls} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Ex.: Rolândia, nome da loja…" />
+        </div>
+      </div>
+      {mine.isPending && <p className="text-[#5c6b62]">Carregando suas lojas…</p>}
+      {!mine.isPending && visible.length === 0 && (
+        <p role="status" className="rounded-xl bg-[#f6f6f3] px-4 py-3 font-semibold">Nenhuma loja sua com “{search.trim()}”. Apague a busca para ver todas.</p>
+      )}
+      {[...byCity.entries()].map(([cityLabel, cityStores]) => (
+        <div key={cityLabel}>
+          <h3 className="flex items-center gap-1.5 font-display text-base font-black"><MapPin size={17} /> {cityLabel} <span className="text-sm font-bold text-[#5c6b62]">· {cityStores.length} {cityStores.length === 1 ? "loja" : "lojas"}</span></h3>
+          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+            {cityStores.map((st) => (
+              <article key={st.id} className={`rounded-2xl border-2 bg-white p-4 ${st.id === store.id ? "border-[var(--accent)]" : "border-[#e7e7e0]"}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <h4 className="font-display text-lg font-black">{st.name}</h4>
+                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-black ${st.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{st.isOpen ? "Aberta" : "Fechada"}</span>
+                </div>
+                <p className="mt-0.5 text-sm font-semibold text-[#5c6b62]">{st.segment}{st.cityLabel ? ` · ${st.cityLabel}` : " · sem cidade cadastrada"}</p>
+                <p className="mt-1 break-all text-sm font-semibold text-[var(--accent)]">{storeFullLink(st.slug)}</p>
+                <dl className="mt-2 grid grid-cols-3 gap-2 text-center text-sm">
+                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Pendentes</dt><dd className="font-display font-black">{st.pendingOrders}</dd></div>
+                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Hoje</dt><dd className="font-display font-black">{fmt(st.todaySalesCents)}</dd></div>
+                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Mês</dt><dd className="font-display font-black">{fmt(st.monthSalesCents)}</dd></div>
+                </dl>
+                {st.approvalStatus !== "aprovada" && <p className="mt-2 text-sm font-bold text-red-700">Marketplace: {st.approvalStatus === "aguardando" ? "aguardando aprovação" : st.approvalStatus === "recusada" ? "recusada" : "suspensa"}</p>}
+                {!st.city && <p className="mt-2 rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">Sem cidade cadastrada: ela não aparece no marketplace por cidade. Abra o painel dela e preencha em Configurações → Multi Cidades.</p>}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {st.id === store.id ? (
+                    <span className="inline-flex items-center rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]">Você está nesta loja</span>
+                  ) : (
+                    <button type="button" onClick={() => onSelectStore(st.id)} className="rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]">Abrir painel</button>
+                  )}
+                  <button type="button" onClick={() => onLoja(st.id)} className={btnGhost}>Ver cardápio</button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      ))}
+      <div className="rounded-2xl border-2 border-dashed border-[#d8d8d2] bg-white p-4">
+        <p className="font-display font-black">Outra loja sua, em outra cidade?</p>
+        <p className="mt-1 text-sm text-[#5c6b62]">Crie com o mesmo e-mail, CPF/CNPJ e a mesma senha — ela nasce aprovada, com link próprio, e entra nesta lista para você trocar entre todas.</p>
+        {!creating ? (
+          <button type="button" onClick={() => setCreating(true)} className={`${btnPrimary} mt-3`}><Plus size={18} /> Criar outra loja</button>
+        ) : (
+          <div className="mt-4 max-w-xl">
+            <CreateStoreForm
+              compact
+              initial={{ name: store.name, email: store.email, taxId: store.taxId, whatsapp: store.whatsapp, segment: store.segment }}
+              onCreated={(id) => { setCreating(false); onSelectStore(id); }}
+            />
+            <button type="button" onClick={() => setCreating(false)} className="mt-3 text-sm font-semibold text-[#5c6b62] underline underline-offset-2">Cancelar</button>
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
+
 function PainelView({
   storeId,
   stores,
   onSelectStore,
   onLoja,
+  onLojaStore,
   onExit,
 }: {
   storeId: number;
   stores: Store[];
   onSelectStore: (id: number) => void;
   onLoja: () => void;
+  onLojaStore?: (id: number) => void;
   onExit?: () => void;
 }) {
   const [screen, setScreen] = useState<PanelScreen>("inicio");
@@ -3625,6 +3924,10 @@ function PainelView({
   // o pedido nem chegava ao painel para tocar. Idem foco/visibilidade.
   const panelOrders = useQuery({ queryKey: ["orders", storeId], queryFn: () => api.listOrders({ storeId, limit: 200 }), refetchInterval: 5000, refetchIntervalInBackground: true, refetchOnWindowFocus: true, staleTime: 0 });
   const waitingNew = panelOrders.data?.counts?.novo ?? (panelOrders.data?.orders ?? []).filter((o) => o.status === "novo").length;
+  // Multicidade: o seletor troca só entre as lojas do MESMO dono (não mistura
+  // loja de outro lojista). Dono da plataforma logado continua vendo todas.
+  const myStoresQ = useQuery({ queryKey: ["my-stores", storeId], queryFn: () => api.listMyStores({ storeId }) });
+  const switcherStores = readOwnerToken() ? stores : (myStoresQ.data?.stores ?? stores.filter((st) => st.id === storeId));
   // Recém-chegado já aceito automaticamente (nunca foi "novo"): toca até o
   // lojista ver. Ver updateOrderAlertState acima.
   const orderAlertRef = useRef<OrderAlertState | null>(null);
@@ -3767,12 +4070,14 @@ function PainelView({
           <ChevronLeft size={16} /> Ver meu cardápio
         </button>
         <label className="sr-only" htmlFor="panel-store">Trocar de loja</label>
-        <select id="panel-store" aria-label="Trocar de loja" className="rounded-xl border border-[var(--border)] bg-white px-3 py-2 font-display font-bold" value={storeId} onChange={(e) => { onSelectStore(Number(e.target.value)); setHistory([]); setConfigSub(null); setRelView("menu"); setMarketingOpen(null); setScreen("inicio"); }}>
-          {stores.map((s) => (
-            <option key={s.id} value={s.id}>{s.name}</option>
+        <select id="panel-store" aria-label="Trocar de loja" className="max-w-[240px] rounded-xl border border-[var(--border)] bg-white px-3 py-2 font-display font-bold" value={storeId} onChange={(e) => { onSelectStore(Number(e.target.value)); setHistory([]); setConfigSub(null); setRelView("menu"); setMarketingOpen(null); setScreen("inicio"); }}>
+          {switcherStores.map((s) => (
+            <option key={s.id} value={s.id}>{s.name}{s.cityLabel ? ` — ${s.cityLabel}` : ""}</option>
           ))}
         </select>
-        <span className="text-xs font-semibold text-[var(--dim)]">Trocar de loja</span>
+        <button type="button" onClick={() => go("minhaslojas")} className="inline-flex items-center gap-1.5 rounded-xl border border-[var(--border)] bg-white px-3 py-2 text-sm font-display font-black">
+          <MapPin size={16} /> Minhas lojas{switcherStores.length > 1 ? ` (${switcherStores.length})` : ""}
+        </button>
         {store && (
           <span className={`rounded-full px-3 py-1.5 text-sm font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>
             {store.isOpen ? "Loja aberta" : "Loja fechada"}
@@ -3800,6 +4105,16 @@ function PainelView({
         <div className={`mt-4 rounded-2xl border-2 p-4 ${store.approvalStatus === "aguardando" ? "border-amber-300 bg-amber-50" : "border-red-300 bg-red-50"}`} role="status">
           <p className="font-display font-black">{store.approvalStatus === "aguardando" ? "Sua loja está aguardando aprovação do Maia Food" : store.approvalStatus === "recusada" ? "Sua loja foi recusada pelo Maia Food" : "Sua loja está suspensa no marketplace"}</p>
           <p className="mt-1 text-sm text-[#5c6b62]">Você já pode montar o cardápio e as configurações aqui no painel. A loja só aparece no marketplace e recebe pedidos de clientes depois de aprovada pelo administrador.{store.approvalReason ? ` Motivo: ${store.approvalReason}` : ""}</p>
+        </div>
+      )}
+
+      {store && !store.city && screen !== "config" && (
+        <div className="mt-4 flex flex-wrap items-center gap-3 rounded-2xl border-2 border-amber-300 bg-amber-50 p-4" role="status">
+          <MapPin size={24} className="shrink-0 text-amber-700" />
+          <p className="min-w-0 flex-1 font-semibold text-amber-900">
+            Informe a cidade da <strong>{store.name}</strong> para ela aparecer no marketplace da cidade dela — o cliente escolhe a cidade e vê só as lojas de lá.
+          </p>
+          <button type="button" onClick={() => { setConfigSub("multicidades"); go("config"); }} className="shrink-0 rounded-xl bg-amber-600 px-4 py-2 font-display text-sm font-black text-white">Informar cidade</button>
         </div>
       )}
 
@@ -3875,6 +4190,13 @@ function PainelView({
       )}
 
       {screen === "inicio" && store && <InicioTab store={store} menu={menu.data} onNavigate={go} onLoja={onLoja} />}
+      {screen === "minhaslojas" && store && (
+        <MinhasLojasTab
+          store={store}
+          onSelectStore={(id) => { onSelectStore(id); setHistory([]); setConfigSub(null); setRelView("menu"); setMarketingOpen(null); setScreen("inicio"); }}
+          onLoja={(id) => (onLojaStore ? onLojaStore(id) : onLoja())}
+        />
+      )}
       {screen === "inicio" && !store && <p className="mt-5 text-[var(--dim)]">Carregando sua loja…</p>}
       {screen === "pedidos" && store && <OrdersTab key={store.id} store={store} onGo={go} />}
       {screen === "pedidos" && !store && <p className="mt-5 text-[var(--dim)]">Carregando pedidos…</p>}
@@ -4795,7 +5117,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
         "",
         `Seu pedido #${order.id} saiu para entrega${order.courier ? `, com o motoboy ${order.courier}` : ""}. Já já chega aí!`,
         deliveryCodeOf(order.customerPhone) ? `Na entrega, informe o código de confirmação: *${deliveryCodeOf(order.customerPhone)}*` : "",
-        order.address ? `Entrega em: ${order.address}` : "",
+        order.address ? `Entrega em: ${order.address}${order.deliveryCity ? ` — ${order.deliveryCity}` : ""}` : "",
         `Total: ${fmt(order.totalCents)} — pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
       ].filter((l) => l !== "").join("\n");
     }
@@ -4808,7 +5130,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
       "",
       `*Total: ${fmt(order.totalCents)}*`,
       `Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
-      order.address ? `Entrega em: ${order.address}` : "Retirada na loja",
+      order.address ? `Entrega em: ${order.address}${order.deliveryCity ? ` — ${order.deliveryCity}` : ""}` : "Retirada na loja",
     ].join("\n");
   };
 
@@ -4863,6 +5185,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <strong className="text-[var(--text)]">{order.customerName} ({prevOrders} {prevOrders === 1 ? "pedido" : "pedidos"})</strong>
           {order.customerPhone && <> · {order.customerPhone}</>}
           {order.address && <> · {order.address}</>}
+          {order.deliveryCity && <> · <strong className="text-[var(--text)]">{order.deliveryCity}</strong></>}
         </p>
         <ul className="mt-2 space-y-1 text-sm">
           {order.lines.map((l, i) => (
@@ -7069,11 +7392,192 @@ function OpeningHoursEditor({ value, onChange }: { value: Record<string, string>
   );
 }
 
+/**
+ * Multi Cidades (tela do print): ativar a função, cadastrar nova cidade de
+ * entrega, cidades cadastradas e cidades excluídas. Ativada, o cliente
+ * escolhe a cidade ao enviar o pedido de delivery; cada cidade pode ter
+ * taxa, pedido mínimo e tempo próprios (vazio = usa os da loja).
+ */
+function MultiCitiesSettings({ store }: { store: Store }) {
+  const qc = useQueryClient();
+  const citiesQ = useQuery({ queryKey: ["store-cities", store.id], queryFn: () => api.getStoreCities({ storeId: store.id }) });
+  const [name, setName] = useState("");
+  const [uf, setUf] = useState(store.state || "");
+  const [fee, setFee] = useState("");
+  const [minOrder, setMinOrder] = useState("");
+  const [time, setTime] = useState("");
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ["store-cities", store.id] });
+    qc.invalidateQueries({ queryKey: ["stores"] });
+    qc.invalidateQueries({ queryKey: ["menu", store.id] });
+  };
+  const toggle = useMutation({
+    mutationFn: async (enabled: boolean) => api.setMultiCityEnabled({ storeId: store.id, enabled }),
+    onSuccess: (r) => { setErr(""); setMsg(r.enabled ? "Multi Cidades ativado: o cliente escolhe a cidade de entrega ao enviar o pedido." : "Multi Cidades desativado: o pedido volta ao normal, sem escolha de cidade."); invalidate(); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível mudar a função."),
+  });
+  const saveCity = useMutation({
+    mutationFn: async () => api.saveStoreCity({
+      id: editingId, storeId: store.id, name: name.trim(), state: uf,
+      deliveryFeeCents: fee.trim() ? parseBRL(fee) : null,
+      minOrderCents: minOrder.trim() ? parseBRL(minOrder) : null,
+      deliveryTimeMin: time.trim() ? Number(time) || null : null,
+      active: true,
+    }),
+    onSuccess: () => {
+      setErr(""); setMsg(editingId ? "Cidade atualizada!" : `Cidade ${name.trim()}${uf ? `/${uf}` : ""} cadastrada!`);
+      setName(""); setFee(""); setMinOrder(""); setTime(""); setEditingId(null);
+      invalidate();
+    },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível cadastrar a cidade."),
+  });
+  const cityAction = useMutation({
+    mutationFn: async (a: { kind: "active" | "delete" | "restore" | "purge"; city: NonNullable<typeof citiesQ.data>["cities"][number] }) => {
+      if (a.kind === "active") return api.saveStoreCity({ id: a.city.id, storeId: store.id, name: a.city.name, state: a.city.state, deliveryFeeCents: a.city.deliveryFeeCents, minOrderCents: a.city.minOrderCents, deliveryTimeMin: a.city.deliveryTimeMin, active: !a.city.active });
+      if (a.kind === "delete") return api.deleteStoreCity({ id: a.city.id, storeId: store.id });
+      if (a.kind === "restore") return api.restoreStoreCity({ id: a.city.id, storeId: store.id });
+      return api.purgeStoreCity({ id: a.city.id, storeId: store.id });
+    },
+    onSuccess: (_r, a) => {
+      setErr("");
+      setMsg(a.kind === "delete" ? `${a.city.label} foi para Cidades excluídas — o cliente não vê mais.` : a.kind === "restore" ? `${a.city.label} restaurada para as cidades cadastradas.` : a.kind === "purge" ? `${a.city.label} apagada de vez.` : `${a.city.label} ${a.city.active ? "pausada" : "ativada"} para o cliente.`);
+      invalidate();
+    },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível concluir."),
+  });
+  const enabled = citiesQ.data?.enabled ?? store.multiCityEnabled;
+  const cities = citiesQ.data?.cities ?? [];
+  const deletedCities = citiesQ.data?.deletedCities ?? [];
+  const cityLine = (c: (typeof cities)[number]) => [
+    `Entrega ${(c.deliveryFeeCents ?? store.deliveryFeeCents) === 0 ? "grátis" : fmt(c.deliveryFeeCents ?? store.deliveryFeeCents)}${c.deliveryFeeCents === null ? " (taxa da loja)" : ""}`,
+    (c.minOrderCents ?? store.minOrderCents) > 0 ? `mínimo ${fmt(c.minOrderCents ?? store.minOrderCents)}` : "",
+    c.deliveryTimeMin ? `~${c.deliveryTimeMin} min` : "",
+  ].filter(Boolean).join(" · ");
+  return (
+    <div className="space-y-4">
+      <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border)] bg-white px-4 py-3">
+        <span className="font-display font-black">
+          Ativar Multi Cidades
+          <span className="block text-sm font-semibold text-[#5c6b62]">O cliente escolhe a cidade de entrega ao enviar o pedido, entre as cidades cadastradas aqui.</span>
+        </span>
+        <input
+          type="checkbox"
+          aria-label="Ativar Multi Cidades"
+          checked={enabled}
+          disabled={toggle.isPending}
+          onChange={(e) => toggle.mutate(e.target.checked)}
+          className="h-7 w-7 shrink-0 accent-emerald-600"
+        />
+      </label>
+      {enabled && cities.filter((c) => c.active).length === 0 && (
+        <p role="status" className="rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">
+          Função ativada, mas nenhuma cidade ativa cadastrada: o cliente não consegue enviar pedido de delivery até você cadastrar a primeira cidade abaixo.
+        </p>
+      )}
+      <div className="rounded-2xl border border-[var(--border)] bg-white p-4">
+        <p className="font-display font-black">{editingId ? "Editar cidade" : "Cadastrar nova cidade"}</p>
+        <div className="mt-3 grid gap-3">
+          <div className="grid grid-cols-[1fr_110px] gap-3">
+            <div>
+              <label htmlFor="mc-city" className={labelCls}>Cidade *</label>
+              <input id="mc-city" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Rolândia" maxLength={60} />
+            </div>
+            <div>
+              <label htmlFor="mc-uf" className={labelCls}>UF *</label>
+              <select id="mc-uf" className={inputCls} value={uf} onChange={(e) => setUf(e.target.value)} aria-label="UF da cidade de entrega">
+                <option value="">Escolher</option>
+                {BRAZIL_UFS.map((u) => (<option key={u} value={u}>{u}</option>))}
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            <div>
+              <label htmlFor="mc-fee" className={labelCls}>Taxa (R$)</label>
+              <input id="mc-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Da loja" inputMode="decimal" />
+            </div>
+            <div>
+              <label htmlFor="mc-min" className={labelCls}>Mínimo (R$)</label>
+              <input id="mc-min" className={inputCls} value={minOrder} onChange={(e) => setMinOrder(e.target.value)} placeholder="Da loja" inputMode="decimal" />
+            </div>
+            <div>
+              <label htmlFor="mc-time" className={labelCls}>Tempo (min)</label>
+              <input id="mc-time" className={inputCls} value={time} onChange={(e) => setTime(e.target.value)} placeholder="Da loja" inputMode="numeric" />
+            </div>
+          </div>
+          <p className="text-xs text-[#5c6b62]">Taxa, mínimo e tempo são opcionais: vazio usa os valores gerais da loja. Taxa 0,00 = entrega grátis naquela cidade.</p>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              disabled={saveCity.isPending}
+              onClick={() => {
+                setMsg("");
+                if (!name.trim()) { setErr("Digite o nome da cidade."); return; }
+                if (!uf) { setErr("Escolha a UF da cidade."); return; }
+                if ((fee.trim() && parseBRL(fee) === null) || (minOrder.trim() && parseBRL(minOrder) === null)) { setErr("Confira os valores de taxa e pedido mínimo."); return; }
+                saveCity.mutate();
+              }}
+              className={btnPrimary}
+            >
+              <Plus size={18} /> {editingId ? "Salvar cidade" : "Cadastrar cidade"}
+            </button>
+            {editingId && (
+              <button type="button" onClick={() => { setEditingId(null); setName(""); setFee(""); setMinOrder(""); setTime(""); }} className={btnGhost}>Cancelar edição</button>
+            )}
+          </div>
+        </div>
+      </div>
+      <div>
+        <p className="font-display font-black">Cidades cadastradas ({cities.length})</p>
+        {citiesQ.isPending && <p className="mt-2 text-sm text-[#5c6b62]">Carregando cidades…</p>}
+        {!citiesQ.isPending && cities.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">Nenhuma cidade cadastrada ainda. Cadastre a primeira acima — ex.: a cidade da sua loja.</p>}
+        <div className="mt-2 divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[var(--border)] bg-white">
+          {cities.map((c) => (
+            <div key={c.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <span className="min-w-0 flex-1">
+                <span className="block font-display font-bold">{c.label} {!c.active && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-800">Pausada</span>}</span>
+                <span className="block text-sm text-[#5c6b62]">{cityLine(c)}</span>
+              </span>
+              <button type="button" onClick={() => { setEditingId(c.id); setName(c.name); setUf(c.state); setFee(c.deliveryFeeCents === null ? "" : (c.deliveryFeeCents / 100).toFixed(2).replace(".", ",")); setMinOrder(c.minOrderCents === null ? "" : (c.minOrderCents / 100).toFixed(2).replace(".", ",")); setTime(c.deliveryTimeMin ? String(c.deliveryTimeMin) : ""); }} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-bold">Editar</button>
+              <button type="button" disabled={cityAction.isPending} onClick={() => cityAction.mutate({ kind: "active", city: c })} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-bold">{c.active ? "Pausar" : "Ativar"}</button>
+              <button type="button" disabled={cityAction.isPending} onClick={() => cityAction.mutate({ kind: "delete", city: c })} className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-bold text-red-700">Excluir</button>
+            </div>
+          ))}
+        </div>
+      </div>
+      <div>
+        <p className="font-display font-black">Cidades excluídas ({deletedCities.length})</p>
+        {deletedCities.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">Nenhuma cidade excluída. Cidade excluída some para o cliente na hora e fica aqui para restaurar.</p>}
+        {deletedCities.length > 0 && (
+          <div className="mt-2 divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[var(--border)] bg-white">
+            {deletedCities.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center gap-3 px-4 py-3 opacity-80">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-display font-bold line-through">{c.label}</span>
+                  <span className="block text-sm text-[#5c6b62]">{cityLine(c)}</span>
+                </span>
+                <button type="button" disabled={cityAction.isPending} onClick={() => cityAction.mutate({ kind: "restore", city: c })} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-bold">Restaurar</button>
+                <button type="button" disabled={cityAction.isPending} onClick={() => cityAction.mutate({ kind: "purge", city: c })} className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-bold text-red-700">Apagar de vez</button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {msg && <p role="status" className="text-sm font-semibold text-emerald-700">{msg}</p>}
+      {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}
+    </div>
+  );
+}
+
 function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavigate?: (s: PanelScreen) => void; sub: ConfigSub | null; setSub: (s: ConfigSub | null) => void }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(store.name);
   const [description, setDescription] = useState(store.description);
   const [segment, setSegment] = useState<StoreSegment>(store.segment);
+  const [city, setCity] = useState(store.city);
+  const [state, setState] = useState(store.state);
   const [whatsapp, setWhatsapp] = useState(store.whatsapp);
   const [email, setEmail] = useState(store.email);
   const [taxId, setTaxId] = useState(store.taxId);
@@ -7105,7 +7609,7 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
       const feeCents = parseBRL(fee); const minCents = parseBRL(minOrder);
       if (feeCents === null || minCents === null) throw new Error("Confira os valores de taxa de entrega e pedido mínimo.");
       return api.updateStoreSettingsFull({
-        storeId: store.id, name: name.trim(), description: description.trim(), segment, whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: hours.trim(),
+        storeId: store.id, name: name.trim(), description: description.trim(), segment, city: city.trim(), state, whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: hours.trim(),
         deliveryFeeCents: feeCents, minOrderCents: minCents, isOpen, pixKey: pixKey.trim(), paymentMethods: paymentMethods.trim(),
         prepTimeMin: Number(prepTime) || 0, deliveryTimeMin: Number(deliveryTime) || 0, deliveryRadiusKm: Number(radius) || 0,
         neighborhoodFees: neighborhoodFees.trim(), autoPrint, printerName: printerName.trim(), openingHoursJson: JSON.stringify(weekHours),
@@ -7168,6 +7672,8 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
           <div><label htmlFor="set-tax" className={labelCls}>CPF ou CNPJ</label><input id="set-tax" {...FIELDS.updateStoreSettingsFull.taxId} className={inputCls} value={taxId} onChange={(e) => setTaxId(e.target.value)} placeholder="Só números" inputMode="numeric" /></div>
           <div><label htmlFor="set-desc" className={labelCls}>Descrição</label><input id="set-desc" {...FIELDS.updateStoreSettingsFull.description} className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="O que sua loja vende" /></div>
           <SegmentPicker value={segment} onChange={setSegment} label="Segmento da loja (tipo de comida)" />
+          <CityFields idPrefix="set" city={city} state={state} onCity={setCity} onState={setState} />
+          <p className="-mt-1 text-xs text-[var(--dim)]">Cidade onde a loja fica: o cliente escolhe a cidade dele no marketplace e vê só as lojas de lá. Suas outras lojas ficam em Minhas lojas, no topo do painel.</p>
           <div><label htmlFor="set-wa" className={labelCls}>WhatsApp da loja (com DDD)</label><input id="set-wa" {...FIELDS.updateStoreSettingsFull.whatsapp} className={inputCls} value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /><p className="mt-1 text-xs text-[var(--dim)]">É para este número que o cliente envia o pedido ao finalizar a sacola.</p></div>
           <div><label htmlFor="set-address" className={labelCls}>Endereço</label><input id="set-address" {...FIELDS.updateStoreSettingsFull.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
           <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-white px-4 py-3"><input type="checkbox" checked={isOpen} onChange={(e) => setIsOpen(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Loja aberta para pedidos</span></label>
@@ -7230,8 +7736,13 @@ function SettingsTab({ store, onNavigate, sub, setSub }: { store: Store; onNavig
           <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no PDV e nos pedidos manuais.</p></div>
         </>)}
         {sub === "multicidades" && (<>
-          <div><label htmlFor="set-neigh2" className={labelCls}>Bairros e cidades atendidos (com taxa, um por linha)</label><textarea id="set-neigh2" {...FIELDS.updateStoreSettingsFull.neighborhoodFees} className={inputCls} rows={4} value={neighborhoodFees} onChange={(e) => setNeighborhoodFees(e.target.value)} placeholder={"Ex.:\nCentro — R$ 5,00\nCidade vizinha — R$ 12,00"} /></div>
-          <p className="text-sm text-[var(--dim)]">Hoje a loja atende num raio de {store.deliveryRadiusKm} km (ajuste em Taxa de Entrega). Liste aqui os bairros e cidades com suas taxas.</p>
+          <p className="text-sm text-[var(--dim)]">Duas coisas aqui: a <strong>cidade onde a sua loja fica</strong> (para o cliente da sua cidade achar você no marketplace, sem misturar com outra cidade) e as <strong>cidades de entrega</strong> que o cliente escolhe ao enviar o pedido.</p>
+          <CityFields idPrefix="mc-loja" city={city} state={state} onCity={setCity} onState={setState} />
+          <p className="-mt-1 text-xs text-[var(--dim)]">Toque em Salvar no fim da tela para guardar a cidade da loja. Tem loja em outra cidade também? Gerencie todas em Minhas lojas.</p>
+          {navBtn("minhaslojas", "Abrir Minhas lojas")}
+          <MultiCitiesSettings store={store} />
+          <div><label htmlFor="set-neigh2" className={labelCls}>Bairros atendidos (com taxa, um por linha)</label><textarea id="set-neigh2" {...FIELDS.updateStoreSettingsFull.neighborhoodFees} className={inputCls} rows={4} value={neighborhoodFees} onChange={(e) => setNeighborhoodFees(e.target.value)} placeholder={"Ex.:\nCentro — R$ 5,00\nJardim América — R$ 7,00"} /></div>
+          <p className="text-sm text-[var(--dim)]">Hoje a loja atende num raio de {store.deliveryRadiusKm} km (ajuste em Taxa de Entrega).</p>
         </>)}
         {sub === "ifood" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
           <p>A integração com o iFood tem tela própria, com Merchant ID, aceite automático e sincronização de cardápio.</p>
@@ -10631,12 +11142,14 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
   const [address, setAddress] = useState(store.address);
   const [description, setDescription] = useState(store.description);
   const [segment, setSegment] = useState<StoreSegment>(store.segment);
+  const [city, setCity] = useState(store.city);
+  const [state, setState] = useState(store.state);
   const [password, setPassword] = useState("");
   const [password2, setPassword2] = useState("");
   const [msg, setMsg] = useState("");
   const saveProfile = useMutation({
     mutationFn: async () => api.updateStoreSettingsFull({
-      storeId: store.id, name: name.trim(), description: description.trim(), segment, whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: store.hours,
+      storeId: store.id, name: name.trim(), description: description.trim(), segment, city: city.trim(), state, whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: store.hours,
       deliveryFeeCents: store.deliveryFeeCents, minOrderCents: store.minOrderCents, isOpen: store.manualIsOpen, pixKey: store.pixKey, paymentMethods: store.paymentMethods,
       prepTimeMin: store.prepTimeMin, deliveryTimeMin: store.deliveryTimeMin, deliveryRadiusKm: store.deliveryRadiusKm, neighborhoodFees: store.neighborhoodFees,
       autoPrint: store.autoPrint, printerName: store.printerName, openingHoursJson: store.openingHoursJson, scheduledPause: store.scheduledPause,
@@ -10674,6 +11187,8 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
         </div>
         <div><label htmlFor="pf-desc" className={labelCls}>Descrição da loja</label><input id="pf-desc" {...FIELDS.updateStoreSettingsFull.description} className={inputCls} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Ex.: Lanches artesanais no bairro" /></div>
         <SegmentPicker value={segment} onChange={setSegment} label="Segmento da loja (tipo de comida)" />
+        <CityFields idPrefix="pf" city={city} state={state} onCity={setCity} onState={setState} />
+        <p className="-mt-1 text-xs text-[var(--dim)]">Cidade onde a loja fica — o cliente da sua cidade acha você no marketplace sem misturar com loja de outra cidade.</p>
         <button type="submit" disabled={saveProfile.isPending} className={btnPrimary}>Salvar perfil</button>
       </form>
       <form className="grid gap-3 rounded-2xl border border-[var(--border)] bg-white p-4" onSubmit={(e) => { e.preventDefault(); savePassword.mutate(); }}>
@@ -10691,7 +11206,7 @@ export function PerfilTab({ store, onExit, onConfig }: { store: Store; onExit?: 
         <button type="button" onClick={onConfig} className={btnGhost}>Abrir Configurações da loja</button>
         {onExit && <button type="button" onClick={onExit} className={btnGhost}>Sair desta loja neste aparelho</button>}
       </div>
-      <p className="text-xs text-[var(--dim)]">Você fica conectado neste aparelho: fechar o aplicativo e abrir de novo cai direto no seu painel, sem pedir e-mail e senha. Para trocar de loja, use o seletor “Trocar de loja” no topo do painel. Tocar em Sair desconecta só deste aparelho — sua loja, cardápio e pedidos continuam salvos.</p>
+      <p className="text-xs text-[var(--dim)]">Você fica conectado neste aparelho: fechar o aplicativo e abrir de novo cai direto no seu painel, sem pedir e-mail e senha. Para trocar entre as suas lojas, use o seletor no topo do painel ou a tela Minhas lojas. Tocar em Sair desconecta só deste aparelho — sua loja, cardápio e pedidos continuam salvos.</p>
     </section>
   );
 }
@@ -11039,7 +11554,7 @@ function DonoPanel({
 
       <section className="mt-6 rounded-2xl border-2 border-[var(--accent)] bg-[var(--surface)] p-5">
         <h2 className="font-display text-xl font-black">Cadastrar nova loja — bem simples</h2>
-        <p className="mt-1 text-sm text-[var(--dim)]">Só nome da loja, e-mail, CPF ou CNPJ e WhatsApp da loja. A loja nasce no plano Grátis e você cai direto no painel dela.</p>
+        <p className="mt-1 text-sm text-[var(--dim)]">Nome da loja, cidade/UF, e-mail, CPF ou CNPJ e WhatsApp da loja. A loja nasce no plano Grátis e você cai direto no painel dela.</p>
         <div className="mt-4 max-w-xl">
           <CreateStoreForm compact byOwner onCreated={(id) => onPainel(id)} />
         </div>
@@ -11053,7 +11568,7 @@ function DonoPanel({
           <ul className="mt-3 space-y-3">
             {stores.filter((s) => s.approvalStatus === "aguardando").map((s) => (
               <li key={s.id} className="rounded-xl bg-[var(--surface)] p-3">
-                <strong>{s.name}</strong> <span className="text-sm text-[var(--dim)]">· {s.email || "sem e-mail"} · {s.whatsapp} · {s.taxId}</span>
+                <strong>{s.name}</strong> <span className="text-sm text-[var(--dim)]">{s.cityLabel ? `· ${s.cityLabel} ` : "· sem cidade "}· {s.email || "sem e-mail"} · {s.whatsapp} · {s.taxId}</span>
                 <ApprovalControls storeId={s.id} status={s.approvalStatus} />
               </li>
             ))}
@@ -11132,6 +11647,7 @@ function OwnerStoreRow({
           {status === "ativa" ? "Assinatura ativa" : status === "pendente" ? "Pagamento pendente" : "Suspensa"}
         </span>
         <span className={`rounded-full px-2.5 py-1 text-xs font-black ${store.approvalStatus === "aprovada" ? "bg-emerald-100 text-emerald-800" : store.approvalStatus === "aguardando" ? "bg-amber-200 text-amber-900" : "bg-red-100 text-red-800"}`}>Marketplace: {store.approvalStatus === "aprovada" ? "Aprovada" : store.approvalStatus === "aguardando" ? "Aguardando aprovação" : store.approvalStatus === "recusada" ? "Recusada" : "Suspensa"}</span>
+        <span className="inline-flex items-center gap-1 rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold"><MapPin size={12} /> {store.cityLabel || "Sem cidade cadastrada"}</span>
         <span className="rounded-full bg-[var(--surface-alt)] px-2.5 py-1 text-xs font-bold">Faixa do mês: {store.tierLabel} · {store.suggestedFeeCents === null ? "a combinar" : store.suggestedFeeCents === 0 ? "Grátis" : fmt(store.suggestedFeeCents) + "/mês"}</span>
         <span className="text-sm text-[var(--dim)]">{storeFullLink(store.slug)} · {store.itemCount} itens · {store.pendingOrders} em andamento · Faturamento do mês: <strong className="text-[var(--text)]">{fmt(store.monthSalesCents)}</strong> ({store.monthOrdersCount} pedidos){store.email ? ` · ${store.email}` : ""}{store.whatsapp ? ` · WhatsApp ${store.whatsapp}` : ""}{store.taxId ? ` · CPF/CNPJ ${store.taxId}` : ""} · Mensalidade vence dia {store.billingDueDate.split("-").reverse().join("/")}</span>
       </div>
