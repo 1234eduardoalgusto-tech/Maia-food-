@@ -3784,10 +3784,22 @@ export const Actions = {
         const allCust = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
         const existingCust = allCust.find((c) => c.phone.replace(/\D/g, "") === phoneClean2);
         const fullAddress = args.address.trim() || [args.street, args.streetNumber].filter(Boolean).join(", ");
+        let custId = existingCust?.id ?? null;
         if (!existingCust) {
-          await db.insert(schema.customers).values({ storeId: args.storeId, name: args.customerName, phone: phoneClean2, email: args.email, birthday: args.birthday, neighborhood: args.neighborhood, street: args.street || fullAddress, number: args.streetNumber, complement: args.complement });
+          const [created] = await db.insert(schema.customers).values({ storeId: args.storeId, name: args.customerName, phone: phoneClean2, email: args.email, birthday: args.birthday, neighborhood: args.neighborhood, street: args.street || fullAddress, number: args.streetNumber, complement: args.complement }).returning();
+          custId = created?.id ?? null;
         } else if (args.setDefaultAddress) {
           await db.update(schema.customers).set({ neighborhood: args.neighborhood || existingCust.neighborhood, street: args.street || existingCust.street, number: args.streetNumber || existingCust.number, complement: args.complement || existingCust.complement, email: args.email || existingCust.email, birthday: args.birthday || existingCust.birthday }).where(eq(schema.customers.id, existingCust.id));
+        }
+        // guarda o endereço usado na lista "Endereços do Cliente" (sem duplicar)
+        if (custId && (args.street.trim() || args.neighborhood.trim())) {
+          const savedAddrs = await db.select().from(schema.customerAddresses).where(eq(schema.customerAddresses.customerId, custId));
+          const same = savedAddrs.find((a) => a.street === args.street && a.number === args.streetNumber && a.neighborhood === args.neighborhood && a.complement === args.complement);
+          if (args.setDefaultAddress) {
+            for (const a of savedAddrs) if (a.isDefault && a.id !== same?.id) await db.update(schema.customerAddresses).set({ isDefault: false }).where(eq(schema.customerAddresses.id, a.id));
+          }
+          if (!same) await db.insert(schema.customerAddresses).values({ storeId: args.storeId, customerId: custId, neighborhood: args.neighborhood, street: args.street, number: args.streetNumber, complement: args.complement, isDefault: args.setDefaultAddress || savedAddrs.length === 0 });
+          else if (args.setDefaultAddress && !same.isDefault) await db.update(schema.customerAddresses).set({ isDefault: true }).where(eq(schema.customerAddresses.id, same.id));
         }
       }
       // fidelidade: credita cashback/pontos se cliente cadastrado pelo telefone
@@ -4421,14 +4433,22 @@ export const Actions = {
   searchCustomers: defineAction({
     description: "Busca clientes da loja por telefone (com DDD) ou por nome, para o PDV.",
     request: z.object({ storeId: z.number().int().positive(), query: z.string().trim().max(80) }),
-    response: z.object({ customers: z.array(z.object({ id: z.number(), name: z.string(), phone: z.string(), email: z.string(), birthday: z.string(), neighborhood: z.string(), street: z.string(), number: z.string(), complement: z.string(), totalOrders: z.number() })) }),
+    response: z.object({ customers: z.array(z.object({ id: z.number(), name: z.string(), phone: z.string(), email: z.string(), birthday: z.string(), neighborhood: z.string(), street: z.string(), number: z.string(), complement: z.string(), totalOrders: z.number(), addresses: z.array(z.object({ id: z.number(), neighborhood: z.string(), street: z.string(), number: z.string(), complement: z.string(), isDefault: z.boolean() })) })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
       const rows = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
       const q = args.query.toLowerCase(); const digits = args.query.replace(/\D/g, "");
-      const filtered = rows.filter((r) => r.name.toLowerCase().includes(q) || (digits.length >= 3 && r.phone.replace(/\D/g, "").includes(digits)));
-      return { customers: filtered.slice(0, 20).map((r) => ({ id: r.id, name: r.name, phone: r.phone, email: r.email ?? "", birthday: r.birthday ?? "", neighborhood: r.neighborhood ?? "", street: r.street ?? "", number: r.number ?? "", complement: r.complement ?? "", totalOrders: r.totalOrders })) };
+      const filtered = rows.filter((r) => r.name.toLowerCase().includes(q) || (digits.length >= 3 && r.phone.replace(/\D/g, "").includes(digits))).slice(0, 20);
+      const addrRows = await db.select().from(schema.customerAddresses).where(eq(schema.customerAddresses.storeId, args.storeId)).orderBy(desc(schema.customerAddresses.isDefault), desc(schema.customerAddresses.id));
+      return { customers: filtered.map((r) => {
+        const saved = addrRows.filter((a) => a.customerId === r.id).map((a) => ({ id: a.id, neighborhood: a.neighborhood, street: a.street, number: a.number, complement: a.complement, isDefault: a.isDefault ?? false }));
+        // endereço principal do cadastro entra na lista se ainda não estiver salvo
+        if ((r.street || r.neighborhood) && !saved.some((a) => a.street === (r.street ?? "") && a.number === (r.number ?? "") && a.neighborhood === (r.neighborhood ?? ""))) {
+          saved.unshift({ id: 0, neighborhood: r.neighborhood ?? "", street: r.street ?? "", number: r.number ?? "", complement: r.complement ?? "", isDefault: saved.length === 0 });
+        }
+        return { id: r.id, name: r.name, phone: r.phone, email: r.email ?? "", birthday: r.birthday ?? "", neighborhood: r.neighborhood ?? "", street: r.street ?? "", number: r.number ?? "", complement: r.complement ?? "", totalOrders: r.totalOrders, addresses: saved };
+      }) };
     },
   }),
 

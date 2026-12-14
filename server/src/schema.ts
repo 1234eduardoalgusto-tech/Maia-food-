@@ -296,6 +296,18 @@ export const customers = sqliteTable("customers", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
+export const customerAddresses = sqliteTable("customer_addresses", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  customerId: integer("customer_id").notNull(),
+  neighborhood: text("neighborhood").notNull().default(""),
+  street: text("street").notNull().default(""),
+  number: text("number").notNull().default(""),
+  complement: text("complement").notNull().default(""),
+  isDefault: integer("is_default", { mode: "boolean" }).notNull().default(false),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
 export const broadcasts = sqliteTable("broadcasts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   storeId: integer("store_id").notNull(),

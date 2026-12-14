@@ -51,7 +51,10 @@ Volume2,
 TrendingUp,
 Phone,
 Menu,
-RefreshCw
+RefreshCw,
+Store,
+Timer,
+UtensilsCrossed
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -2968,7 +2971,7 @@ function PainelView({
       {screen === "inicio" && !store && <p className="mt-5 text-[var(--dim)]">Carregando sua loja…</p>}
       {screen === "pedidos" && store && <OrdersTab key={store.id} store={store} onGo={go} onBack={() => go("inicio")} />}
       {screen === "pedidos" && !store && <p className="mt-5 text-[var(--dim)]">Carregando pedidos…</p>}
-      {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
+      {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} onBack={() => go("inicio")} onVerPedidos={() => go("pedidos")} />}
       {screen === "mesas" && <MesasTab storeId={storeId} onVerPedidos={() => go("pedidos")} onNovo={() => go("pdv")} />}
       {screen === "caixa" && <CaixaTab storeId={storeId} />}
       {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
@@ -5693,14 +5696,13 @@ function SettingsTab({ store, onNavigate }: { store: Store; onNavigate?: (s: Pan
   );
 }
 
-function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
+function NovoPedidoTab({ storeId, menu, loading, onBack, onVerPedidos }: { storeId: number; menu: Menu | undefined; loading: boolean; onBack?: () => void; onVerPedidos?: () => void }) {
   const queryClient = useQueryClient();
   const tables = useQuery({ queryKey: ["tables", storeId], queryFn: () => api.listTables({ storeId }) });
   const [cart, setCart] = useState<Record<string, CartLine>>({});
   const [optItem, setOptItem] = useState<MenuItem | null>(null);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
-  const [address, setAddress] = useState("");
   const [notes, setNotes] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Pix");
   const [source, setSource] = useState<"balcao" | "mesa" | "telefone" | "ifood">("balcao");
@@ -5715,7 +5717,19 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
   const [setDefaultAddress, setSetDefaultAddress] = useState(false);
   const [custSearch, setCustSearch] = useState("");
   const [showCustOrders, setShowCustOrders] = useState(false);
+  const [showAddresses, setShowAddresses] = useState(false);
+  const [savedAddresses, setSavedAddresses] = useState<{ id: number; neighborhood: string; street: string; number: string; complement: string; isDefault: boolean }[]>([]);
+  const [showSchedule, setShowSchedule] = useState(false);
+  const [clientsUpdatedAt, setClientsUpdatedAt] = useState<Date | null>(null);
+  const itemsRef = useRef<HTMLDivElement | null>(null);
   const searchCust = useQuery({ queryKey: ["cust-search", storeId, custSearch], queryFn: () => api.searchCustomers({ storeId, query: custSearch }), enabled: custSearch.trim().length >= 3 });
+  const clientsList = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
+  const pickCustomer = (c: { name: string; phone: string; neighborhood: string; street: string; number: string; complement: string; email: string; birthday: string; addresses?: typeof savedAddresses }) => {
+    setCustomerName(c.name); setCustomerPhone(c.phone);
+    const def = (c.addresses ?? []).find((a) => a.isDefault) ?? (c.addresses ?? [])[0];
+    setNeighborhood(def?.neighborhood ?? c.neighborhood); setStreet(def?.street ?? c.street); setStreetNumber(def?.number ?? c.number); setComplement(def?.complement ?? c.complement);
+    setEmail(c.email); setBirthday(c.birthday); setSavedAddresses(c.addresses ?? []); setCustSearch("");
+  };
   const custOrders = useQuery({ queryKey: ["cust-orders", storeId, customerPhone], queryFn: () => api.getCustomerOrders({ storeId, phone: customerPhone }), enabled: showCustOrders && customerPhone.trim().length >= 8 });
   const [tableId, setTableId] = useState<string>("");
   const [couponCode, setCouponCode] = useState("");
@@ -5761,46 +5775,136 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
   const pdvTypes = (["delivery", "retirada", "express", "mesa"] as const).filter((tp) => tp === "mesa" || (tp === "retirada" ? pdvAcceptsPickup : pdvAcceptsDelivery));
   const effectiveOrderType = pdvTypes.includes(orderType) ? orderType : (pdvTypes[0] ?? "mesa");
   const create = useMutation({
-    mutationFn: async () => api.createManualOrder({ storeId, customerName: customerName.trim() || "Cliente balcão", customerPhone: customerPhone.trim(), address: address.trim() || [street, streetNumber].filter(Boolean).join(", "), notes: notes.trim(), paymentMethod, source, orderType: effectiveOrderType, scheduledAt: scheduledAt.trim(), neighborhood: neighborhood.trim(), street: street.trim(), streetNumber: streetNumber.trim(), complement: complement.trim(), email: email.trim(), birthday: birthday.trim(), setDefaultAddress, tableId: tableId ? Number(tableId) : null, couponCode: couponCode.trim(), manualDiscountCents: parseBRL(discount) ?? 0, discountPassword, includeDeliveryFee: includeFee, lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })) }),
+    mutationFn: async () => api.createManualOrder({ storeId, customerName: customerName.trim() || "Cliente balcão", customerPhone: customerPhone.trim(), address: [street, streetNumber].filter(Boolean).join(", "), notes: notes.trim(), paymentMethod, source, orderType: effectiveOrderType, scheduledAt: scheduledAt.trim(), neighborhood: neighborhood.trim(), street: street.trim(), streetNumber: streetNumber.trim(), complement: complement.trim(), email: email.trim(), birthday: birthday.trim(), setDefaultAddress, tableId: tableId ? Number(tableId) : null, couponCode: couponCode.trim(), manualDiscountCents: parseBRL(discount) ?? 0, discountPassword, includeDeliveryFee: includeFee, lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })) }),
     onSuccess: (r) => { if (menu?.store.optionalFeatures.notifyPdvOrder) { try { if ("Notification" in window && Notification.permission === "granted") new Notification(`Novo pedido PDV #${r.orderId}`); } catch { /* notificação opcional */ } } setMsg(`Pedido #${r.orderId} criado — total ${fmt(r.totalCents)}${r.discountCents > 0 ? ` (desconto ${fmt(r.discountCents)})` : ""}. Ele já aparece em Pedidos.`); setCart({}); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
     onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível criar o pedido."),
   });
   if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando cardápio…</p>;
   if (!menu) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o cardápio.</p>;
+  const cardCls = "rounded-2xl bg-[var(--surface-alt)] p-4";
+  const typeMeta = { delivery: { label: "Delivery", icon: <Bike size={22} /> }, retirada: { label: "Retirada", icon: <Store size={22} /> }, express: { label: "Express", icon: <Timer size={22} /> }, mesa: { label: "Mesa", icon: <UtensilsCrossed size={22} /> } } as const;
+  const searchResults = custSearch.trim().length >= 3 ? (searchCust.data?.customers ?? []) : [];
+  const resultsList = searchResults.length > 0 && (
+    <ul className="mt-2 space-y-1">{searchResults.map((c) => (<li key={c.id}><button type="button" className="w-full rounded-lg bg-white px-3 py-2 text-left text-sm font-semibold shadow-sm" onClick={() => pickCustomer(c)}>{c.name} — {c.phone} ({c.totalOrders} pedidos){c.addresses.length > 0 ? ` · ${c.addresses.length} endereço(s)` : ""}</button></li>))}</ul>
+  );
   return (
     <section className="mt-5">
-      <div className="rounded-2xl bg-[var(--ink)] p-5 text-[var(--on-ink)]"><h3 className="font-display text-lg font-black flex items-center gap-2"><Monitor size={20} /> PDV — criar pedido manual</h3><p className="mt-1 text-sm opacity-85">Para balcão, mesa, telefone ou lançamento de pedido do iFood. Toque nos itens, informe o cliente e finalize — o pedido entra na fila de Pedidos com a origem marcada.</p>
-      <div className="mt-3 flex flex-wrap gap-2" role="group" aria-label="Tipo de pedido">
+      <div className="flex items-center gap-3">
+        <button type="button" onClick={onBack} className="inline-flex items-center gap-1 font-display text-lg font-bold text-[var(--dim)]"><ChevronLeft size={20} /> Voltar</button>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <h3 className="font-display text-2xl font-black">PDV – Lançar Pedido</h3>
+        <button type="button" onClick={onVerPedidos} className="ml-auto rounded-xl bg-teal-500 px-4 py-2.5 font-display font-bold text-white">Ver Pedidos</button>
+      </div>
+
+      <div className="mt-4 grid grid-cols-4 gap-2 rounded-2xl bg-[var(--surface-alt)] p-2" role="group" aria-label="Tipo de pedido">
         {pdvTypes.map((tp) => (
-          <button key={tp} type="button" aria-pressed={effectiveOrderType === tp} onClick={() => { setOrderType(tp); if (tp === "mesa") setSource("mesa"); }} className={`rounded-xl px-4 py-2.5 font-display font-bold ${effectiveOrderType === tp ? "bg-[var(--accent)] text-[var(--on-accent)]" : "bg-white/15 text-[var(--on-ink)]"}`}>{tp === "delivery" ? "Delivery" : tp === "retirada" ? "Retirada" : tp === "express" ? "Express" : "Mesa"}</button>
+          <button key={tp} type="button" aria-pressed={effectiveOrderType === tp} onClick={() => { setOrderType(tp); if (tp === "mesa") setSource("mesa"); }} className={`flex flex-col items-center gap-1 rounded-xl px-2 py-3 font-display font-bold ${effectiveOrderType === tp ? "bg-[#1d3557] text-white" : "bg-white text-[#1d3557] shadow-sm"}`}>{typeMeta[tp].icon}{typeMeta[tp].label}</button>
         ))}
       </div>
-      <p className="mt-2 text-xs opacity-75">Busque o cliente pelo telefone com DDD ou pelo nome nos campos do resumo — clientes encontrados preenchem o cadastro. Item com tamanho, sabores, adicionais ou complementos abre a tela de opções ao tocar. Campos com * são obrigatórios no Delivery.</p></div>
-      <div className="mt-4 grid gap-5 lg:grid-cols-[1fr_360px]">
-        <div>{menu.categories.map((cat) => (<div key={cat.id} className="mb-5"><h4 className="font-display font-black text-[var(--dim)]">{cat.name}</h4><div className="mt-2 grid gap-2 sm:grid-cols-2">{cat.items.filter((item) => !item.deleted && (effectiveOrderType !== "mesa" || item.showTable)).map((item) => (<button key={item.id} type="button" aria-label={itemHasOptions(item) ? `Escolher opções de ${item.name}` : `Adicionar ${item.name} ao pedido`} onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left"><span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{item.pdvId ? ` · PDV ${item.pdvId}` : ""}{itemHasOptions(item) ? " · tem opções" : ""}{!item.available ? " · pausado" : ""}{item.stockControlled && item.stock !== null ? ` · estoque ${item.stock}` : ""}</span></span><span className="flex items-center gap-1"><Plus size={16} />{qtyOf(item.id) ? <strong>{qtyOf(item.id)}</strong> : null}</span></button>))}</div></div>))}</div>
-        <form className="h-fit rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setMsg(""); if (lines.length === 0) { setErr("Adicione pelo menos um item — toque nos itens do cardápio ao lado."); return; }
-          if (!customerPhone.trim() || !customerName.trim()) { setErr("Telefone com DDD e nome do cliente são obrigatórios."); return; }
-          if (effectiveOrderType === "delivery" && (!neighborhood.trim() || !street.trim() || !streetNumber.trim())) { setErr("No Delivery, bairro/condomínio, rua e número são obrigatórios."); return; }
+      {pdvTypes.length < 4 && <p className="mt-2 text-xs text-[var(--dim)]">Tipos desligados em Configurações &gt; Tipos de Pedido não aparecem aqui.</p>}
+
+      <div className="mt-3 text-right">
+        <button type="button" className="inline-flex items-center gap-1.5 font-semibold text-sky-600 underline" onClick={async () => { await clientsList.refetch(); setClientsUpdatedAt(new Date()); }}>Atualizar lista de clientes <RefreshCw size={16} className={clientsList.isFetching ? "animate-spin" : ""} /></button>
+        <p className="text-sm italic text-[var(--dim)]">{clientsUpdatedAt ? `Última atualização ${clientsUpdatedAt.toLocaleTimeString("pt-BR")}` : "Última atualização há poucos segundos"}</p>
+        <p className="text-sm italic text-[var(--dim)] underline">{clientsList.data ? `${clientsList.data.customers.length} clientes cadastrados` : "Carregando clientes…"}</p>
+      </div>
+
+      <form className="mt-3 space-y-3" onSubmit={(e) => e.preventDefault()}>
+        <div className={cardCls}>
+          <div className="flex items-baseline justify-between gap-2">
+            <label htmlFor="pdv-phone" className="font-display text-lg font-black">Número de telefone com DDD <span className="text-red-600">*</span></label>
+            <button type="button" className="shrink-0 font-semibold text-sky-600 underline" onClick={() => setShowCustOrders(!showCustOrders)}>Ver pedidos</button>
+          </div>
+          <div className="mt-2 flex gap-2">
+            <input id="pdv-phone" {...FIELDS.createManualOrder.customerPhone} className={inputCls} value={customerPhone} onChange={(e) => { setCustomerPhone(e.target.value); setCustSearch(e.target.value); }} placeholder="Número de telefone com DDD" inputMode="tel" />
+            <button type="button" aria-label="Buscar cliente pelo telefone" className="flex w-14 shrink-0 items-center justify-center rounded-xl bg-[#1d3557] text-white" onClick={() => setCustSearch(customerPhone)}><Search size={20} /></button>
+          </div>
+          {resultsList}
+          {showCustOrders && (<ul className="mt-2 space-y-0.5 text-sm text-[var(--dim)]">{(custOrders.data?.orders ?? []).map((o) => (<li key={o.id}>Pedido #{o.id} — {fmt(o.totalCents)} — {o.status} — {new Date(o.createdAt).toLocaleDateString("pt-BR")}</li>))}{(custOrders.data?.orders ?? []).length === 0 && <li>Digite o telefone e toque em Ver pedidos — nenhum pedido encontrado para este número.</li>}</ul>)}
+        </div>
+
+        <div className={cardCls}>
+          <label htmlFor="pdv-name" className="font-display text-lg font-black">Nome do Cliente <span className="text-red-600">*</span></label>
+          <div className="mt-2 flex gap-2">
+            <input id="pdv-name" {...FIELDS.createManualOrder.customerName} className={inputCls} value={customerName} onChange={(e) => { setCustomerName(e.target.value); setCustSearch(e.target.value); }} placeholder="Nome do Cliente" />
+            <button type="button" aria-label="Buscar cliente pelo nome" className="flex w-14 shrink-0 items-center justify-center rounded-xl bg-[#1d3557] text-white" onClick={() => setCustSearch(customerName)}><Search size={20} /></button>
+          </div>
+          <p className="mt-1.5 text-xs text-[var(--dim)]">Busque pelo telefone ou nome — cliente encontrado preenche cadastro e endereços salvos.</p>
+        </div>
+
+        <div className={cardCls}>
+          <label htmlFor="pdv-neigh" className="font-display text-lg font-black">Bairro/Condomínio {effectiveOrderType === "delivery" && <span className="text-red-600">*</span>}</label>
+          <input id="pdv-neigh" {...FIELDS.createManualOrder.neighborhood} className={`${inputCls} mt-2`} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} placeholder="Bairro/Condomínio" />
+        </div>
+
+        <div className={cardCls}>
+          <div className="flex items-baseline justify-between gap-2">
+            <label htmlFor="pdv-street" className="font-display text-lg font-black">Nome da Rua {effectiveOrderType === "delivery" && <span className="text-red-600">*</span>}</label>
+            <button type="button" className="shrink-0 font-semibold text-sky-600 underline" onClick={() => setShowAddresses(!showAddresses)}>Endereços do Cliente</button>
+          </div>
+          <input id="pdv-street" {...FIELDS.createManualOrder.street} className={`${inputCls} mt-2`} value={street} onChange={(e) => setStreet(e.target.value)} placeholder="Nome da Rua" />
+          <label className="mt-2.5 flex items-center gap-2 font-semibold"><input type="checkbox" checked={setDefaultAddress} onChange={(e) => setSetDefaultAddress(e.target.checked)} className="h-5 w-5 accent-[#1d3557]" /> Definir como endereço padrão</label>
+          {showAddresses && (
+            <ul className="mt-2 space-y-1">
+              {savedAddresses.map((a) => (
+                <li key={a.id}><button type="button" className="w-full rounded-lg bg-white px-3 py-2 text-left text-sm font-semibold shadow-sm" onClick={() => { setNeighborhood(a.neighborhood); setStreet(a.street); setStreetNumber(a.number); setComplement(a.complement); setShowAddresses(false); }}>{a.street}{a.number ? `, ${a.number}` : ""}{a.neighborhood ? ` — ${a.neighborhood}` : ""}{a.complement ? ` (${a.complement})` : ""}{a.isDefault ? " · padrão" : ""}</button></li>
+              ))}
+              {savedAddresses.length === 0 && <li className="text-sm text-[var(--dim)]">Nenhum endereço salvo — busque o cliente pelo telefone/nome primeiro. O endereço usado no pedido fica salvo aqui.</li>}
+            </ul>
+          )}
+        </div>
+
+        <div className={cardCls}>
+          <label htmlFor="pdv-num" className="font-display text-lg font-black">Número {effectiveOrderType === "delivery" && <span className="text-red-600">*</span>}</label>
+          <input id="pdv-num" {...FIELDS.createManualOrder.streetNumber} className={`${inputCls} mt-2`} value={streetNumber} onChange={(e) => setStreetNumber(e.target.value)} placeholder="Número" />
+        </div>
+
+        <div className={cardCls}>
+          <label htmlFor="pdv-comp" className="font-display text-lg font-black">Apto/Referência/Complemento <span className="text-base font-semibold text-[var(--dim)]">(Opcional)</span></label>
+          <input id="pdv-comp" {...FIELDS.createManualOrder.complement} className={`${inputCls} mt-2`} value={complement} onChange={(e) => setComplement(e.target.value)} placeholder="Apto/Referência/Complemento" />
+        </div>
+
+        <div className={cardCls}>
+          <label htmlFor="pdv-birth" className="font-display text-lg font-black">Data de Aniversário <span className="text-base font-semibold text-[var(--dim)]">(Opcional)</span></label>
+          <input id="pdv-birth" type="date" className={`${inputCls} mt-2`} value={birthday} onChange={(e) => setBirthday(e.target.value)} />
+        </div>
+
+        <div className={cardCls}>
+          <label htmlFor="pdv-email" className="font-display text-lg font-black">Endereço de E-mail <span className="text-base font-semibold text-[var(--dim)]">(Opcional)</span></label>
+          <input id="pdv-email" {...FIELDS.createManualOrder.email} className={`${inputCls} mt-2`} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Endereço de E-mail" inputMode="email" />
+        </div>
+
+        <div className={cardCls}>
+          <p className="font-display text-lg font-black">Agendar pedido <span className="text-base font-semibold text-[var(--dim)]">(Opcional)</span></p>
+          {showSchedule || scheduledAt ? (
+            <div className="mt-2 flex gap-2">
+              <input id="pdv-sched" aria-label="Data e hora do agendamento" type="datetime-local" className={inputCls} value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} />
+              <button type="button" className="shrink-0 rounded-xl border border-[var(--border)] bg-white px-3 font-bold" onClick={() => { setScheduledAt(""); setShowSchedule(false); }}>Limpar</button>
+            </div>
+          ) : (
+            <button type="button" className="mt-2 w-full rounded-xl border-2 border-teal-600 bg-white px-4 py-3 font-display font-bold text-teal-700" onClick={() => setShowSchedule(true)}>Agendar pedido</button>
+          )}
+        </div>
+
+        <button type="button" className="w-full rounded-2xl bg-amber-500 px-4 py-4 font-display text-xl font-black text-white" onClick={() => itemsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })}>Adicionar Itens &gt;</button>
+      </form>
+
+      <div ref={itemsRef} className="mt-6 scroll-mt-4 grid gap-5 lg:grid-cols-[1fr_360px]">
+        <div>
+          <h4 className="font-display text-xl font-black">Itens do cardápio</h4>
+          <p className="mt-1 text-sm text-[var(--dim)]">Toque nos itens para adicionar. Item com tamanho, sabores, adicionais ou complementos abre a tela de opções.</p>
+          <div className="mt-3">{menu.categories.map((cat) => (<div key={cat.id} className="mb-5"><h5 className="font-display font-black text-[var(--dim)]">{cat.name}</h5><div className="mt-2 grid gap-2 sm:grid-cols-2">{cat.items.filter((item) => !item.deleted && (effectiveOrderType !== "mesa" || item.showTable)).map((item) => (<button key={item.id} type="button" aria-label={itemHasOptions(item) ? `Escolher opções de ${item.name}` : `Adicionar ${item.name} ao pedido`} onClick={() => { if (itemHasOptions(item)) setOptItem(item); else addSimple(item, 1); }} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-3 py-2.5 text-left"><span className="min-w-0"><span className="block truncate font-semibold">{item.name}</span><span className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{item.pdvId ? ` · PDV ${item.pdvId}` : ""}{itemHasOptions(item) ? " · tem opções" : ""}{!item.available ? " · pausado" : ""}{item.stockControlled && item.stock !== null ? ` · estoque ${item.stock}` : ""}</span></span><span className="flex items-center gap-1"><Plus size={16} />{qtyOf(item.id) ? <strong>{qtyOf(item.id)}</strong> : null}</span></button>))}</div></div>))}</div>
+        </div>
+        <form className="h-fit rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setMsg(""); if (lines.length === 0) { setErr("Adicione pelo menos um item — toque em Adicionar Itens e escolha no cardápio."); itemsRef.current?.scrollIntoView({ behavior: "smooth" }); return; }
+          if (!customerPhone.trim() || !customerName.trim()) { setErr("Telefone com DDD e nome do cliente são obrigatórios."); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
+          if (effectiveOrderType === "delivery" && (!neighborhood.trim() || !street.trim() || !streetNumber.trim())) { setErr("No Delivery, bairro/condomínio, rua e número são obrigatórios."); window.scrollTo({ top: 0, behavior: "smooth" }); return; }
           create.mutate(); }}>
           <h4 className="font-display font-black">Resumo do pedido</h4>
           <ul className="mt-2 space-y-1 text-sm">{lines.map((l) => (<li key={l.key} className="flex items-center justify-between gap-2"><span className="min-w-0"><span className="block font-semibold">{l.item.name}</span>{l.optionsText && <span className="block text-xs text-[var(--dim)]">{l.optionsText}</span>}</span><span className="flex items-center gap-1"><button type="button" aria-label={`Diminuir ${l.item.name}`} onClick={() => setLineQty(l, l.qty - 1)} className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border)]"><Minus size={14} /></button><strong>{l.qty}</strong><button type="button" aria-label={`Aumentar ${l.item.name}`} onClick={() => setLineQty(l, l.qty + 1)} className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]"><Plus size={14} /></button></span><span className="font-semibold">{fmt(l.unitPriceCents * l.qty)}</span></li>))}{lines.length === 0 && <li className="text-[var(--dim)]">Nenhum item ainda.</li>}</ul>
           <div className="mt-3 space-y-2">
-            <div><label htmlFor="pdv-name" className={labelCls}>Nome do cliente</label><input id="pdv-name" {...FIELDS.createManualOrder.customerName} className={inputCls} value={customerName} onChange={(e) => setCustomerName(e.target.value)} placeholder="Ex.: Mesa 3 / João" /></div>
-            <div><label htmlFor="pdv-phone" className={labelCls}>Telefone</label><input id="pdv-phone" {...FIELDS.createManualOrder.customerPhone} className={inputCls} value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} placeholder="(00) 00000-0000" /></div>
-            <div><label htmlFor="pdv-search" className={labelCls}>Buscar cliente (telefone com DDD ou nome)</label><input id="pdv-search" {...FIELDS.searchCustomers.query} className={inputCls} value={custSearch} onChange={(e) => setCustSearch(e.target.value)} placeholder="Digite 3+ letras ou dígitos" />
-              {(searchCust.data?.customers ?? []).length > 0 && (<ul className="mt-1 space-y-1">{(searchCust.data?.customers ?? []).map((c) => (<li key={c.id}><button type="button" className="w-full rounded-lg bg-[var(--surface-alt)] px-3 py-2 text-left text-sm font-semibold" onClick={() => { setCustomerName(c.name); setCustomerPhone(c.phone); setNeighborhood(c.neighborhood); setStreet(c.street); setStreetNumber(c.number); setComplement(c.complement); setEmail(c.email); setBirthday(c.birthday); setCustSearch(""); }}>{c.name} — {c.phone} ({c.totalOrders} pedidos)</button></li>))}</ul>)}
-              <button type="button" className="mt-1 text-sm font-semibold text-[var(--accent)] underline" onClick={() => setShowCustOrders(!showCustOrders)}>Ver pedidos do cliente</button>
-              {showCustOrders && (<ul className="mt-1 space-y-0.5 text-xs text-[var(--dim)]">{(custOrders.data?.orders ?? []).map((o) => (<li key={o.id}>Pedido #{o.id} — {fmt(o.totalCents)} — {o.status} — {new Date(o.createdAt).toLocaleDateString("pt-BR")}</li>))}{(custOrders.data?.orders ?? []).length === 0 && <li>Digite o telefone e toque em Ver pedidos — nenhum pedido encontrado para este número.</li>}</ul>)}
-            </div>
-            <div><label htmlFor="pdv-neigh" className={labelCls}>Bairro / Condomínio {effectiveOrderType === "delivery" ? "*" : ""}</label><input id="pdv-neigh" {...FIELDS.createManualOrder.neighborhood} className={inputCls} value={neighborhood} onChange={(e) => setNeighborhood(e.target.value)} /></div>
-            <div><label htmlFor="pdv-street" className={labelCls}>Nome da Rua {effectiveOrderType === "delivery" ? "*" : ""}</label><input id="pdv-street" {...FIELDS.createManualOrder.street} className={inputCls} value={street} onChange={(e) => setStreet(e.target.value)} /></div>
-            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-num" className={labelCls}>Número {effectiveOrderType === "delivery" ? "*" : ""}</label><input id="pdv-num" {...FIELDS.createManualOrder.streetNumber} className={inputCls} value={streetNumber} onChange={(e) => setStreetNumber(e.target.value)} /></div><div><label htmlFor="pdv-comp" className={labelCls}>Apto / Referência / Complemento</label><input id="pdv-comp" {...FIELDS.createManualOrder.complement} className={inputCls} value={complement} onChange={(e) => setComplement(e.target.value)} /></div></div>
-            <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={setDefaultAddress} onChange={(e) => setSetDefaultAddress(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Definir como endereço padrão do cliente</label>
-            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-birth" className={labelCls}>Data de Aniversário</label><input id="pdv-birth" type="date" className={inputCls} value={birthday} onChange={(e) => setBirthday(e.target.value)} /></div><div><label htmlFor="pdv-email" className={labelCls}>E-mail</label><input id="pdv-email" {...FIELDS.createManualOrder.email} className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} /></div></div>
-            <div><label htmlFor="pdv-sched" className={labelCls}>Agendar pedido (opcional)</label><input id="pdv-sched" {...FIELDS.createManualOrder.scheduledAt} className={inputCls} value={scheduledAt} onChange={(e) => setScheduledAt(e.target.value)} placeholder="Ex.: hoje às 20h / amanhã 12h" /></div>
             <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-source" className={labelCls}>Origem</label><select id="pdv-source" className={inputCls} value={source} onChange={(e) => setSource(e.target.value as typeof source)}><option value="balcao">Balcão</option><option value="mesa">Mesa</option><option value="telefone">Telefone</option><option value="ifood">iFood</option></select></div><div><label htmlFor="pdv-pay" className={labelCls}>Pagamento</label><select id="pdv-pay" className={inputCls} value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>{payOptions.map((o) => <option key={o}>{o}</option>)}</select></div></div>
-            {source === "mesa" && (<div><label htmlFor="pdv-table" className={labelCls}>Mesa</label><select id="pdv-table" className={inputCls} value={tableId} onChange={(e) => setTableId(e.target.value)}><option value="">Selecione…</option>{(tables.data?.tables ?? []).map((tb) => <option key={tb.id} value={tb.id}>{tb.name}</option>)}</select></div>)}
-            <div><label htmlFor="pdv-address" className={labelCls}>Endereço (se entrega)</label><input id="pdv-address" {...FIELDS.createManualOrder.address} className={inputCls} value={address} onChange={(e) => setAddress(e.target.value)} /></div>
+            {(source === "mesa" || effectiveOrderType === "mesa") && (<div><label htmlFor="pdv-table" className={labelCls}>Mesa</label><select id="pdv-table" className={inputCls} value={tableId} onChange={(e) => setTableId(e.target.value)}><option value="">Selecione…</option>{(tables.data?.tables ?? []).map((tb) => <option key={tb.id} value={tb.id}>{tb.name}</option>)}</select></div>)}
             <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-coupon" className={labelCls}>Cupom</label><input id="pdv-coupon" {...FIELDS.createManualOrder.couponCode} className={inputCls} value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="Ex.: BEMVINDO10" /></div><div><label htmlFor="pdv-disc" className={labelCls}>Desconto manual (R$)</label><input id="pdv-disc" className={inputCls} value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" inputMode="decimal" /></div></div>
             {(parseBRL(discount) ?? 0) > 0 && menu.store.optionalFeatures.discountPasswordEnabled && (
               <div><label htmlFor="pdv-disc-pw" className={labelCls}>Senha para descontos (responsável)</label><input id="pdv-disc-pw" type="password" className={inputCls} value={discountPassword} onChange={(e) => setDiscountPassword(e.target.value)} autoComplete="off" /></div>
@@ -5810,7 +5914,7 @@ function NovoPedidoTab({ storeId, menu, loading }: { storeId: number; menu: Menu
           </div>
           <p className="mt-3 flex justify-between font-display text-lg font-black"><span>Subtotal</span><span>{fmt(subtotal)}</span></p>
           {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}{msg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{msg}</p>}
-          <button type="submit" disabled={create.isPending} className={`${btnPrimary} mt-3 w-full py-3`}>{create.isPending ? "Criando…" : "Adicionar Itens e Criar Pedido"}</button>
+          <button type="submit" disabled={create.isPending} className={`${btnPrimary} mt-3 w-full py-3`}>{create.isPending ? "Criando…" : "Criar Pedido"}</button>
         </form>
       </div>
       {optItem && <OptionsSheet item={optItem} onClose={() => setOptItem(null)} onAdd={(sel, qty, note) => addWithOptions(optItem, sel, qty, note)} />}

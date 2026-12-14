@@ -168,6 +168,24 @@ await check("PDV cria pedido manual", async () => {
   return `pedido #${d.orderId}`;
 });
 
+await check("PDV: busca cliente preenche endereços salvos, sem duplicar", async () => {
+  const phone = "43977776666";
+  await call("createManualOrder", { storeId, customerName: "Cliente PDV Endereço", customerPhone: phone, paymentMethod: "Pix", orderType: "delivery", neighborhood: "Centro", street: "Rua A", streetNumber: "10", complement: "Casa", email: "pdv@exemplo.com", birthday: "1990-01-01", setDefaultAddress: true, lines: [{ itemId, qty: 1 }] });
+  await call("createManualOrder", { storeId, customerName: "Cliente PDV Endereço", customerPhone: phone, paymentMethod: "Pix", orderType: "delivery", neighborhood: "Jardim", street: "Rua B", streetNumber: "20", lines: [{ itemId, qty: 1 }] });
+  await call("createManualOrder", { storeId, customerName: "Cliente PDV Endereço", customerPhone: phone, paymentMethod: "Pix", orderType: "delivery", neighborhood: "Jardim", street: "Rua B", streetNumber: "20", lines: [{ itemId, qty: 1 }] });
+  const byPhone = await call("searchCustomers", { storeId, query: phone });
+  const c = byPhone.customers?.find((x) => x.phone.replace(/\D/g, "") === phone);
+  if (!c) throw new Error("busca por telefone não achou o cliente");
+  if (c.email !== "pdv@exemplo.com" || c.birthday !== "1990-01-01") throw new Error(`cadastro não preencheu: ${JSON.stringify(c)}`);
+  if (c.addresses?.length !== 2) throw new Error(`esperava 2 endereços salvos, veio ${c.addresses?.length}: ${JSON.stringify(c.addresses)}`);
+  if (!c.addresses.some((a) => a.street === "Rua A" && a.isDefault)) throw new Error("endereço padrão não marcado");
+  const byName = await call("searchCustomers", { storeId, query: "Cliente PDV Endereço" });
+  if (!byName.customers?.some((x) => x.id === c.id)) throw new Error("busca por nome não achou");
+  const list = await call("listCustomers", { storeId });
+  if (!list.customers?.some((x) => x.id === c.id)) throw new Error("cliente fora da lista (total cadastrados)");
+  return `endereços=${c.addresses.length}`;
+});
+
 await check("motoboy: cadastro, login, despacho e entrega", async () => {
   const c = await call("saveCourier", {
     storeId, name: "Motoboy Teste", phone: "43988888888",
