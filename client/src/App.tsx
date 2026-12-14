@@ -49,7 +49,9 @@ Bell,
 BellOff,
 Volume2,
 TrendingUp,
-Phone
+Phone,
+Menu,
+RefreshCw
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -2964,7 +2966,7 @@ function PainelView({
 
       {screen === "inicio" && store && <InicioTab store={store} menu={menu.data} onNavigate={go} onLoja={onLoja} />}
       {screen === "inicio" && !store && <p className="mt-5 text-[var(--dim)]">Carregando sua loja…</p>}
-      {screen === "pedidos" && store && <OrdersTab key={store.id} store={store} onGo={go} />}
+      {screen === "pedidos" && store && <OrdersTab key={store.id} store={store} onGo={go} onBack={() => go("inicio")} />}
       {screen === "pedidos" && !store && <p className="mt-5 text-[var(--dim)]">Carregando pedidos…</p>}
       {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
       {screen === "mesas" && <MesasTab storeId={storeId} onVerPedidos={() => go("pedidos")} onNovo={() => go("pdv")} />}
@@ -3030,7 +3032,7 @@ function ImpressorasTab({ store }: { store: Store }) {
   );
 }
 
-function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => void }) {
+function OrdersTab({ store, onGo, onBack }: { store: Store; onGo: (s: PanelScreen) => void; onBack: () => void }) {
   const storeId = store.id;
   const queryClient = useQueryClient();
   const [textSearch, setTextSearch] = useState("");
@@ -3048,7 +3050,8 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   });
   const customers = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
   const [dayFilter, setDayFilter] = useState<"hoje" | "ontem" | "agendados" | "todos">("hoje");
-  const [view, setView] = useState<"quadro" | "saiu" | "entregue" | "cancelados" | "cozinha">("quadro");
+  const [view, setView] = useState<"quadro" | "recebido" | "aceito" | "pronto" | "saiu" | "entregue" | "cancelados" | "cozinha">("quadro");
+  const [showAcoes, setShowAcoes] = useState(false);
   const [typeFilter, setTypeFilter] = useState<string>("todos");
   const [dispatchDraft, setDispatchDraft] = useState<Record<number, string>>({});
   const couriersQ = useQuery({ queryKey: ["couriers", storeId], queryFn: () => api.listCouriers({ storeId }) });
@@ -3333,9 +3336,15 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
   // Contadores vêm do servidor (todos os pedidos da loja, sem limite da
   // listagem); a conta local é só reserva se a resposta vier sem counts.
   const serverCounts = orders.data?.counts;
+  const totalRecebidos = serverCounts?.novo ?? all.filter((o) => o.status === "novo").length;
+  const totalAceitos = serverCounts?.preparando ?? all.filter((o) => o.status === "preparando").length;
+  const totalProntos = serverCounts?.pronto ?? all.filter((o) => o.status === "pronto").length;
   const totalSaiu = serverCounts?.saiu ?? all.filter((o) => o.status === "saiu").length;
   const totalEntregues = serverCounts?.entregue ?? all.filter((o) => o.status === "entregue").length;
   const totalCancelados = serverCounts ? serverCounts.cancelado + serverCounts.recusado : all.filter((o) => o.status === "cancelado" || o.status === "recusado").length;
+  // "Todos" da referência não conta cancelado/recusado (no print dele:
+  // Todos (0) com Cancelado (1)).
+  const totalTodos = serverCounts ? serverCounts.total - totalCancelados : all.filter((o) => o.status !== "cancelado" && o.status !== "recusado").length;
 
   // Indicadores de HOJE, calculados só dos pedidos reais da loja (sem pedido, sem número).
   const todayOrders = all.filter((o) => dayKeyOf(new Date(o.createdAt)) === todayK);
@@ -3558,61 +3567,164 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     { key: "aceitos", title: "ACEITOS / EM PREPARAÇÃO", headerCls: "bg-[#3b9eff] text-white", orders: colAceitos, empty: "Nada em preparação. Aceite um pedido recebido para ele vir para cá." },
     { key: "prontos", title: "PRONTOS", headerCls: "bg-[#14201b] text-white", orders: colProntos, empty: "Nenhum pedido pronto. Daqui você despacha escolhendo o motoboy — ou sem motoboy, direto." },
   ];
-  const viewList = view === "saiu" ? listSaiu : view === "entregue" ? listEntregues : listCancelados;
-  const viewTitle = view === "saiu" ? "Saiu para entrega" : view === "entregue" ? "Entregues (histórico)" : "Cancelados e recusados";
-  const quickBtn = "inline-flex items-center justify-center gap-2 rounded-xl px-3.5 py-2.5 font-display text-sm font-black text-white";
+  const viewList = view === "recebido" ? colRecebidos : view === "aceito" ? colAceitos : view === "pronto" ? colProntos : view === "saiu" ? listSaiu : view === "entregue" ? listEntregues : listCancelados;
+  const viewTitle = view === "recebido" ? "Recebidos" : view === "aceito" ? "Aceitos / em preparação" : view === "pronto" ? "Prontos" : view === "saiu" ? "Saiu para entrega" : view === "entregue" ? "Entregues (histórico)" : "Cancelados e recusados";
   const acaoBtn = "inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#5b7a8c] px-3 py-2 font-display text-sm font-bold text-white";
-  const dayBtn = (key: typeof dayFilter, label: string) => (
-    <button key={key} type="button" onClick={() => setDayFilter(key)} aria-pressed={dayFilter === key} className={`rounded-xl px-3.5 py-2 font-display text-sm font-bold ${dayFilter === key ? "bg-[#2c3e50] text-white" : "border border-[var(--border)] bg-white text-[var(--dim)]"}`}>{label}</button>
+  // Botões coloridos da referência do Eduardo: tocar num status limpa os
+  // filtros e mostra a lista inteira dele (contador é total da loja, a
+  // lista não pode ficar escondida atrás do filtro de hoje); tocar de novo
+  // volta ao quadro Recebidos → Aceitos → Prontos.
+  const openStatusView = (key: typeof view) => {
+    if (view === key && !searching) { setView("quadro"); return; }
+    setDayFilter("todos"); setTypeFilter("todos"); setTextSearch(""); setDateSearch(""); setView(key);
+  };
+  const refBtn = "flex min-h-[4.25rem] flex-col items-center justify-center gap-0.5 rounded-xl px-1 py-2 text-center font-display text-[13px] font-bold leading-tight shadow-sm transition sm:text-base";
+  const statusBtn = (key: typeof view, label: string, n: number, bg: string, fg = "#ffffff") => (
+    <button key={key} type="button" onClick={() => openStatusView(key)} aria-pressed={view === key && !searching} className={`${refBtn} ${view === key && !searching ? "ring-2 ring-red-600 ring-offset-1" : ""}`} style={{ background: bg, color: fg }}>
+      <span>{label}</span>
+      <span>({n})</span>
+    </button>
   );
-  const countChip = (key: typeof view, label: string, n: number, bg: string) => (
-    <button type="button" onClick={() => { if (view === key && !searching) { setView("quadro"); } else { setDayFilter("todos"); setTypeFilter("todos"); setTextSearch(""); setDateSearch(""); setView(key); } }} aria-pressed={view === key && !searching} className="rounded-xl px-3.5 py-2 font-display text-sm font-black text-white" style={{ background: bg, opacity: view === key || view === "quadro" ? 1 : 0.55 }}>{label} ({n})</button>
+  const dayPill = (key: typeof dayFilter, label: string) => (
+    <button key={key} type="button" onClick={() => { setDayFilter(key); setView("quadro"); }} aria-pressed={dayFilter === key && view === "quadro"} className={`rounded-full px-3 py-1.5 font-display text-xs font-bold ${dayFilter === key && view === "quadro" ? "bg-[#2c3e50] text-white" : "border border-[var(--border)] bg-white text-[var(--dim)]"}`}>{label}</button>
   );
+  const pedidosTitle = dayFilter === "ontem" && view === "quadro" ? "Pedidos de Ontem" : dayFilter === "agendados" && view === "quadro" ? "Pedidos Agendados" : dayFilter === "todos" && view === "quadro" ? "Todos os Pedidos" : "Pedidos de Hoje";
 
   return (
     <section className="mt-5">
-      {/* Topo: loja, status e botões rápidos */}
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="font-display text-2xl font-black leading-tight">{store.name}<span className="block text-sm font-semibold text-[var(--dim)]">{link}</span></h3>
-        <span className={`rounded-full px-3 py-1 text-xs font-bold ${store.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{store.isOpen ? "Aberto" : "Fechado"}</span>
-        {newCount > 0 && <span className="rounded-full bg-[var(--accent)] px-3 py-1 text-sm font-black text-white">{newCount} novo{newCount > 1 ? "s" : ""}</span>}
-        <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : store.deliveryOpen })} className={`rounded-xl px-3.5 py-2 font-display text-sm font-black text-white ${store.isOpen ? "bg-red-600" : "bg-emerald-600"}`}>{store.isOpen ? "Fechar loja" : "Abrir loja"}</button>
-        <span className="ml-auto flex flex-wrap items-center gap-2">
-          <label className="flex items-center gap-2 text-sm font-semibold text-[var(--dim)]"><input type="checkbox" checked={soundOn} onChange={(e) => setOrderSoundOn(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Som alto de pedido novo</label>
-          <button type="button" className={btnGhost} onClick={testOrderSound}><Volume2 size={15} /> Testar som</button>
-        </span>
-      </div>
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button type="button" onClick={() => onGo("pdv")} className={quickBtn} style={{ background: "#dd3b3b" }}><Plus size={17} /> Lançar pedido</button>
-        <button type="button" onClick={() => onGo("caixa")} className={quickBtn} style={{ background: "#2c3e50" }}><Wallet size={17} /> Caixa</button>
-        <button type="button" onClick={() => onGo("cardapio")} className={quickBtn} style={{ background: "#333333" }}><Pencil size={17} /> Cardápio</button>
-        <button type="button" onClick={() => onGo("marketing")} className={quickBtn} style={{ background: "#14b8a6" }}><Megaphone size={17} /> Marketing</button>
-        <button type="button" onClick={() => onGo("relatorios")} className={quickBtn} style={{ background: "#3b9eff" }}><TrendingUp size={17} /> Relatórios</button>
-        <button type="button" onClick={() => setView(view === "cozinha" ? "quadro" : "cozinha")} aria-pressed={view === "cozinha"} className={quickBtn} style={{ background: "#7c3aed" }}><Monitor size={17} /> {view === "cozinha" ? "Voltar ao quadro" : "Tela da Cozinha"}</button>
-        <button type="button" onClick={() => onGo("config")} className={quickBtn} style={{ background: "#808080" }}><Settings size={17} /> Configurações</button>
-      </div>
+      {/* Cabeçalho no layout da referência do Eduardo: Voltar + Aberto! +
+          Ações, título Pedidos de Hoje, botões coloridos, filtro e seletor.
+          O fluxo Recebidos → Aceitos → Prontos → Saiu → Entregues e os
+          contadores totais continuam os mesmos por baixo. */}
+      <div className="rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-3 shadow-sm sm:p-4">
+        <div className="flex items-center gap-2">
+          <button type="button" onClick={onBack} className="inline-flex items-center gap-0.5 font-display text-base font-bold text-[var(--dim)]">
+            <ChevronLeft size={20} /> Voltar
+          </button>
+          <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : store.deliveryOpen })} title={store.isOpen ? "Loja aberta — toque para fechar" : "Loja fechada — toque para abrir"} className={`rounded-lg px-3 py-1.5 font-display text-base font-black text-white disabled:opacity-50 ${store.isOpen ? "bg-emerald-500" : "bg-red-600"}`}>
+            {store.isOpen ? "Aberto!" : "Fechado!"}
+          </button>
+          {newCount > 0 && <span className="rounded-full bg-[var(--accent)] px-2.5 py-1 text-xs font-black text-white">{newCount} novo{newCount > 1 ? "s" : ""}</span>}
+          <span className="ml-auto flex items-center gap-1">
+            <button type="button" aria-expanded={showAcoes} onClick={() => setShowAcoes(!showAcoes)} className="inline-flex items-center gap-1 px-1 py-1 font-display text-base font-bold text-[var(--dim)]">
+              Ações <ChevronDown size={18} className={showAcoes ? "rotate-180" : ""} />
+            </button>
+            <button type="button" aria-label="Abrir ações dos pedidos" aria-expanded={showAcoes} onClick={() => setShowAcoes(!showAcoes)} className="p-1 text-[var(--dim)]">
+              <Menu size={24} />
+            </button>
+          </span>
+        </div>
 
-      {view !== "cozinha" && (<>
-      {/* Ações + indicadores reais */}
-      <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3">
-        <p className="text-center font-display text-sm font-black uppercase tracking-wide text-[var(--dim)]">Ações</p>
-        <div className="mt-2 flex flex-wrap justify-center gap-2">
-          <button type="button" onClick={() => onGo("disparos")} className={acaoBtn}><MessageCircle size={16} /> Mensagem</button>
-          {store.address.trim()
-            ? <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(store.address)}`} target="_blank" rel="noreferrer" className={acaoBtn}><MapPin size={16} /> Mapa</a>
-            : <button type="button" disabled title="Cadastre o endereço da loja em Configurações para abrir o mapa" className={acaoBtn + " opacity-50"}><MapPin size={16} /> Mapa</button>}
-          <button type="button" onClick={() => onGo("fechar")} className={acaoBtn}><PauseCircle size={16} /> Pausar loja</button>
-          <button type="button" onClick={() => onGo("config")} className={acaoBtn}><LayoutDashboard size={16} /> Dados da loja</button>
-          <button type="button" onClick={() => setShowQr(true)} className={acaoBtn}><QrCode size={16} /> QR Code</button>
-          <button type="button" onClick={() => onGo("mesas")} className={acaoBtn}><LayoutDashboard size={16} /> Mesas/Comandas</button>
+        <h3 className="mt-2 flex items-center justify-center gap-2 text-center font-display text-2xl font-black">
+          <button type="button" aria-label="Atualizar pedidos" title="Atualizar pedidos" onClick={() => void orders.refetch()} className="text-sky-600">
+            <RefreshCw size={22} className={orders.isFetching ? "animate-spin" : ""} />
+          </button>
+          {pedidosTitle}
+        </h3>
+        <p className="mt-0.5 text-center text-xs font-semibold text-[var(--dim)]">{store.name} · {link}</p>
+
+        {showAcoes && (
+          <div className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3">
+            <div className="flex flex-wrap justify-center gap-2">
+              <button type="button" onClick={() => onGo("disparos")} className={acaoBtn}><MessageCircle size={16} /> Mensagem</button>
+              {store.address.trim()
+                ? <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(store.address)}`} target="_blank" rel="noreferrer" className={acaoBtn}><MapPin size={16} /> Mapa</a>
+                : <button type="button" disabled title="Cadastre o endereço da loja em Configurações para abrir o mapa" className={acaoBtn + " opacity-50"}><MapPin size={16} /> Mapa</button>}
+              <button type="button" onClick={() => onGo("fechar")} className={acaoBtn}><PauseCircle size={16} /> Pausar loja</button>
+              <button type="button" onClick={() => onGo("config")} className={acaoBtn}><LayoutDashboard size={16} /> Dados da loja</button>
+              <button type="button" onClick={() => setShowQr(true)} className={acaoBtn}><QrCode size={16} /> QR Code</button>
+              <button type="button" onClick={() => onGo("caixa")} className={acaoBtn}><Wallet size={16} /> Caixa</button>
+              <button type="button" onClick={() => onGo("cardapio")} className={acaoBtn}><Pencil size={16} /> Cardápio</button>
+              <button type="button" onClick={() => onGo("marketing")} className={acaoBtn}><Megaphone size={16} /> Marketing</button>
+              <button type="button" onClick={() => onGo("relatorios")} className={acaoBtn}><TrendingUp size={16} /> Relatórios</button>
+              <button type="button" aria-pressed={view === "cozinha"} onClick={() => setView(view === "cozinha" ? "quadro" : "cozinha")} className={acaoBtn}><Monitor size={16} /> {view === "cozinha" ? "Voltar ao quadro" : "Tela da Cozinha"}</button>
+              <button type="button" onClick={() => onGo("config")} className={acaoBtn}><Settings size={16} /> Configurações</button>
+              <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : store.deliveryOpen })} className={acaoBtn}><Power size={16} /> {store.isOpen ? "Fechar loja" : "Abrir loja"}</button>
+            </div>
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-3">
+              <label className="flex items-center gap-2 text-sm font-semibold text-[var(--dim)]"><input type="checkbox" checked={soundOn} onChange={(e) => setOrderSoundOn(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Som alto de pedido novo</label>
+              <button type="button" className={btnGhost} onClick={testOrderSound}><Volume2 size={15} /> Testar som</button>
+            </div>
+          </div>
+        )}
+
+        {/* Primeira fileira da referência */}
+        <div className="mt-3 grid grid-cols-4 gap-2" role="group" aria-label="Ações rápidas de pedidos">
+          <button type="button" onClick={() => onGo("pdv")} className={`${refBtn} text-white`} style={{ background: "#e23b3b" }}>
+            <span>Lançar</span>
+            <span>Pedido</span>
+          </button>
+          <button type="button" onClick={() => onGo("mesas")} className={`${refBtn} text-white`} style={{ background: "#6b7280" }}>
+            <span>Ver Mesas /</span>
+            <span>Comandas</span>
+          </button>
+          <button type="button" onClick={() => { setDayFilter("agendados"); setTypeFilter("todos"); setTextSearch(""); setDateSearch(""); setView("quadro"); }} aria-pressed={dayFilter === "agendados" && view === "quadro"} className={`${refBtn} text-white ${dayFilter === "agendados" && view === "quadro" ? "ring-2 ring-red-600 ring-offset-1" : ""}`} style={{ background: "#f59e0b" }}>
+            <span>Agendados</span>
+            <span>({scheduledCount})</span>
+          </button>
+          <button type="button" onClick={() => openStatusView("cancelados")} aria-pressed={view === "cancelados" && !searching} className={`${refBtn} text-white ${view === "cancelados" && !searching ? "ring-2 ring-red-600 ring-offset-1" : ""}`} style={{ background: "#f08080" }}>
+            <span>Cancelado</span>
+            <span>({totalCancelados})</span>
+          </button>
         </div>
-        <div className="mt-3 grid grid-cols-2 gap-2 text-sm lg:grid-cols-4">
-          <p>Média de entrega (hoje): <strong>{avgDeliveryMin !== null ? `${avgDeliveryMin} min` : "—"}</strong></p>
-          <p>Média de preparo (hoje): <strong>{avgPrepMin !== null ? `${avgPrepMin} min` : "—"}</strong></p>
-          {store.optionalFeatures.lateOrderAlert && <p className={lateCount > 0 ? "font-bold text-red-600" : ""}>Pedidos atrasados: <strong>{lateCount}</strong></p>}
-          <p>Estimativas da loja: <strong>delivery {store.deliveryTimeMin} min · retirada {store.prepTimeMin} min</strong></p>
+
+        {/* Segunda fileira: status com contadores totais da loja */}
+        <div className="mt-2 grid grid-cols-5 gap-2" role="group" aria-label="Pedidos por status">
+          <button type="button" onClick={() => { setDayFilter("hoje"); setTypeFilter("todos"); setTextSearch(""); setDateSearch(""); setView("quadro"); }} aria-pressed={view === "quadro" && !searching} className={`${refBtn} text-white ${view === "quadro" && !searching ? "ring-2 ring-red-600 ring-offset-1" : ""}`} style={{ background: "#9ca3af" }}>
+            <span>Todos</span>
+            <span>({totalTodos})</span>
+          </button>
+          {statusBtn("recebido", "Recebido", totalRecebidos, "#f7c948", "#14201b")}
+          {statusBtn("aceito", "Aceito", totalAceitos, "#3b9eff")}
+          {statusBtn("pronto", "Pronto", totalProntos, "#22c55e")}
+          {statusBtn("entregue", "Entregue", totalEntregues, "#9333a6")}
         </div>
-        {(avgDeliveryMin === null || avgPrepMin === null) && <p className="mt-1 text-xs text-[var(--dim)]">As médias são calculadas dos pedidos reais de hoje e aparecem quando houver pedido pronto/entregue — nenhum número é inventado.</p>}
+
+        {/* Período + Saiu (o fluxo continua: Pronto → Saiu → Entregue) */}
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5" role="group" aria-label="Período dos pedidos">
+          {dayPill("hoje", "Pedidos hoje")}
+          {dayPill("ontem", "Pedidos ontem")}
+          {dayPill("todos", "Todos os pedidos")}
+          <button type="button" onClick={() => openStatusView("saiu")} aria-pressed={view === "saiu" && !searching} className={`ml-auto rounded-full px-3 py-1.5 font-display text-xs font-black text-white ${view === "saiu" && !searching ? "ring-2 ring-red-600 ring-offset-1" : ""}`} style={{ background: "#0284c7" }}>
+            Saiu para entrega ({totalSaiu})
+          </button>
+        </div>
+
+        <div className="mt-2.5">
+          <label htmlFor="ord-search" className="sr-only">Filtrar por nome ou ID</label>
+          <input id="ord-search" className={inputCls} value={textSearch} onChange={(e) => setTextSearch(e.target.value)} placeholder="Filtrar por nome ou ID" />
+        </div>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <div>
+            <label htmlFor="ord-type" className="sr-only">Tipo de pedido</label>
+            <select id="ord-type" className={inputCls} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
+              <option value="todos">Todos pedidos</option>
+              <option value="delivery">Delivery</option>
+              <option value="retirada">Retirada</option>
+              <option value="express">Express</option>
+              <option value="mesa">Mesa</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="ord-date" className="sr-only">Buscar por data (últimos 30 dias)</label>
+            <input id="ord-date" type="date" className={inputCls} value={dateSearch} onChange={(e) => setDateSearch(e.target.value)} />
+          </div>
+        </div>
+        {searching && (
+          <p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-semibold">
+            Buscando nos pedidos dos últimos 30 dias{dateSearch ? ` do dia ${new Date(`${dateSearch}T00:00:00`).toLocaleDateString("pt-BR")}` : ""}{textSearch.trim() ? ` por “${textSearch.trim()}”` : ""}.
+            <button type="button" onClick={() => { setTextSearch(""); setDateSearch(""); }} className="rounded-lg border border-[var(--border)] bg-white px-2.5 py-1 text-xs font-black">Limpar busca</button>
+          </p>
+        )}
+
+        {/* Indicadores reais de hoje */}
+        <div className="mt-3 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--dim)]">
+          <span>Média de entrega (hoje): <strong className="text-[var(--text)]">{avgDeliveryMin !== null ? `${avgDeliveryMin} min` : "—"}</strong></span>
+          <span>Média de preparo (hoje): <strong className="text-[var(--text)]">{avgPrepMin !== null ? `${avgPrepMin} min` : "—"}</strong></span>
+          {store.optionalFeatures.lateOrderAlert && <span className={lateCount > 0 ? "font-bold text-red-600" : ""}>Pedidos atrasados: <strong>{lateCount}</strong></span>}
+          <span>Estimativas da loja: <strong className="text-[var(--text)]">delivery {store.deliveryTimeMin} min · retirada {store.prepTimeMin} min</strong></span>
+        </div>
+        <p className="mt-1.5 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar tira do quadro e soma em Saiu; confirmada a entrega, fica só em Entregues. Os contadores dos botões são o total da loja, sem filtro de dia — toque num status para ver a lista dele, toque de novo para voltar ao quadro. Pedido finalizado fica nesta tela por 30 dias; depois sai da listagem (arquivado, sem apagar os relatórios).</p>
       </div>
 
       {newAlert && (
@@ -3622,36 +3734,6 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <span className="text-sm text-[var(--dim)]">O som alto repete até aceitar ou recusar. A lista atualiza sozinha a cada poucos segundos. Notificação push fora do app ainda não está conectada.</span>
         </div>
       )}
-
-      {/* Filtros */}
-      <div className="mt-4 flex flex-wrap gap-2" role="group" aria-label="Período dos pedidos">
-        {dayBtn("hoje", "Pedidos hoje")}
-        {dayBtn("ontem", "Pedidos ontem")}
-        {dayBtn("agendados", `Agendados (${scheduledCount})`)}
-        {dayBtn("todos", "Todos os pedidos")}
-      </div>
-      <div className="mt-2 grid gap-2 sm:grid-cols-3">
-        <div><label htmlFor="ord-search" className={labelCls}>Buscar por nº / nome (últimos 30 dias)</label><input id="ord-search" className={inputCls} value={textSearch} onChange={(e) => setTextSearch(e.target.value)} placeholder="Nº do pedido ou nome do cliente" /></div>
-        <div><label htmlFor="ord-date" className={labelCls}>Buscar por data</label><input id="ord-date" type="date" className={inputCls} value={dateSearch} onChange={(e) => setDateSearch(e.target.value)} /></div>
-        <div><label htmlFor="ord-type" className={labelCls}>Tipo de pedido</label><select id="ord-type" className={inputCls} value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}><option value="todos">Todos os pedidos</option><option value="delivery">Delivery</option><option value="retirada">Retirada</option><option value="express">Express</option><option value="mesa">Mesa</option></select></div>
-      </div>
-      {searching && (
-        <p className="mt-2 flex flex-wrap items-center gap-2 text-sm font-semibold">
-          Buscando nos pedidos dos últimos 30 dias{dateSearch ? ` do dia ${new Date(`${dateSearch}T00:00:00`).toLocaleDateString("pt-BR")}` : ""}{textSearch.trim() ? ` por “${textSearch.trim()}”` : ""}.
-          <button type="button" onClick={() => { setTextSearch(""); setDateSearch(""); }} className="rounded-lg border border-[var(--border)] bg-white px-2.5 py-1 text-xs font-black">Limpar busca</button>
-        </p>
-      )}
-      <div className="mt-3 flex flex-wrap items-center gap-2" aria-label="Contadores de pedidos">
-        <span className="font-display text-sm font-black">Recebidos ({colRecebidos.length}) · Aceitos ({colAceitos.length}) · Prontos ({colProntos.length})</span>
-        <span className="flex flex-wrap gap-2 sm:ml-auto">
-          {countChip("saiu", "Saiu", totalSaiu, "#3b9eff")}
-          {countChip("entregue", "Entregues", totalEntregues, "#9333a6")}
-          {countChip("cancelados", "Cancelados", totalCancelados, "#e05656")}
-        </span>
-      </div>
-      <p className="mt-1 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar para o motoboy tira do quadro e soma em Saiu; quando o motoboy confirma a entrega, sai dos pedidos em andamento e fica só em Entregues. Os contadores Saiu, Entregues e Cancelados são o total da loja, sem filtro de dia. Pedido finalizado fica nesta tela por 30 dias; depois sai da listagem (arquivado, sem apagar os relatórios). Toque num contador para ver a lista dele; toque de novo para voltar ao quadro.</p>
-
-      </>)}
 
       {error && <p role="alert" className="mt-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
       {orders.isError && (
@@ -3722,7 +3804,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
       {!orders.isPending && !searching && view !== "quadro" && view !== "cozinha" && (
         <div className="mt-4">
           <h4 className="font-display text-lg font-black">{viewTitle} ({viewList.length})</h4>
-          {viewList.length === 0 && <p className="mt-3 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido aqui neste filtro.</p>}
+          {viewList.length === 0 && <p className="mt-3 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">{view === "recebido" ? "Nenhum pedido recebido." : "Nenhum pedido aqui neste filtro."}</p>}
           <div className="mt-3 space-y-3">{viewList.map((o) => renderCard(o))}</div>
         </div>
       )}
