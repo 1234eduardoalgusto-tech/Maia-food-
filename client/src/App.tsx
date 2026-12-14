@@ -6963,8 +6963,8 @@ function ItemForm({
       setPhotoNotice({
         slot,
         text: kind === "camera"
-          ? "A câmera não abriu neste aparelho. Não precisa dela: escolha a foto na Biblioteca de Fotos da Loja, logo acima dos botões azuis — toque na foto e ela entra neste item na hora."
-          : "A galeria não abriu neste aparelho. Não precisa dela: escolha a foto na Biblioteca de Fotos da Loja, logo acima dos botões azuis — toque na foto e ela entra neste item na hora.",
+          ? "A câmera não abriu aqui. Se você abriu o MaiaFood dentro de outro aplicativo, abra maiafood.com.br no Chrome (Android/PC) ou no Safari (iPhone), entre na sua loja e tente de novo. Se já tiver foto salva, ela também está na Biblioteca de Fotos da Loja, logo acima."
+          : "A galeria não abriu aqui. Se você abriu o MaiaFood dentro de outro aplicativo, abra maiafood.com.br no Chrome (Android/PC) ou no Safari (iPhone), entre na sua loja e toque em Foto da Galeria de novo. Se já tiver foto salva, ela também está na Biblioteca de Fotos da Loja, logo acima.",
         isError: true,
       });
     }, 6000);
@@ -7007,6 +7007,23 @@ function ItemForm({
       URL.revokeObjectURL(previewUrl);
       setUploadingSlot(null);
     }
+  };
+
+  // Escolher várias fotos de uma vez na galeria: preenche este espaço e os
+  // próximos espaços livres do item (até 5 fotos), enviando uma por uma.
+  const onFiles = async (slot: number, files: File[]) => {
+    const chosen = files.slice(0, 5);
+    if (chosen.length === 0) return;
+    if (chosen.length === 1) { await onFile(slot, chosen[0]); return; }
+    const targets: number[] = [];
+    for (let i = slot; i < 5 && targets.length < chosen.length; i++) targets.push(i);
+    for (let i = 0; i < 5 && targets.length < chosen.length; i++) if (!targets.includes(i)) targets.push(i);
+    let sent = 0;
+    for (let i = 0; i < targets.length; i++) {
+      await onFile(targets[i]!, chosen[i]);
+      sent++;
+    }
+    setPhotoNotice({ slot, text: `${sent} fotos escolhidas da sua galeria e enviadas para este item. É só terminar e tocar em ${initial ? "Atualizar Item" : "Criar Item"}.`, isError: false });
   };
 
   const BANK: { key: string; label: string }[] = [
@@ -7078,7 +7095,7 @@ function ItemForm({
             </div>
           ) : libraryPhotos.length === 0 ? (
             <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold leading-snug text-emerald-800">
-              Sua biblioteca ainda está vazia. As fotos que você já usou em itens e as fotos enviadas para a loja vão ficar salvas aqui para escolher com um toque. Por enquanto, use o Foto do Banco de Imagens aqui embaixo — depois de salvar o item, a foto fica na biblioteca.
+              Sua biblioteca ainda está vazia. Toque em Foto da Galeria aqui embaixo e escolha a foto do seu lanche — depois de enviar, ela fica salva aqui para usar de novo com um toque.
             </p>
           ) : (
             <>
@@ -7116,26 +7133,25 @@ function ItemForm({
           <p role={photoNotice.isError ? "alert" : "status"} className={`mt-2 rounded-xl px-3 py-2.5 text-sm font-semibold ${photoNotice.isError ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-800"}`}>{photoNotice.text}</p>
         )}
         <div className="mt-2 grid gap-2">
-          {/* O botão INTEIRO é o campo de foto VISÍVEL do aparelho (azul, do
-              tamanho do botão, nada escondido nem transparente): qualquer
-              toque nele cai direto no campo e abre a galeria/câmera do
-              celular para o lojista escolher a foto do lanche dele. O texto
-              por cima não recebe toque (pointer-events-none) e nenhum código
-              mexe na tela no clique antes de o seletor abrir. */}
-          <div className="relative overflow-hidden rounded-xl bg-blue-500">
-            <input type="file" accept="image/*" className="photo-file-input absolute inset-0 h-full w-full cursor-pointer" aria-label={`Foto da galeria — ${title}`} onClick={() => startPhotoPicker(slot, "galeria")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void onFile(slot, f); }} />
-            <div className="pointer-events-none relative px-4 py-4 text-center">
+          {/* O campo de foto do aparelho cobre o botão inteiro e fica POR
+              CIMA do texto (z-10): o toque cai direto nele, sem camada no
+              meio — era a camada de texto sobre o campo que fazia alguns
+              celulares/PCs não abrirem a galeria. O label em volta também
+              ativa o campo, como segundo caminho do mesmo toque. */}
+          <label className="relative block overflow-hidden rounded-xl bg-blue-500">
+            <span className="block px-4 py-4 text-center">
               <span className="block font-display text-lg font-bold text-white">{uploadingSlot === slot ? "Enviando a foto…" : "Foto da Galeria"}</span>
-              <span className="mt-0.5 block text-xs font-semibold text-blue-100">Toque aqui para escolher a foto do seu lanche na galeria do celular</span>
-            </div>
-          </div>
-          <div className="relative overflow-hidden rounded-xl bg-blue-500">
-            <input type="file" accept="image/*" capture="environment" className="photo-file-input absolute inset-0 h-full w-full cursor-pointer" aria-label={`Tirar foto — ${title}`} onClick={() => startPhotoPicker(slot, "camera")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void onFile(slot, f); }} />
-            <div className="pointer-events-none relative px-4 py-4 text-center">
+              <span className="mt-0.5 block text-xs font-semibold text-blue-100">Toque aqui para escolher a foto do seu lanche na galeria do celular ou do PC — pode escolher várias de uma vez</span>
+            </span>
+            <input type="file" accept="image/*,.heic,.heif" multiple className="photo-file-input absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0" aria-label={`Foto da galeria — ${title}`} onClick={() => startPhotoPicker(slot, "galeria")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const files = e.target.files ? Array.from(e.target.files) : []; e.target.value = ""; void onFiles(slot, files); }} />
+          </label>
+          <label className="relative block overflow-hidden rounded-xl bg-blue-500">
+            <span className="block px-4 py-4 text-center">
               <span className="block font-display text-lg font-bold text-white">{uploadingSlot === slot ? "Enviando a foto…" : "Tirar Foto"}</span>
               <span className="mt-0.5 block text-xs font-semibold text-blue-100">Toque aqui para abrir a câmera do celular</span>
-            </div>
-          </div>
+            </span>
+            <input type="file" accept="image/*,.heic,.heif" capture="environment" className="photo-file-input absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0" aria-label={`Tirar foto — ${title}`} onClick={() => startPhotoPicker(slot, "camera")} ref={(el) => { if (el && !el.dataset.cancelWired) { el.dataset.cancelWired = "1"; el.addEventListener("cancel", () => cancelPhotoPicker(slot)); } }} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; void onFile(slot, f); }} />
+          </label>
           <label className="block">
             <span className="sr-only">Foto do Banco de Imagens — {title}</span>
             <select aria-label={`Foto do Banco de Imagens — ${title}`} className="w-full rounded-xl bg-blue-500 px-4 py-2.5 text-center font-display font-bold text-white" value="" onChange={(e) => { const k = e.target.value; if (k) setPhotos((prev) => prev.map((x, i) => (i === slot ? { key: k, url: DEMO_IMAGES[k] ?? null } : x))); }}>

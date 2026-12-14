@@ -94,14 +94,15 @@
   #comanda-print[data-paper="80"] { width: 80mm; }
 }
 
-/* Campo de foto do item: o campo do aparelho é o botão inteiro, visível e
-   azul; só o texto nativo dele ("Escolher arquivo / Nenhum arquivo
-   escolhido") fica invisível, porque o texto do botão vai por cima. */
+/* Campo de foto do item: cobre o botão inteiro, por cima do texto, com
+   opacity-0 no próprio campo. NÃO esconder o botão nativo dele
+   (::file-selector-button): em alguns navegadores isso encolhe/desativa a
+   área de toque e a galeria não abre. */
 .photo-file-input {
-  color: transparent;
-  background: #2f7df6;
   border: 0;
-}
-.photo-file-input::file-selector-button {
-  display: none;
+  margin: 0;
+  padding: 0;
+  font-size: 16px;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
