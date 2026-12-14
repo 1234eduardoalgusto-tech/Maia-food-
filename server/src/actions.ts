@@ -1186,6 +1186,145 @@ async function requireStore(db: Db, storeId: number) {
   return store;
 }
 
+
+/* -------- Agente local de impressão (Windows) + fila de comandas --------
+   A impressora Bluetooth antiga (SPP) só pareia no sistema do PC e aparece
+   como porta COM; o navegador não fala esse Bluetooth. O agente
+   MaiaFood Impressora (pasta maiafood-impressora) roda no PC da loja,
+   pareia com um código curto gerado no painel (15 min, uso único), busca
+   as comandas desta fila, imprime via COM ou impressora instalada no
+   Windows e confirma. O servidor guarda só o HASH do token do agente e
+   do código de pareamento — o valor de verdade só aparece uma vez. */
+export const PRINT_PAIRING_MINUTES = 15;
+const PRINT_JOB_STALE_MS = 2 * 60 * 1000;
+
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return toHex(new Uint8Array(digest));
+}
+function normalizePairingCode(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+async function pairingCodeHash(code: string): Promise<string> {
+  return sha256Hex(`maia-food-impressora-codigo:${normalizePairingCode(code)}`);
+}
+async function printAgentTokenHash(token: string): Promise<string> {
+  return sha256Hex(`maia-food-impressora-agente:${token.trim()}`);
+}
+function newPairingCode(): string {
+  // Sem 0/O e 1/I/L para não confundir na hora de digitar no PC.
+  const alphabet = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  const chars = [...bytes].map((b) => alphabet[b % alphabet.length]);
+  return `${chars.slice(0, 4).join("")}-${chars.slice(4).join("")}`;
+}
+
+const ORDER_STATUS_LABEL_SERVER: Record<string, string> = {
+  novo: "Recebido", preparando: "Em preparação", pronto: "Pronto",
+  saiu: "Saiu para entrega", entregue: "Entregue", cancelado: "Cancelado", recusado: "Recusado",
+};
+function fmtPhoneServer(raw: string): string {
+  const d = raw.replace(/\D/g, "");
+  const local = d.startsWith("55") && d.length > 11 ? d.slice(2) : d;
+  if (local.length === 11) return `(${local.slice(0, 2)}) ${local.slice(2, 7)}-${local.slice(7)}`;
+  if (local.length === 10) return `(${local.slice(0, 2)}) ${local.slice(2, 6)}-${local.slice(6)}`;
+  return raw;
+}
+
+/** Texto da comanda montado no servidor (mesmo conteúdo da comanda completa
+ *  do painel) — é o que o agente local imprime, sem depender de tela aberta. */
+export function buildReceiptTextServer(
+  store: typeof schema.stores.$inferSelect,
+  order: typeof schema.orders.$inferSelect,
+  lines: (typeof schema.orderItems.$inferSelect)[],
+): string {
+  const out: string[] = [];
+  out.push(store.name.toUpperCase());
+  const feat = optionalFeaturesOf(store);
+  if (feat.printPhoneTaxId && (store.whatsapp || store.taxId)) {
+    out.push([store.whatsapp ? `Tel: ${fmtPhoneServer(store.whatsapp)}` : "", store.taxId ? `CNPJ/CPF: ${store.taxId}` : ""].filter(Boolean).join(" · "));
+  }
+  if (order.pickupCode) out.push(`Senha do pedido: ${order.pickupCode}`);
+  out.push(`PEDIDO #${order.id} — ${ORDER_STATUS_LABEL_SERVER[order.status] ?? order.status}`);
+  out.push(order.createdAt.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }));
+  out.push(`Tipo: ${order.orderType === "delivery" ? "Delivery" : order.orderType === "retirada" ? "Retirada" : order.orderType === "express" ? "Express" : "Mesa"}`);
+  out.push(`Cliente: ${order.customerName}`);
+  if (order.customerPhone) out.push(`Telefone: ${fmtPhoneServer(order.customerPhone)}`);
+  if (order.address) out.push(`Endereço: ${order.address}`);
+  if (order.customerCpf) out.push(`CPF: ${order.customerCpf}`);
+  out.push("--------------------------------");
+  for (const l of lines) {
+    out.push(`${l.qty}x ${l.itemName} — ${fmtBRLServer(l.qty * l.unitPriceCents)}`);
+    if (l.optionsText) out.push(`   ${l.optionsText}`);
+    if (l.note) out.push(`   Obs: ${l.note}`);
+  }
+  out.push("--------------------------------");
+  out.push(`Subtotal: ${fmtBRLServer(order.subtotalCents)}`);
+  out.push(order.deliveryFeeCents > 0 ? `Entrega: ${fmtBRLServer(order.deliveryFeeCents)}` : "Entrega: Grátis");
+  if (order.discountCents > 0) out.push(`Desconto: -${fmtBRLServer(order.discountCents)}`);
+  if (order.serviceFeeCents > 0) out.push(`Taxa de serviço: ${fmtBRLServer(order.serviceFeeCents)}`);
+  if (order.surchargeCents > 0) out.push(`Adicional noturno: ${fmtBRLServer(order.surchargeCents)}`);
+  out.push(`TOTAL: ${fmtBRLServer(order.totalCents)}`);
+  out.push(`Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`);
+  if (order.changeForCents != null && order.changeForCents > 0) out.push(`Troco para: ${fmtBRLServer(order.changeForCents)}`);
+  if (order.courier) out.push(`Motoboy: ${order.courier}`);
+  if (order.couponCode) out.push(`Cupom: ${order.couponCode}`);
+  if (order.notes) out.push(`Observações: ${order.notes}`);
+  if (order.scheduledAt) out.push(`Agendado para: ${order.scheduledAt}`);
+  return out.join("\n");
+}
+
+async function hasActivePrintAgent(db: Db, storeId: number): Promise<boolean> {
+  const rows = await db.select({ id: schema.printAgents.id }).from(schema.printAgents)
+    .where(and(eq(schema.printAgents.storeId, storeId), eq(schema.printAgents.active, true)));
+  return rows.length > 0;
+}
+
+/**
+ * Coloca a comanda do pedido na fila do agente. Automática (pedido novo) só
+ * entra com impressão automática ligada E agente já pareado — sem agente,
+ * nada fica acumulado para imprimir comanda velha quando parear um dia.
+ * dedupeKey garante um trabalho automático por pedido, mesmo se a criação
+ * for chamada duas vezes. Falha aqui nunca derruba o pedido.
+ */
+export async function enqueueOrderPrintJob(
+  db: Db,
+  store: typeof schema.stores.$inferSelect,
+  order: typeof schema.orders.$inferSelect,
+  lines: (typeof schema.orderItems.$inferSelect)[],
+  kind: "pedido" | "manual" = "pedido",
+): Promise<number | null> {
+  try {
+    if (kind === "pedido" && (!store.autoPrint || !(await hasActivePrintAgent(db, store.id)))) return null;
+    const [job] = await db.insert(schema.printJobs).values({
+      storeId: store.id,
+      orderId: order.id,
+      kind,
+      title: `Pedido #${order.id} — ${order.customerName}`,
+      receiptText: buildReceiptTextServer(store, order, lines),
+      dedupeKey: kind === "pedido" ? `pedido:${order.id}` : null,
+    }).onConflictDoNothing().returning();
+    return job?.id ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function requirePrintAgent(db: Db, token: string) {
+  const clean = token.trim();
+  if (!clean) throw new Error("Agente de impressão sem código de acesso. Pareie de novo pelo painel (Impressoras → Agente no PC).");
+  const hash = await printAgentTokenHash(clean);
+  const rows = await db.select().from(schema.printAgents).where(eq(schema.printAgents.active, true));
+  const agent = rows.find((a) => sameHash(hash, a.tokenHash));
+  if (!agent) throw new Error("Agente de impressão não reconhecido ou revogado. Gere um código novo no painel (Impressoras → Agente no PC) e pareie de novo.");
+  return agent;
+}
+async function touchPrintAgent(db: Db, agentId: number, printerLabel = "") {
+  await db.update(schema.printAgents)
+    .set({ lastSeenAt: new Date(), ...(printerLabel.trim() ? { printerLabel: printerLabel.trim().slice(0, 120) } : {}) })
+    .where(eq(schema.printAgents.id, agentId)).catch(() => undefined);
+}
+
 /**
  * Registra uma foto na Biblioteca de Fotos da Loja (sem duplicar). É o que
  * permite escolher a foto do lanche tocando nela dentro do MaiaFood, sem
@@ -1765,6 +1904,8 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   await deductIngredients(db, ingredientNeeds);
   if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
   if (cashbackCustomer && cashbackUsed > 0) await db.update(schema.customers).set({ cashbackCents: cashbackCustomer.cashbackCents - cashbackUsed }).where(eq(schema.customers.id, cashbackCustomer.id));
+  // Comanda automática na fila do agente local (PC da loja), se houver.
+  await enqueueOrderPrintJob(db, store, order, lineRows.map((r) => ({ ...r, id: 0, orderId: order.id })) as (typeof schema.orderItems.$inferSelect)[]);
   return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount + cashbackUsed, pickupCode };
 }
 
@@ -4164,6 +4305,8 @@ export const Actions = {
           }
         }
       }
+      // Comanda automática na fila do agente local (PC da loja), se houver.
+      await enqueueOrderPrintJob(db, store, order, lineRows.map((r) => ({ ...r, id: 0, orderId: order.id })) as (typeof schema.orderItems.$inferSelect)[]);
       ctx.invalidateQueries();
       return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount };
     },
@@ -6770,6 +6913,284 @@ export const Actions = {
           };
         }),
       };
+    },
+  }),
+
+  // ---- Agente local de impressão (PC da loja) + fila de comandas ----
+  createPrintPairingCode: defineAction({
+    description: "Gera o código curto (15 minutos, uso único) para parear o agente MaiaFood Impressora instalado no PC da loja. O código aparece uma vez no painel e é digitado no programa do PC.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ code: z.string(), expiresAt: z.string(), minutes: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const code = newPairingCode();
+      const expiresAt = new Date(Date.now() + PRINT_PAIRING_MINUTES * 60 * 1000);
+      await db.insert(schema.printPairingCodes).values({
+        storeId: args.storeId,
+        codeHash: await pairingCodeHash(code),
+        expiresAt,
+      });
+      return { code, expiresAt: expiresAt.toISOString(), minutes: PRINT_PAIRING_MINUTES };
+    },
+  }),
+
+  pairPrintAgent: defineAction({
+    description: "Pareia o agente de impressão do PC usando o código gerado no painel. Devolve o token do agente uma única vez; o servidor guarda só o hash.",
+    request: z.object({
+      code: z.string().trim().min(4).max(30),
+      agentName: z.string().trim().max(80).default("PC da loja"),
+      printerLabel: z.string().trim().max(120).default(""),
+    }),
+    response: z.object({ token: z.string(), agentId: z.number(), storeId: z.number(), storeName: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const hash = await pairingCodeHash(args.code);
+      const codes = await db.select().from(schema.printPairingCodes).orderBy(desc(schema.printPairingCodes.id));
+      const found = codes.find((c) => sameHash(hash, c.codeHash));
+      if (!found || found.usedAt || found.expiresAt.getTime() < Date.now()) {
+        throw new Error("Código de pareamento inválido ou vencido. Gere um código novo no painel (Impressoras → Agente no PC) e tente de novo.");
+      }
+      const store = await requireStore(db, found.storeId);
+      const token = newSessionToken();
+      const [agent] = await db.insert(schema.printAgents).values({
+        storeId: store.id,
+        name: args.agentName.trim() || "PC da loja",
+        tokenHash: await printAgentTokenHash(token),
+        printerLabel: args.printerLabel.trim(),
+        lastSeenAt: new Date(),
+      }).returning();
+      if (!agent) throw new Error("Não foi possível parear o agente de impressão.");
+      await db.update(schema.printPairingCodes).set({ usedAt: new Date() }).where(eq(schema.printPairingCodes.id, found.id));
+      ctx.invalidateQueries();
+      return { token, agentId: agent.id, storeId: store.id, storeName: store.name };
+    },
+  }),
+
+  getPrintAgentStatus: defineAction({
+    description: "Estado do agente de impressão da loja para o painel: agentes pareados (online = sinal nos últimos 30s), comandas aguardando/com erro e últimas comandas da fila.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      agents: z.array(z.object({ id: z.number(), name: z.string(), printerLabel: z.string(), online: z.boolean(), lastSeenAt: z.string().nullable(), createdAt: z.string() })),
+      pending: z.number(), printing: z.number(), failed: z.number(),
+      recentJobs: z.array(z.object({ id: z.number(), orderId: z.number().nullable(), kind: z.string(), title: z.string(), status: z.string(), attempts: z.number(), lastError: z.string(), createdAt: z.string(), printedAt: z.string().nullable() })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const agents = await db.select().from(schema.printAgents)
+        .where(and(eq(schema.printAgents.storeId, args.storeId), eq(schema.printAgents.active, true)))
+        .orderBy(desc(schema.printAgents.id));
+      const jobs = await db.select().from(schema.printJobs)
+        .where(eq(schema.printJobs.storeId, args.storeId))
+        .orderBy(desc(schema.printJobs.id));
+      const now = Date.now();
+      return {
+        agents: agents.map((a) => ({
+          id: a.id, name: a.name, printerLabel: a.printerLabel,
+          online: Boolean(a.lastSeenAt && now - a.lastSeenAt.getTime() < 30_000),
+          lastSeenAt: a.lastSeenAt ? a.lastSeenAt.toISOString() : null,
+          createdAt: a.createdAt.toISOString(),
+        })),
+        pending: jobs.filter((j) => j.status === "pendente").length,
+        printing: jobs.filter((j) => j.status === "imprimindo").length,
+        failed: jobs.filter((j) => j.status === "erro").length,
+        recentJobs: jobs.slice(0, 10).map((j) => ({
+          id: j.id, orderId: j.orderId, kind: j.kind, title: j.title, status: j.status,
+          attempts: j.attempts, lastError: j.lastError,
+          createdAt: j.createdAt.toISOString(),
+          printedAt: j.printedAt ? j.printedAt.toISOString() : null,
+        })),
+      };
+    },
+  }),
+
+  revokePrintAgent: defineAction({
+    description: "Desconecta (revoga) um agente de impressão da loja: o token dele para de funcionar na hora e ele precisa parear de novo com código novo.",
+    request: z.object({ storeId: z.number().int().positive(), agentId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [agent] = await db.select().from(schema.printAgents).where(eq(schema.printAgents.id, args.agentId));
+      if (!agent || agent.storeId !== args.storeId) throw new Error("Agente de impressão não encontrado nesta loja.");
+      await db.update(schema.printAgents).set({ active: false }).where(eq(schema.printAgents.id, args.agentId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  enqueuePrintJob: defineAction({
+    description: "Manda a comanda de um pedido para a fila do agente de impressão do PC (imprimir de novo / na mão).",
+    request: z.object({ storeId: z.number().int().positive(), orderId: z.number().int().positive() }),
+    response: z.object({ jobId: z.number(), status: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order || order.storeId !== args.storeId) throw new Error("Pedido não encontrado nesta loja.");
+      const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id)).orderBy(asc(schema.orderItems.id));
+      const jobId = await enqueueOrderPrintJob(db, store, order, lines, "manual");
+      if (!jobId) throw new Error("Não foi possível colocar a comanda na fila de impressão.");
+      ctx.invalidateQueries();
+      return { jobId, status: "pendente" };
+    },
+  }),
+
+  enqueuePrintTest: defineAction({
+    description: "Manda uma comanda de teste para a fila do agente de impressão do PC, para conferir papel, acento e corte sem fazer pedido.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ jobId: z.number(), status: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const now = new Date().toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" });
+      const text = [
+        store.name.toUpperCase(),
+        "COMANDA DE TESTE — MaiaFood",
+        now,
+        "--------------------------------",
+        "1x Item de teste — R$ 10,00",
+        "   Obs: sem cebola, com acento: açaí, pão",
+        "2x Outro item — R$ 10,00",
+        "--------------------------------",
+        "TOTAL: R$ 20,00",
+        "Pagamento: PIX (a receber)",
+        "Se esta comanda saiu inteira,",
+        "a impressora está pronta.",
+      ].join("\n");
+      const [job] = await db.insert(schema.printJobs).values({
+        storeId: store.id, kind: "teste", title: "Comanda de teste", receiptText: text,
+      }).returning();
+      if (!job) throw new Error("Não foi possível colocar o teste na fila de impressão.");
+      ctx.invalidateQueries();
+      return { jobId: job.id, status: job.status };
+    },
+  }),
+
+  retryPrintJob: defineAction({
+    description: "Coloca de volta na fila uma comanda que deu erro (ou ficou presa) no agente de impressão.",
+    request: z.object({ storeId: z.number().int().positive(), jobId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [job] = await db.select().from(schema.printJobs).where(eq(schema.printJobs.id, args.jobId));
+      if (!job || job.storeId !== args.storeId) throw new Error("Comanda não encontrada nesta loja.");
+      if (job.status === "impresso") throw new Error("Esta comanda já foi impressa — use Imprimir de novo no pedido se precisar de outra via.");
+      await db.update(schema.printJobs)
+        .set({ status: "pendente", lastError: "", claimedAt: null, agentId: null, updatedAt: new Date() })
+        .where(eq(schema.printJobs.id, args.jobId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  cancelPrintJob: defineAction({
+    description: "Cancela uma comanda ainda não impressa na fila do agente de impressão.",
+    request: z.object({ storeId: z.number().int().positive(), jobId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [job] = await db.select().from(schema.printJobs).where(eq(schema.printJobs.id, args.jobId));
+      if (!job || job.storeId !== args.storeId) throw new Error("Comanda não encontrada nesta loja.");
+      if (job.status === "impresso") throw new Error("Esta comanda já foi impressa.");
+      await db.update(schema.printJobs).set({ status: "cancelado", updatedAt: new Date() }).where(eq(schema.printJobs.id, args.jobId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  printAgentHeartbeat: defineAction({
+    description: "Sinal de vida do agente de impressão do PC: marca o agente como online no painel e devolve quantas comandas aguardam.",
+    request: z.object({ token: z.string().trim().min(10).max(200), printerLabel: z.string().trim().max(120).default("") }),
+    response: z.object({ ok: z.boolean(), storeId: z.number(), storeName: z.string(), pending: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const agent = await requirePrintAgent(db, args.token);
+      await touchPrintAgent(db, agent.id, args.printerLabel);
+      const store = await requireStore(db, agent.storeId);
+      const pending = await db.select({ id: schema.printJobs.id }).from(schema.printJobs)
+        .where(and(eq(schema.printJobs.storeId, agent.storeId), eq(schema.printJobs.status, "pendente")));
+      return { ok: true, storeId: store.id, storeName: store.name, pending: pending.length };
+    },
+  }),
+
+  claimPrintJobs: defineAction({
+    description: "O agente de impressão do PC busca as próximas comandas da fila da loja dele (marca como imprimindo). Comanda presa em imprimindo há mais de 2 minutos volta para a fila.",
+    request: z.object({
+      token: z.string().trim().min(10).max(200),
+      printerLabel: z.string().trim().max(120).default(""),
+      limit: z.number().int().min(1).max(10).default(5),
+    }),
+    response: z.object({
+      jobs: z.array(z.object({
+        id: z.number(), orderId: z.number().nullable(), kind: z.string(), title: z.string(),
+        receiptText: z.string(), paper: z.string(), copies: z.number(), cutter: z.boolean(), attempts: z.number(),
+      })),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const agent = await requirePrintAgent(db, args.token);
+      await touchPrintAgent(db, agent.id, args.printerLabel);
+      const now = new Date();
+      // Comanda que um agente pegou e sumiu (PC desligou no meio) volta.
+      const stale = await db.select().from(schema.printJobs)
+        .where(and(eq(schema.printJobs.storeId, agent.storeId), eq(schema.printJobs.status, "imprimindo")));
+      for (const j of stale) {
+        if (j.claimedAt && now.getTime() - j.claimedAt.getTime() > PRINT_JOB_STALE_MS) {
+          await db.update(schema.printJobs)
+            .set({ status: "pendente", agentId: null, claimedAt: null, updatedAt: now })
+            .where(and(eq(schema.printJobs.id, j.id), eq(schema.printJobs.status, "imprimindo")));
+        }
+      }
+      const waiting = await db.select().from(schema.printJobs)
+        .where(and(eq(schema.printJobs.storeId, agent.storeId), eq(schema.printJobs.status, "pendente")))
+        .orderBy(asc(schema.printJobs.id));
+      const claimed: (typeof schema.printJobs.$inferSelect)[] = [];
+      for (const job of waiting.slice(0, args.limit)) {
+        const [row] = await db.update(schema.printJobs)
+          .set({ status: "imprimindo", agentId: agent.id, claimedAt: now, attempts: job.attempts + 1, updatedAt: now })
+          .where(and(eq(schema.printJobs.id, job.id), eq(schema.printJobs.status, "pendente")))
+          .returning();
+        if (row) claimed.push(row);
+      }
+      return {
+        jobs: claimed.map((j) => ({
+          id: j.id, orderId: j.orderId, kind: j.kind, title: j.title,
+          receiptText: j.receiptText, paper: j.paper, copies: j.copies, cutter: j.cutter, attempts: j.attempts,
+        })),
+      };
+    },
+  }),
+
+  completePrintJob: defineAction({
+    description: "O agente de impressão confirma o resultado de uma comanda: impressa ou erro (com a mensagem, para aparecer no painel).",
+    request: z.object({
+      token: z.string().trim().min(10).max(200),
+      jobId: z.number().int().positive(),
+      ok: z.boolean(),
+      error: z.string().trim().max(500).default(""),
+    }),
+    response: z.object({ ok: z.boolean(), status: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const agent = await requirePrintAgent(db, args.token);
+      await touchPrintAgent(db, agent.id);
+      const [job] = await db.select().from(schema.printJobs).where(eq(schema.printJobs.id, args.jobId));
+      if (!job || job.storeId !== agent.storeId) throw new Error("Comanda não encontrada para este agente.");
+      if (job.status === "impresso" && args.ok) return { ok: true, status: "impresso" };
+      const status = args.ok ? "impresso" as const : "erro" as const;
+      await db.update(schema.printJobs).set({
+        status,
+        agentId: agent.id,
+        lastError: args.ok ? "" : (args.error.trim() || "A impressora não respondeu no PC da loja."),
+        printedAt: args.ok ? new Date() : job.printedAt,
+        updatedAt: new Date(),
+      }).where(eq(schema.printJobs.id, args.jobId));
+      ctx.invalidateQueries();
+      return { ok: true, status };
     },
   }),
 

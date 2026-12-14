@@ -232,6 +232,13 @@
       "when": 1797140000000,
       "tag": "0033_fechamentos_topo_painel",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1797150000000,
+      "tag": "0034_agente_impressora_fila",
+      "breakpoints": true
     }
   ]
 }

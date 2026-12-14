@@ -1297,6 +1297,63 @@ await check("horarios: virando a madrugada fecha/abre de verdade no servidor", a
 });
 
 
+await check("agente impressora: pareamento, fila automatica sem duplicar, erro/retry, revogacao e isolamento", async () => {
+  const loja = await call("createStore", { name: "Loja Impressora Teste", email: `imp-${stamp}@exemplo.com`, taxId: "99900200022", whatsapp: `43912${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Teste" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Lanche Impressora", priceCents: 3000 });
+  const st0 = (await call("listStores", {})).stores.find((x) => x.id === loja.id);
+  const setAutoPrint = (autoPrint) => call("updateStoreSettingsFull", { storeId: loja.id, name: st0.name, description: "", whatsapp: st0.whatsapp, email: st0.email, taxId: st0.taxId, address: "", hours: "", deliveryFeeCents: 0, minOrderCents: 0, isOpen: true, pixKey: "", paymentMethods: "Pix", prepTimeMin: 30, deliveryTimeMin: 45, deliveryRadiusKm: 5, neighborhoodFees: "", autoPrint, printerName: "", openingHoursJson: st0.openingHoursJson, scheduledPause: "", loyaltyEnabled: false, cashbackPercent: 5 });
+  const online = () => call("placeOrder", { storeId: loja.id, orderType: "retirada", customerName: "Cliente Impressora", customerPhone: "43999999999", address: "", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] });
+  // Sem agente pareado, pedido com impressao automatica NAO acumula fila
+  await setAutoPrint(true);
+  const o0 = await online();
+  let status = await call("getPrintAgentStatus", { storeId: loja.id });
+  if (status.agents.length !== 0 || status.pending !== 0) throw new Error(`fila sem agente: ${JSON.stringify(status)}`);
+  // Codigo errado recusa; codigo certo pareia uma vez so
+  if (!/inválido ou vencido/i.test(await callExpectError("pairPrintAgent", { code: "ZZZZ-9999", agentName: "PC teste", printerLabel: "COM5" }))) throw new Error("codigo errado nao recusou");
+  const pairing = await call("createPrintPairingCode", { storeId: loja.id });
+  if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(pairing.code)) throw new Error(`formato do codigo: ${pairing.code}`);
+  const agent = await call("pairPrintAgent", { code: pairing.code.toLowerCase(), agentName: "PC teste", printerLabel: "Bluetooth antiga na COM5" });
+  if (!agent.token || agent.storeId !== loja.id) throw new Error("pareamento sem token/loja");
+  if (!/inválido ou vencido/i.test(await callExpectError("pairPrintAgent", { code: pairing.code, agentName: "PC outro", printerLabel: "" }))) throw new Error("codigo reusado nao recusou");
+  const hb = await call("printAgentHeartbeat", { token: agent.token, printerLabel: "Bluetooth antiga na COM5" });
+  if (!hb.ok || hb.pending !== 0) throw new Error(`heartbeat: ${JSON.stringify(hb)}`);
+  status = await call("getPrintAgentStatus", { storeId: loja.id });
+  if (status.agents.length !== 1 || !status.agents[0].online) throw new Error("agente nao aparece online");
+  // Pedido novo entra na fila sozinho, com comanda completa; reimprimir manual soma outra via
+  const o1 = await online();
+  status = await call("getPrintAgentStatus", { storeId: loja.id });
+  if (status.pending !== 1 || status.recentJobs[0].orderId !== o1.orderId) throw new Error(`fila automatica: ${JSON.stringify(status.recentJobs)}`);
+  await call("enqueuePrintJob", { storeId: loja.id, orderId: o1.orderId });
+  const claimed = await call("claimPrintJobs", { token: agent.token, printerLabel: "Bluetooth antiga na COM5", limit: 5 });
+  if (claimed.jobs.length !== 2) throw new Error(`claim esperava 2, veio ${claimed.jobs.length}`);
+  if (!claimed.jobs[0].receiptText.includes("LANCHE IMPRESSORA") && !claimed.jobs[0].receiptText.includes("Lanche Impressora")) throw new Error(`comanda sem item: ${claimed.jobs[0].receiptText}`);
+  if (!/TOTAL/.test(claimed.jobs[0].receiptText)) throw new Error("comanda sem total");
+  // Erro aparece no painel e retry volta p/ fila; sucesso marca impresso
+  await call("completePrintJob", { token: agent.token, jobId: claimed.jobs[0].id, ok: false, error: "Porta COM5 nao abriu (teste)" });
+  status = await call("getPrintAgentStatus", { storeId: loja.id });
+  if (status.failed !== 1 || !/COM5/.test(status.recentJobs.find((j) => j.id === claimed.jobs[0].id).lastError)) throw new Error("erro nao apareceu no status");
+  await call("retryPrintJob", { storeId: loja.id, jobId: claimed.jobs[0].id });
+  const claimed2 = await call("claimPrintJobs", { token: agent.token, printerLabel: "", limit: 5 });
+  if (claimed2.jobs.length !== 1 || claimed2.jobs[0].id !== claimed.jobs[0].id || claimed2.jobs[0].attempts !== 2) throw new Error("retry nao voltou p/ fila");
+  await call("completePrintJob", { token: agent.token, jobId: claimed2.jobs[0].id, ok: true, error: "" });
+  await call("completePrintJob", { token: agent.token, jobId: claimed.jobs[1].id, ok: true, error: "" });
+  if (!/já foi impressa/i.test(await callExpectError("retryPrintJob", { storeId: loja.id, jobId: claimed2.jobs[0].id }))) throw new Error("retry de impressa nao recusou");
+  // Teste entra na fila; cancelar tira; outra loja nao mexe na fila desta
+  const test = await call("enqueuePrintTest", { storeId: loja.id });
+  await call("cancelPrintJob", { storeId: loja.id, jobId: test.jobId });
+  const outra = await call("createStore", { name: "Loja Impressora Outra", email: `imp2-${stamp}@exemplo.com`, taxId: "99900300033", whatsapp: `43913${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  if (!/não encontrado nesta loja/i.test(await callExpectError("enqueuePrintJob", { storeId: outra.id, orderId: o1.orderId }))) throw new Error("isolamento: pedido de outra loja entrou na fila");
+  if (!/não encontrada nesta loja/i.test(await callExpectError("retryPrintJob", { storeId: outra.id, jobId: test.jobId }))) throw new Error("isolamento: retry de outra loja passou");
+  // Revogar corta o token na hora
+  await call("revokePrintAgent", { storeId: loja.id, agentId: agent.agentId });
+  if (!/revogado|não reconhecido/i.test(await callExpectError("claimPrintJobs", { token: agent.token, printerLabel: "", limit: 5 }))) throw new Error("token revogado continuou valendo");
+  status = await call("getPrintAgentStatus", { storeId: loja.id });
+  if (status.agents.length !== 0) throw new Error("agente revogado continua listado");
+  return `pareia 1x, pedido #${o1.orderId} entrou sozinho na fila, erro/retry/cancelar ok, revogacao corta o token`;
+});
+
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

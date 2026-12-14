@@ -801,7 +801,7 @@ function updateOrderAlertState(prev: OrderAlertState | null, orders: OrderAlertO
  * a impressora instalada no aparelho, arquivo ESC/POS (.prn) para o
  * programa/agente local da impressora e, no futuro, o aplicativo nativo.
  */
-type PrinterConnection = "ble" | "spp" | "usb" | "rede" | "janela";
+type PrinterConnection = "ble" | "spp" | "usb" | "rede" | "janela" | "agente";
 type PrinterCompat = "nova" | "antiga";
 type PrinterMode = "completa" | "resumida" | "cozinha";
 type PrinterFont = "pequena" | "normal" | "grande";
@@ -831,13 +831,15 @@ const PRINTER_CONNECTION_LABEL: Record<PrinterConnection, string> = {
   usb: "USB (cabo)",
   rede: "Rede / Wi-Fi (IP)",
   janela: "Janela de impressão do aparelho",
+  agente: "Agente no PC (Bluetooth antiga/SPP, COM ou instalada)",
 };
 const PRINTER_CONNECTION_DESC: Record<PrinterConnection, string> = {
   ble: "Impressoras Bluetooth mais novas. Pareia e imprime direto pelo Chrome (Android/PC).",
-  spp: "Impressoras Bluetooth antigas, do tipo que pareia nas configurações do celular. O navegador não fala esse Bluetooth — veja o caminho abaixo, sem fingir conexão.",
+  spp: "Impressoras Bluetooth antigas, do tipo que pareia nas configurações do celular/PC. O navegador não fala esse Bluetooth — quem imprime nela é o Agente no PC, logo abaixo.",
   usb: "Impressora ligada por cabo USB neste aparelho/PC. Imprime direto pelo Chrome quando ele suporta WebUSB.",
   rede: "Impressora com IP na rede da loja (porta 9100). O navegador e o servidor na nuvem não alcançam esse IP — veja os caminhos reais abaixo.",
   janela: "A impressora já instalada no aparelho/PC (USB, rede ou Bluetooth do sistema). Você escolhe na janela que abre.",
+  agente: "Programa MaiaFood Impressora instalado no PC da loja: imprime sozinho na Bluetooth antiga (porta COM) ou na impressora instalada no Windows, mesmo com o painel fechado.",
 };
 function printerSettingsKey(storeId: number): string { return `maia-food:printer:${storeId}`; }
 function loadPrinterSettings(storeId: number): PrinterSettings {
@@ -3709,6 +3711,12 @@ function PainelView({
     for (const o of orders) seenOrderIdsRef.current.add(o.id);
     if (fresh.length === 0 || !store.autoPrint) return;
     const settings = loadPrinterSettings(storeId);
+    // Bluetooth antiga/rede/agente: quem imprime é o programa no PC da loja,
+    // pela fila do servidor — o navegador não tenta (e não duplica).
+    if (settings.connection === "agente" || settings.connection === "spp" || settings.connection === "rede") {
+      setAutoPrintNotice(`Pedido #${fresh[fresh.length - 1]!.id} chegou — comanda na fila do agente de impressão do PC.`);
+      return;
+    }
     void (async () => {
       for (const order of fresh) {
         const deviceName = settings.connection === "usb" ? settings.usbName : settings.btName;
@@ -3928,6 +3936,40 @@ function ImpressorasTab({ store }: { store: Store }) {
   const [pickFont, setPickFont] = useState(false);
   const btSupported = bluetoothApi() !== null;
   const usbSupported = usbApi() !== null;
+  // Agente local no PC (Bluetooth antiga/SPP via COM ou impressora instalada):
+  // código de pareamento + estado da fila, direto do servidor.
+  const [pairingCode, setPairingCode] = useState("");
+  const [pairingExpires, setPairingExpires] = useState("");
+  const agentStatus = useQuery({
+    queryKey: ["print-agent", store.id],
+    queryFn: () => api.getPrintAgentStatus({ storeId: store.id }),
+    refetchInterval: 5000,
+  });
+  const genPairingCode = useMutation({
+    mutationFn: () => api.createPrintPairingCode({ storeId: store.id }),
+    onSuccess: (d) => { setPairingCode(d.code); setPairingExpires(d.expiresAt); setError(""); setNotice(`Código gerado — digite no programa do PC em até ${d.minutes} minutos.`); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível gerar o código."),
+  });
+  const agentTest = useMutation({
+    mutationFn: () => api.enqueuePrintTest({ storeId: store.id }),
+    onSuccess: () => { setError(""); setNotice("Comanda de teste entrou na fila do agente do PC — confira a impressora."); agentStatus.refetch(); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível mandar o teste."),
+  });
+  const revokeAgent = useMutation({
+    mutationFn: (agentId: number) => api.revokePrintAgent({ storeId: store.id, agentId }),
+    onSuccess: () => { setNotice("Agente desconectado. Para voltar, gere um código novo e pareie de novo no PC."); agentStatus.refetch(); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível desconectar."),
+  });
+  const retryJob = useMutation({
+    mutationFn: (jobId: number) => api.retryPrintJob({ storeId: store.id, jobId }),
+    onSuccess: () => agentStatus.refetch(),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível tentar de novo."),
+  });
+  const cancelJob = useMutation({
+    mutationFn: (jobId: number) => api.cancelPrintJob({ storeId: store.id, jobId }),
+    onSuccess: () => agentStatus.refetch(),
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível cancelar."),
+  });
 
   useEffect(() => {
     const sync = () => setConnected(btPrinterConnected());
@@ -4018,6 +4060,10 @@ function ImpressorasTab({ store }: { store: Store }) {
       }
       return;
     }
+    if (settings.connection === "agente" || settings.connection === "spp") {
+      agentTest.mutate();
+      return;
+    }
     if (settings.connection === "rede" && !settings.networkHost.trim()) {
       setError("Informe o IP da impressora de rede acima antes de testar.");
       return;
@@ -4058,6 +4104,7 @@ function ImpressorasTab({ store }: { store: Store }) {
     c === "ble" ? (btSupported ? "Imprime direto aqui" : "Sem Bluetooth neste navegador")
     : c === "usb" ? (usbSupported ? "Imprime direto aqui" : "Sem USB direto neste navegador")
     : c === "janela" ? "Funciona em qualquer aparelho"
+    : c === "agente" ? "Imprime sozinho pelo PC"
     : "Não imprime direto do navegador";
 
   return (
@@ -4082,8 +4129,78 @@ function ImpressorasTab({ store }: { store: Store }) {
         {settings.connection === "spp" && (
           <div role="alert" className="mt-3 rounded-2xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">
             <p>Impressora Bluetooth antiga (clássico/SPP) só pareia nas configurações do celular — o navegador não tem acesso a esse Bluetooth, então o MaiaFood na web não consegue mandar a comanda direto para ela. Nada aqui finge que conectou.</p>
-            <p className="mt-1.5">Caminhos reais hoje: instale/pareie ela no aparelho e imprima pela <strong>janela de impressão</strong>; baixe o <strong>arquivo da comanda (.prn)</strong> no teste abaixo; ou teste se ela também aparece no <strong>Bluetooth nova (BLE)</strong> — alguns modelos têm os dois. O aplicativo MaiaFood (Play Store) é quem vai falar com ela direto.</p>
+            <p className="mt-1.5">Quem imprime nela é o <strong>Agente no PC</strong>: programa simples instalado no computador da loja que fala com a impressora pela porta COM e imprime sozinho. Pareie a impressora no Bluetooth do Windows, instale o agente e gere o código aqui embaixo. Também dá para testar se ela aparece no <strong>Bluetooth nova (BLE)</strong> — alguns modelos têm os dois.</p>
             <button type="button" onClick={() => update({ connection: "ble" })} className="mt-2 rounded-xl border border-amber-700 px-3 py-2 font-display font-bold text-amber-900">Testar se ela aparece no Bluetooth nova (BLE)</button>
+          </div>
+        )}
+
+        {(settings.connection === "agente" || settings.connection === "spp") && (
+          <div className="mt-3 rounded-2xl bg-white px-4 py-3">
+            <p className="font-display text-lg font-black">Agente no PC — MaiaFood Impressora</p>
+            <ol className="mt-1.5 list-decimal space-y-1 pl-5 text-sm text-[#5c6b62]">
+              <li>No PC, pareie a impressora no <strong>Bluetooth do Windows</strong> (Configurações → Bluetooth e dispositivos → Adicionar dispositivo). Ela vira uma porta COM.</li>
+              <li>Instale o programa <strong>MaiaFood Impressora</strong> no PC (arquivo <strong>Instalar-MaiaFood-Impressora.bat</strong>) e escolha a porta COM ou a impressora instalada.</li>
+              <li>Gere o código aqui embaixo e digite no programa do PC.</li>
+              <li>Deixe o agente rodando no PC e ligue a <strong>Impressão Automática</strong> aqui embaixo.</li>
+            </ol>
+            {pairingCode ? (
+              <div className="mt-3 rounded-2xl bg-[#f3ede2] px-4 py-3 text-center">
+                <p className="text-sm font-bold text-[#5c6b62]">Código de pareamento (digite no PC)</p>
+                <p className="font-display text-4xl font-black tracking-widest">{pairingCode}</p>
+                <p className="mt-1 text-xs font-semibold text-[#5c6b62]">Vale uma vez, até {pairingExpires ? new Date(pairingExpires).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }) : "15 minutos"}. Não passe este código para ninguém.</p>
+              </div>
+            ) : null}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" disabled={genPairingCode.isPending} onClick={() => genPairingCode.mutate()} className="rounded-xl bg-[#0f766e] px-4 py-2.5 font-display font-bold text-white disabled:opacity-40">
+                {genPairingCode.isPending ? "Gerando…" : pairingCode ? "Gerar outro código" : "Gerar código de pareamento"}
+              </button>
+              <button type="button" disabled={agentTest.isPending} onClick={() => agentTest.mutate()} className="rounded-xl border border-[#0f766e] px-4 py-2.5 font-display font-bold text-[#0f766e] disabled:opacity-40">
+                {agentTest.isPending ? "Mandando…" : "Mandar comanda de teste"}
+              </button>
+            </div>
+            <div className="mt-3 border-t border-[#e7e7e0] pt-3">
+              {agentStatus.isLoading ? (
+                <p className="text-sm font-semibold text-[#5c6b62]">Procurando o agente do PC…</p>
+              ) : (agentStatus.data?.agents.length ?? 0) === 0 ? (
+                <p className="text-sm font-semibold text-[#5c6b62]">Nenhum agente pareado ainda. Depois de parear no PC, ele aparece aqui como online.</p>
+              ) : (
+                <ul className="space-y-2">
+                  {agentStatus.data!.agents.map((a) => (
+                    <li key={a.id} className="flex flex-wrap items-center gap-2 rounded-xl bg-[#f6f6f3] px-3 py-2">
+                      <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${a.online ? "bg-emerald-500" : "bg-[#c9c9c2]"}`} aria-hidden />
+                      <span className="min-w-0 flex-1 text-sm">
+                        <strong>{a.name}</strong>{a.printerLabel ? ` · ${a.printerLabel}` : ""}
+                        <span className="block text-xs font-semibold text-[#5c6b62]">{a.online ? "Online agora" : a.lastSeenAt ? `Offline — último sinal ${new Date(a.lastSeenAt).toLocaleString("pt-BR")}` : "Offline"}</span>
+                      </span>
+                      <button type="button" disabled={revokeAgent.isPending} onClick={() => revokeAgent.mutate(a.id)} className="text-sm font-bold text-red-600 underline underline-offset-2 disabled:opacity-40">Desconectar</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {agentStatus.data && (agentStatus.data.pending > 0 || agentStatus.data.printing > 0 || agentStatus.data.failed > 0) && (
+                <p className="mt-2 text-sm font-semibold text-[#5c6b62]">
+                  Fila: {agentStatus.data.pending} aguardando · {agentStatus.data.printing} imprimindo · {agentStatus.data.failed} com erro
+                </p>
+              )}
+              {(agentStatus.data?.recentJobs.length ?? 0) > 0 && (
+                <ul className="mt-2 space-y-1.5">
+                  {agentStatus.data!.recentJobs.map((j) => (
+                    <li key={j.id} className="flex flex-wrap items-center gap-2 text-sm">
+                      <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${j.status === "impresso" ? "bg-emerald-100 text-emerald-800" : j.status === "erro" ? "bg-red-100 text-red-700" : j.status === "cancelado" ? "bg-[#e7e7e0] text-[#5c6b62]" : "bg-amber-100 text-amber-900"}`}>
+                        {j.status === "impresso" ? "Impressa" : j.status === "erro" ? "Erro" : j.status === "imprimindo" ? "Imprimindo" : j.status === "cancelado" ? "Cancelada" : "Aguardando"}
+                      </span>
+                      <span className="min-w-0 flex-1 font-semibold">{j.title}{j.status === "erro" && j.lastError ? <span className="block text-xs font-semibold text-red-600">{j.lastError}</span> : null}</span>
+                      {(j.status === "erro" || j.status === "pendente" || j.status === "imprimindo") && (
+                        <>
+                          {j.status === "erro" && <button type="button" disabled={retryJob.isPending} onClick={() => retryJob.mutate(j.id)} className="font-bold text-[#0f766e] underline underline-offset-2 disabled:opacity-40">Tentar de novo</button>}
+                          <button type="button" disabled={cancelJob.isPending} onClick={() => cancelJob.mutate(j.id)} className="font-bold text-red-600 underline underline-offset-2 disabled:opacity-40">Cancelar</button>
+                        </>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </div>
         )}
         {settings.connection === "usb" && (
@@ -4207,7 +4324,7 @@ function ImpressorasTab({ store }: { store: Store }) {
             </div>
           </div>
         )}
-        {toggleRow("Impressão Automática", settings.connection === "ble" || settings.connection === "usb" ? "Imprime sozinha ao receber pedido novo, na impressora deste aparelho." : "Neste tipo de impressora ela não imprime sozinha pelo navegador — o painel avisa e você imprime em Pedidos → Imprimir.", autoPrint, (v) => { setAutoPrint(v); setSaved(false); })}
+        {toggleRow("Impressão Automática", settings.connection === "ble" || settings.connection === "usb" ? "Imprime sozinha ao receber pedido novo, na impressora deste aparelho." : settings.connection === "agente" || settings.connection === "spp" ? "Pedido novo entra na fila e o agente do PC imprime sozinho (precisa do agente pareado e rodando)." : "Neste tipo de impressora ela não imprime sozinha pelo navegador — o painel avisa e você imprime em Pedidos → Imprimir.", autoPrint, (v) => { setAutoPrint(v); setSaved(false); })}
 
         <div className="border-b border-[#e7e7e0] py-4">
           <p className="font-display text-lg font-black">Modo de impressão</p>
@@ -4302,7 +4419,7 @@ function ImpressorasTab({ store }: { store: Store }) {
           <pre className="whitespace-pre-wrap font-mono leading-snug" style={{ fontSize: PRINTER_FONT_PX[settings.font] }}>{buildReceiptText(store, testOrder, settings)}</pre>
         </div>
         <button type="button" onClick={() => void printTest()} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">
-          <Printer size={18} /> {settings.connection === "ble" || settings.connection === "usb" ? "Imprimir comanda de teste" : "Testar pela janela de impressão"}
+          <Printer size={18} /> {settings.connection === "ble" || settings.connection === "usb" ? "Imprimir comanda de teste" : settings.connection === "agente" || settings.connection === "spp" ? "Mandar teste para o agente do PC" : "Testar pela janela de impressão"}
         </button>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button type="button" onClick={printTestWindow} className="rounded-xl border border-[#d8d8d2] bg-white px-3 py-2.5 font-display font-bold">
@@ -5102,11 +5219,11 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
                 {printerSettings.connection === "ble" ? (btPrinterConnected() ? " · emparelhada agora" : " · pareada, reconecta ao imprimir") : ""}
                 {store.autoPrint ? " · impressão automática ligada" : ""}. Papel {printerSettings.paper} mm, modo {PRINTER_MODE_LABEL[printerSettings.mode].toLowerCase()}, fonte {PRINTER_FONT_LABEL[printerSettings.font].toLowerCase()} — muda em Impressoras.
               </p>
-            ) : printerSettings.connection === "rede" || printerSettings.connection === "spp" ? (
-              <p role="alert" className="mt-2 rounded-xl bg-amber-100 px-3 py-2 text-sm font-semibold text-amber-900">
+            ) : printerSettings.connection === "rede" || printerSettings.connection === "spp" || printerSettings.connection === "agente" ? (
+              <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">
                 {printerSettings.connection === "rede"
-                  ? `Impressora de rede ${printerSettings.networkHost || "(IP não informado)"}:${printerSettings.networkPort}: o navegador não imprime direto nela. Imprima pela janela do aparelho (com ela instalada) ou baixe o arquivo da comanda (.prn) abaixo.`
-                  : "Impressora Bluetooth antiga (clássico/SPP): o navegador não imprime direto nela. Imprima pela janela do aparelho (com ela instalada) ou baixe o arquivo da comanda (.prn) abaixo."}
+                  ? `Impressora de rede ${printerSettings.networkHost || "(IP não informado)"}:${printerSettings.networkPort}: o navegador não imprime direto nela. Envie para o agente do PC, imprima pela janela do aparelho ou baixe o arquivo da comanda (.prn) abaixo.`
+                  : "Impressora Bluetooth antiga (clássico/SPP): quem imprime é o agente MaiaFood Impressora no PC da loja. Toque em Enviar para o agente do PC."}
               </p>
             ) : store.printerName ? (
               <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">Impressora configurada nesta loja: <strong>{store.printerName}</strong>{store.autoPrint ? " · impressão automática ligada nas configurações" : ""}. A comanda está aqui embaixo — quem envia para a impressora é a janela de impressão do seu aparelho ou navegador.</p>
@@ -5130,8 +5247,19 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
                   <Printer size={18} /> {printBtBusy ? "Imprimindo…" : printerDirectLabel(printerSettings)}
                 </button>
               )}
+              {(printerSettings.connection === "agente" || printerSettings.connection === "spp" || printerSettings.connection === "rede") && (
+                <button type="button" disabled={printBtBusy} onClick={() => {
+                  setPrintBtBusy(true); setPrintBtMsg("");
+                  void api.enqueuePrintJob({ storeId: store.id, orderId: printView.id })
+                    .then(() => setPrintBtMsg("Comanda entrou na fila do agente do PC — ela imprime sozinha se o agente estiver rodando."))
+                    .catch((e) => setPrintBtMsg(e instanceof Error ? e.message : "Não foi possível mandar para o agente."))
+                    .finally(() => setPrintBtBusy(false));
+                }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f766e] px-3 py-3 font-display font-bold text-white disabled:opacity-50">
+                  <Printer size={18} /> {printBtBusy ? "Enviando…" : "Enviar para o agente do PC"}
+                </button>
+              )}
               {(printerSettings.connection === "rede" || printerSettings.connection === "spp") && (
-                <button type="button" onClick={() => { downloadEscPosFile(receiptText(printView), printerSettings, `comanda-pedido-${printView.id}.prn`); setPrintBtMsg("Arquivo da comanda (.prn) baixado — envie para a impressora pelo programa/agente local dela."); }} className="flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f766e] px-3 py-3 font-display font-bold text-white">
+                <button type="button" onClick={() => { downloadEscPosFile(receiptText(printView), printerSettings, `comanda-pedido-${printView.id}.prn`); setPrintBtMsg("Arquivo da comanda (.prn) baixado — envie para a impressora pelo programa/agente local dela."); }} className="flex w-full items-center justify-center gap-2 rounded-xl border border-[#0f766e] px-3 py-3 font-display font-bold text-[#0f766e]">
                   <Printer size={18} /> Baixar arquivo da comanda (.prn)
                 </button>
               )}

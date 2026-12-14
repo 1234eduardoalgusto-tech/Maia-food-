@@ -615,3 +615,59 @@ export const storeSuggestions = sqliteTable("store_suggestions", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
+
+// Agente local de impressão (Windows, pasta maiafood-impressora): programa
+// instalado no PC da loja que imprime na impressora Bluetooth antiga (SPP,
+// via porta COM) ou numa impressora instalada no Windows — o navegador não
+// alcança esse Bluetooth. O pareamento é por código curto gerado no painel
+// (vale 15 min, uso único); o agente guarda um token próprio e o servidor
+// guarda só o hash dele. Revogar no painel corta o acesso na hora.
+export const printPairingCodes = sqliteTable("print_pairing_codes", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  codeHash: text("code_hash").notNull(),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  usedAt: integer("used_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+export const printAgents = sqliteTable("print_agents", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull().default("PC da loja"),
+  tokenHash: text("token_hash").notNull(),
+  printerLabel: text("printer_label").notNull().default(""),
+  active: integer("active", { mode: "boolean" }).notNull().default(true),
+  lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Fila de impressão: cada comanda vira um trabalho. Pedido novo com
+// impressão automática ligada E agente pareado entra sozinho (dedupeKey
+// impede duplicar o mesmo pedido); o painel também pode mandar na mão e
+// mandar comanda de teste. O agente busca (claim), imprime e confirma;
+// erro fica registrado com a mensagem para o lojista tentar de novo.
+export const printJobs = sqliteTable(
+  "print_jobs",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    storeId: integer("store_id").notNull(),
+    orderId: integer("order_id"),
+    agentId: integer("agent_id"),
+    kind: text("kind", { enum: ["pedido", "teste", "manual"] }).notNull().default("pedido"),
+    title: text("title").notNull().default(""),
+    receiptText: text("receipt_text").notNull(),
+    paper: text("paper", { enum: ["58", "80"] }).notNull().default("80"),
+    copies: integer("copies").notNull().default(1),
+    cutter: integer("cutter", { mode: "boolean" }).notNull().default(true),
+    status: text("status", { enum: ["pendente", "imprimindo", "impresso", "erro", "cancelado"] }).notNull().default("pendente"),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error").notNull().default(""),
+    dedupeKey: text("dedupe_key"),
+    claimedAt: integer("claimed_at", { mode: "timestamp_ms" }),
+    printedAt: integer("printed_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("print_jobs_dedupe_unique").on(t.dedupeKey)],
+);
