@@ -73,12 +73,15 @@
   #relatorio-anual-print,
   #relatorio-anual-print *,
   #caixa-print,
-  #caixa-print * {
+  #caixa-print *,
+  .marketing-print,
+  .marketing-print * {
     visibility: visible;
   }
   #comanda-print,
   #relatorio-anual-print,
-  #caixa-print {
+  #caixa-print,
+  .marketing-print {
     position: absolute;
     left: 0;
     top: 0;

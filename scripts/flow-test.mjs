@@ -1091,6 +1091,60 @@ await check("fidelidade/cashback + cupons: modo, cupom de texto, validade e sald
   return "cashback credita/usa/estorna, cupom vencido e texto desligado recusados online+PDV, fidelidade só pontos sem duplicar, desativado nada";
 });
 
+await check("marketing: configurações, carrinho abandonado, cupom bônus, sorteio, isolamento cliente", async () => {
+  const loja = await call("createStore", { name: "Loja Marketing Teste", email: `mk-${stamp}@exemplo.com`, taxId: "99900044455", whatsapp: `43966${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Lanches" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Burger Mk", priceCents: 3000 });
+  // padrão + salvar configurações (link Google inválido recusa)
+  let mk = await call("getMarketing", { storeId: loja.id });
+  if (!mk.settings.abandonedEnabled || mk.abandonedCarts.length !== 0) throw new Error(`padrão: ${JSON.stringify(mk.settings)}`);
+  const badGoogle = await callExpectError("saveMarketingSettings", { storeId: loja.id, settings: { ...mk.settings, googleReviewUrl: "g.page/sem-https" } });
+  if (!/https/.test(badGoogle)) throw new Error(`google inválido: ${badGoogle}`);
+  mk = await call("saveMarketingSettings", { storeId: loja.id, settings: { ...mk.settings, instagramHandle: "@lojamk", googleReviewUrl: "https://g.page/r/teste", bonusEnabled: true, bonusCouponCode: "bemvindo10", bonusPercent: 10, socialInstagram: "https://instagram.com/lojamk" } });
+  if (mk.settings.instagramHandle !== "lojamk" || mk.settings.bonusCouponCode !== "BEMVINDO10") throw new Error(`salvar: ${JSON.stringify(mk.settings)}`);
+  // carrinho abandonado: sem telefone não registra; com telefone registra e atualiza sem duplicar
+  let tr = await call("trackAbandonedCart", { storeId: loja.id, deviceKey: "dev-mk-1", customerName: "Ana", customerPhone: "", itemsText: "1x Burger Mk", subtotalCents: 3000 });
+  if (tr.tracked) throw new Error("registrou sem telefone");
+  tr = await call("trackAbandonedCart", { storeId: loja.id, deviceKey: "dev-mk-1", customerName: "Ana", customerPhone: "43988880001", itemsText: "1x Burger Mk", subtotalCents: 3000 });
+  if (!tr.tracked) throw new Error("não registrou com telefone");
+  await call("trackAbandonedCart", { storeId: loja.id, deviceKey: "dev-mk-1", customerName: "Ana", customerPhone: "43988880001", itemsText: "2x Burger Mk", subtotalCents: 6000 });
+  mk = await call("getMarketing", { storeId: loja.id });
+  if (mk.abandonedCarts.length !== 1 || mk.abandonedCarts[0].subtotalCents !== 6000) throw new Error(`carrinho: ${JSON.stringify(mk.abandonedCarts)}`);
+  // outra loja não mexe no carrinho; recuperado sai da lista
+  const outra = await call("createStore", { name: "Loja Mk Outra", email: `mk2-${stamp}@exemplo.com`, taxId: "99900055566", whatsapp: `43977${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const isoErr = await callExpectError("setAbandonedCartStatus", { storeId: outra.id, id: mk.abandonedCarts[0].id, status: "descartado" });
+  if (!/não encontrado/.test(isoErr)) throw new Error(`isolamento carrinho: ${isoErr}`);
+  await call("setAbandonedCartStatus", { storeId: loja.id, id: mk.abandonedCarts[0].id, status: "recuperado" });
+  mk = await call("getMarketing", { storeId: loja.id });
+  if (mk.abandonedCarts.length !== 0) throw new Error("recuperado continuou na lista");
+  // convertido ao fechar pedido
+  await call("trackAbandonedCart", { storeId: loja.id, deviceKey: "dev-mk-2", customerName: "Beto", customerPhone: "43988880002", itemsText: "1x Burger Mk", subtotalCents: 3000 });
+  await call("trackAbandonedCart", { storeId: loja.id, deviceKey: "dev-mk-2", converted: true });
+  mk = await call("getMarketing", { storeId: loja.id });
+  if (mk.abandonedCarts.length !== 0) throw new Error("convertido continuou na lista");
+  // cupom bônus criado pela tela vale no checkout (3000 - 10% = 2700)
+  await call("saveCoupon", { storeId: loja.id, code: "BEMVINDO10", discountType: "percent", discountValue: 1000, minOrderCents: 0, active: true });
+  const o1 = await call("placeOrder", { storeId: loja.id, customerName: "Ana", customerPhone: "43988880001", address: "Rua A, 10 — Centro", paymentMethod: "Pix", couponCode: "BEMVINDO10", lines: [{ itemId: item.id, qty: 1 }] });
+  if (o1.totalCents !== 2700) throw new Error(`bônus no checkout: ${o1.totalCents}`);
+  const o2 = await call("placeOrder", { storeId: loja.id, customerName: "Beto", customerPhone: "43988880002", address: "Rua B, 20 — Centro", paymentMethod: "Pix", couponCode: "", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("updateOrderStatus", { orderId: o2.orderId, status: "cancelado" });
+  // sorteio: só quem pediu (Ana), cancelado fora; histórico gravado
+  const draw = await call("drawRaffle", { storeId: loja.id, prize: "1 lanche grátis", periodDays: 30 });
+  if (draw.participants !== 1 || draw.winnerPhone !== "43988880001") throw new Error(`sorteio: ${JSON.stringify(draw)}`);
+  mk = await call("getMarketing", { storeId: loja.id });
+  if (mk.settings.raffleHistory.length !== 1 || mk.settings.raffleHistory[0].prize !== "1 lanche grátis") throw new Error(`histórico sorteio: ${JSON.stringify(mk.settings.raffleHistory)}`);
+  const emptyDraw = await callExpectError("drawRaffle", { storeId: outra.id, prize: "Nada", periodDays: 30 });
+  if (!/Nenhum cliente/.test(emptyDraw)) throw new Error(`sorteio vazio: ${emptyDraw}`);
+  // cadastro: aniversário + embaixador; editar cliente de outra loja recusa
+  const cust = await call("saveCustomer", { storeId: loja.id, name: "Ana", phone: "43988880001", birthday: "1990-12-13", isAmbassador: true });
+  const customers = await call("listCustomers", { storeId: loja.id });
+  const ana = customers.customers.find((c) => c.id === cust.id);
+  if (!ana || !ana.isAmbassador || ana.birthday !== "1990-12-13") throw new Error(`cadastro: ${JSON.stringify(ana)}`);
+  const custIso = await callExpectError("saveCustomer", { id: cust.id, storeId: outra.id, name: "Invadida" });
+  if (!/não encontrado/.test(custIso)) throw new Error(`isolamento cliente: ${custIso}`);
+  return "config salva/limpa, carrinho registra/atualiza/recupera/converte com isolamento, bônus vale no checkout, sorteio só quem pediu + histórico, aniversário/embaixador";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

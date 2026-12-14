@@ -2115,6 +2115,58 @@ async function ensureBillNames(db: Db, storeId: number, categories: string[], su
   }
 }
 
+
+// ---- Configurações de Marketing (Marketing-Outros) ----
+// Preferências por loja em stores.marketing_json. Envio automático de
+// verdade (aniversário/carrinho) depende da API oficial do WhatsApp
+// conectada; sem ela, as telas geram a mensagem pronta para enviar um a um
+// e dizem isso — nunca fingem envio automático.
+export type MarketingSettings = {
+  abandonedEnabled: boolean; abandonedDelayMin: number; abandonedMessage: string;
+  instagramHandle: string; instagramCouponCode: string; instagramPercent: number;
+  googleReviewUrl: string;
+  autoBirthdayEnabled: boolean; autoBirthdayMessage: string;
+  autoInactiveEnabled: boolean; autoInactiveDays: number; autoInactiveMessage: string;
+  autoPostOrderEnabled: boolean; autoPostOrderMessage: string;
+  bonusEnabled: boolean; bonusCouponCode: string; bonusPercent: number; bonusMinCents: number;
+  socialInstagram: string; socialFacebook: string; socialTiktok: string; socialYoutube: string;
+  raffleHistory: { prize: string; winnerName: string; winnerPhone: string; participants: number; periodDays: number; drawnAt: string }[];
+};
+export const MARKETING_DEFAULT: MarketingSettings = {
+  abandonedEnabled: true, abandonedDelayMin: 30,
+  abandonedMessage: "Olá [nome]! Você montou sua sacola na [loja] e não finalizou. Quer que eu te ajude a fechar o pedido? É só tocar no link: [link]",
+  instagramHandle: "", instagramCouponCode: "INSTA10", instagramPercent: 10,
+  googleReviewUrl: "",
+  autoBirthdayEnabled: false, autoBirthdayMessage: "Parabéns, [nome]! Hoje é seu dia 🎉 A [loja] preparou um presente para você. Peça pelo link: [link]",
+  autoInactiveEnabled: false, autoInactiveDays: 30, autoInactiveMessage: "Oi [nome], sentimos sua falta na [loja]! Volte a pedir pelo link: [link]",
+  autoPostOrderEnabled: false, autoPostOrderMessage: "Obrigado pelo pedido, [nome]! Se gostou, avalie a [loja] e volte sempre: [link]",
+  bonusEnabled: false, bonusCouponCode: "BEMVINDO10", bonusPercent: 10, bonusMinCents: 0,
+  socialInstagram: "", socialFacebook: "", socialTiktok: "", socialYoutube: "",
+  raffleHistory: [],
+};
+const marketingShape = z.object({
+  abandonedEnabled: z.boolean(), abandonedDelayMin: z.number(), abandonedMessage: z.string(),
+  instagramHandle: z.string(), instagramCouponCode: z.string(), instagramPercent: z.number(),
+  googleReviewUrl: z.string(),
+  autoBirthdayEnabled: z.boolean(), autoBirthdayMessage: z.string(),
+  autoInactiveEnabled: z.boolean(), autoInactiveDays: z.number(), autoInactiveMessage: z.string(),
+  autoPostOrderEnabled: z.boolean(), autoPostOrderMessage: z.string(),
+  bonusEnabled: z.boolean(), bonusCouponCode: z.string(), bonusPercent: z.number(), bonusMinCents: z.number(),
+  socialInstagram: z.string(), socialFacebook: z.string(), socialTiktok: z.string(), socialYoutube: z.string(),
+  raffleHistory: z.array(z.object({ prize: z.string(), winnerName: z.string(), winnerPhone: z.string(), participants: z.number(), periodDays: z.number(), drawnAt: z.string() })),
+});
+function parseMarketing(raw: string): MarketingSettings {
+  try {
+    const parsed = JSON.parse(raw || "{}") as Partial<MarketingSettings>;
+    return { ...MARKETING_DEFAULT, ...parsed, raffleHistory: Array.isArray(parsed.raffleHistory) ? parsed.raffleHistory.slice(0, 20) : [] };
+  } catch { return { ...MARKETING_DEFAULT }; }
+}
+const abandonedCartShape = z.object({
+  id: z.number(), customerName: z.string(), customerPhone: z.string(), itemsText: z.string(),
+  subtotalCents: z.number(), status: z.enum(["aberto", "recuperado", "convertido", "descartado"]),
+  recoveredAt: z.string(), createdAt: z.string(), updatedAt: z.string(),
+});
+
 export const Actions = {
 
   ownerLogin: defineAction({
@@ -4426,7 +4478,7 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
-      if (args.id) { await db.update(schema.customers).set({ name: args.name, phone: args.phone, email: args.email, birthday: args.birthday, neighborhood: args.neighborhood, street: args.street, number: args.number, complement: args.complement, isAmbassador: args.isAmbassador }).where(eq(schema.customers.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
+      if (args.id) { const [existing] = await db.select().from(schema.customers).where(eq(schema.customers.id, args.id)); if (!existing || existing.storeId !== args.storeId) throw new Error("Cliente não encontrado nesta loja."); await db.update(schema.customers).set({ name: args.name, phone: args.phone.replace(/\D/g,""), email: args.email, birthday: args.birthday, neighborhood: args.neighborhood, street: args.street, number: args.number, complement: args.complement, isAmbassador: args.isAmbassador }).where(eq(schema.customers.id, args.id)); ctx.invalidateQueries(); return { id: args.id }; }
       const [row] = await db.insert(schema.customers).values({ storeId: args.storeId, name: args.name, phone: args.phone.replace(/\D/g,""), email: args.email, birthday: args.birthday, neighborhood: args.neighborhood, street: args.street, number: args.number, complement: args.complement, isAmbassador: args.isAmbassador }).returning();
       if (!row) throw new Error("Não foi possível cadastrar o cliente.");
       ctx.invalidateQueries(); return { id: row.id };
@@ -4492,6 +4544,134 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       await db.delete(schema.broadcasts).where(eq(schema.broadcasts.id, args.id));
       ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
+
+  getMarketing: defineAction({
+    description: "Configurações de Marketing da loja (carrinho abandonado, Instagram, Google, automação, bônus, redes sociais, sorteios) e a lista de carrinhos abandonados em aberto.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ settings: marketingShape, abandonedCarts: z.array(abandonedCartShape) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const carts = await db.select().from(schema.abandonedCarts)
+        .where(and(eq(schema.abandonedCarts.storeId, args.storeId), eq(schema.abandonedCarts.status, "aberto")))
+        .orderBy(desc(schema.abandonedCarts.updatedAt));
+      return {
+        settings: parseMarketing(store.marketingJson ?? ""),
+        abandonedCarts: carts.map((c) => ({ id: c.id, customerName: c.customerName, customerPhone: c.customerPhone, itemsText: c.itemsText, subtotalCents: c.subtotalCents, status: c.status, recoveredAt: c.recoveredAt, createdAt: c.createdAt.toISOString(), updatedAt: c.updatedAt.toISOString() })),
+      };
+    },
+  }),
+
+  saveMarketingSettings: defineAction({
+    description: "Salva as Configurações de Marketing da loja.",
+    request: z.object({ storeId: z.number().int().positive(), settings: marketingShape }),
+    response: z.object({ settings: marketingShape }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const clean: MarketingSettings = {
+        ...args.settings,
+        abandonedDelayMin: Math.min(1440, Math.max(1, Math.round(args.settings.abandonedDelayMin) || 30)),
+        abandonedMessage: args.settings.abandonedMessage.trim().slice(0, 600) || MARKETING_DEFAULT.abandonedMessage,
+        instagramHandle: args.settings.instagramHandle.trim().replace(/^@/, "").slice(0, 60),
+        instagramCouponCode: args.settings.instagramCouponCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 30),
+        instagramPercent: Math.min(90, Math.max(0, Math.round(args.settings.instagramPercent) || 0)),
+        googleReviewUrl: args.settings.googleReviewUrl.trim().slice(0, 500),
+        autoBirthdayMessage: args.settings.autoBirthdayMessage.trim().slice(0, 600) || MARKETING_DEFAULT.autoBirthdayMessage,
+        autoInactiveDays: Math.min(365, Math.max(1, Math.round(args.settings.autoInactiveDays) || 30)),
+        autoInactiveMessage: args.settings.autoInactiveMessage.trim().slice(0, 600) || MARKETING_DEFAULT.autoInactiveMessage,
+        autoPostOrderMessage: args.settings.autoPostOrderMessage.trim().slice(0, 600) || MARKETING_DEFAULT.autoPostOrderMessage,
+        bonusCouponCode: args.settings.bonusCouponCode.trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 30),
+        bonusPercent: Math.min(90, Math.max(0, Math.round(args.settings.bonusPercent) || 0)),
+        bonusMinCents: Math.max(0, Math.round(args.settings.bonusMinCents) || 0),
+        socialInstagram: args.settings.socialInstagram.trim().slice(0, 300),
+        socialFacebook: args.settings.socialFacebook.trim().slice(0, 300),
+        socialTiktok: args.settings.socialTiktok.trim().slice(0, 300),
+        socialYoutube: args.settings.socialYoutube.trim().slice(0, 300),
+        // Histórico de sorteio só muda pelo drawRaffle, nunca por esta tela.
+        raffleHistory: parseMarketing(store.marketingJson ?? "").raffleHistory,
+      };
+      if (clean.googleReviewUrl && !/^https:\/\//i.test(clean.googleReviewUrl)) throw new Error("O link de avaliação do Google precisa começar com https://");
+      await db.update(schema.stores).set({ marketingJson: JSON.stringify(clean) }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { settings: clean };
+    },
+  }),
+
+  trackAbandonedCart: defineAction({
+    description: "Registra/atualiza a sacola em aberto do cliente no cardápio (só quando ele informou o WhatsApp). Sacola vazia ou pedido fechado marca como convertido e sai da recuperação.",
+    request: z.object({
+      storeId: z.number().int().positive(), deviceKey: z.string().trim().min(3).max(80),
+      customerName: z.string().trim().max(80).default(""), customerPhone: z.string().trim().max(30).default(""),
+      itemsText: z.string().trim().max(1000).default(""), subtotalCents: z.number().int().min(0).max(10000000).default(0),
+      converted: z.boolean().default(false),
+    }),
+    response: z.object({ ok: z.literal(true), tracked: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; tracked: boolean }> {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const settings = parseMarketing(store.marketingJson ?? "");
+      const phone = args.customerPhone.replace(/\D/g, "");
+      const [existing] = await db.select().from(schema.abandonedCarts)
+        .where(and(eq(schema.abandonedCarts.storeId, args.storeId), eq(schema.abandonedCarts.deviceKey, args.deviceKey), eq(schema.abandonedCarts.status, "aberto")));
+      if (args.converted || args.subtotalCents <= 0) {
+        if (existing) await db.update(schema.abandonedCarts).set({ status: "convertido", updatedAt: new Date() }).where(eq(schema.abandonedCarts.id, existing.id));
+        return { ok: true, tracked: false };
+      }
+      // Sem WhatsApp não há como recuperar; desligado também não registra.
+      if (!settings.abandonedEnabled || phone.length < 10) return { ok: true, tracked: false };
+      if (existing) {
+        await db.update(schema.abandonedCarts).set({ customerName: args.customerName, customerPhone: phone, itemsText: args.itemsText, subtotalCents: args.subtotalCents, updatedAt: new Date() }).where(eq(schema.abandonedCarts.id, existing.id));
+      } else {
+        await db.insert(schema.abandonedCarts).values({ storeId: args.storeId, deviceKey: args.deviceKey, customerName: args.customerName, customerPhone: phone, itemsText: args.itemsText, subtotalCents: args.subtotalCents });
+      }
+      return { ok: true, tracked: true };
+    },
+  }),
+
+  setAbandonedCartStatus: defineAction({
+    description: "Marca um carrinho abandonado como recuperado (mensagem enviada) ou descartado, tirando da lista de recuperação.",
+    request: z.object({ storeId: z.number().int().positive(), id: z.number().int().positive(), status: z.enum(["recuperado", "descartado"]) }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [cart] = await db.select().from(schema.abandonedCarts).where(eq(schema.abandonedCarts.id, args.id));
+      if (!cart || cart.storeId !== args.storeId) throw new Error("Carrinho não encontrado nesta loja.");
+      await db.update(schema.abandonedCarts).set({ status: args.status, recoveredAt: args.status === "recuperado" ? new Date().toISOString() : cart.recoveredAt, updatedAt: new Date() }).where(eq(schema.abandonedCarts.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  drawRaffle: defineAction({
+    description: "Sorteia um ganhador entre os clientes que pediram na loja no período (um voto por cliente) e guarda no histórico de sorteios.",
+    request: z.object({ storeId: z.number().int().positive(), prize: z.string().trim().min(1).max(120), periodDays: z.number().int().min(1).max(365).default(30) }),
+    response: z.object({ winnerName: z.string(), winnerPhone: z.string(), participants: z.number(), drawnAt: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const since = new Date(Date.now() - args.periodDays * 24 * 60 * 60 * 1000);
+      const rows = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      const byPhone = new Map<string, { name: string; phone: string }>();
+      for (const o of rows) {
+        if (o.createdAt < since || o.status === "cancelado" || o.status === "recusado") continue;
+        const phone = (o.customerPhone ?? "").replace(/\D/g, "");
+        if (phone.length < 10) continue;
+        if (!byPhone.has(phone)) byPhone.set(phone, { name: o.customerName, phone });
+      }
+      const participants = [...byPhone.values()];
+      if (participants.length === 0) throw new Error(`Nenhum cliente com pedido nos últimos ${args.periodDays} dias para sortear.`);
+      const winner = participants[Math.floor(Math.random() * participants.length)]!;
+      const settings = parseMarketing(store.marketingJson ?? "");
+      const drawnAt = new Date().toISOString();
+      settings.raffleHistory = [{ prize: args.prize, winnerName: winner.name, winnerPhone: winner.phone, participants: participants.length, periodDays: args.periodDays, drawnAt }, ...settings.raffleHistory].slice(0, 20);
+      await db.update(schema.stores).set({ marketingJson: JSON.stringify(settings) }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { winnerName: winner.name, winnerPhone: winner.phone, participants: participants.length, drawnAt };
     },
   }),
 

@@ -70,6 +70,10 @@ export const stores = sqliteTable("stores", {
   loyaltyPointsValue: integer("loyalty_points_value").notNull().default(1),
   loyaltyMinOrderCents: integer("loyalty_min_order_cents").notNull().default(0),
   loyaltyExpiryDays: integer("loyalty_expiry_days").notNull().default(0),
+  // Configurações de Marketing (Marketing-Outros) em JSON por loja:
+  // carrinho abandonado, Instagram, Google, automação, bônus, redes sociais
+  // e histórico de sorteios. Ver MARKETING_DEFAULT em actions.ts.
+  marketingJson: text("marketing_json").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
@@ -558,4 +562,21 @@ export const storeAudit = sqliteTable("store_audit", {
   action: text("action").notNull(),
   detail: text("detail").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Carrinho abandonado: sacola montada no cardápio com WhatsApp informado e
+// sem pedido fechado. Um registro aberto por aparelho/loja; ao fechar o
+// pedido vira "convertido" e sai da lista de recuperação.
+export const abandonedCarts = sqliteTable("abandoned_carts", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  deviceKey: text("device_key").notNull().default(""),
+  customerName: text("customer_name").notNull().default(""),
+  customerPhone: text("customer_phone").notNull().default(""),
+  itemsText: text("items_text").notNull().default(""),
+  subtotalCents: integer("subtotal_cents").notNull().default(0),
+  status: text("status", { enum: ["aberto", "recuperado", "convertido", "descartado"] }).notNull().default("aberto"),
+  recoveredAt: text("recovered_at").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });

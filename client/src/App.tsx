@@ -62,7 +62,14 @@ ListChecks,
 CalendarDays,
 Eye,
 FileText,
-Sparkles
+Sparkles,
+Cake,
+Camera,
+Globe,
+Mail,
+Magnet,
+Image as ImageIcon,
+Trophy
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -1489,6 +1496,18 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const total = subtotal - couponDiscount + effectiveFee + nightSurcharge - cashbackDiscount;
   const payMethods = (store?.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim()).filter(Boolean);
   const deviceKey = useMemo(() => getDeviceKey(), []);
+  // QR Code Mesa: link ?mesa=Nome identifica a mesa no pedido.
+  const mesaName = useMemo(() => { try { return (new URLSearchParams(window.location.search).get("mesa") ?? "").trim().slice(0, 40); } catch { return ""; } }, []);
+  // Carrinho abandonado: sacola com WhatsApp informado e sem finalizar é
+  // registrada para a loja recuperar (Marketing). Ao fechar o pedido, sai.
+  useEffect(() => {
+    if (subtotal <= 0 || customerPhone.replace(/\D/g, "").length < 10) return;
+    const t = window.setTimeout(() => {
+      void api.trackAbandonedCart({ storeId, deviceKey, customerName: customerName.trim(), customerPhone: customerPhone.trim(), itemsText: lines.map((l) => `${l.qty}x ${l.item.name}`).join(", "), subtotalCents: subtotal }).catch(() => undefined);
+    }, 2000);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subtotal, customerPhone, customerName, storeId]);
   const social = useQuery({ queryKey: ["social-feed", deviceKey], queryFn: () => api.listSocialFeed({ deviceKey }) });
   const storePosts = (social.data?.posts ?? []).filter((p) => p.storeId === storeId);
 
@@ -1568,7 +1587,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         customerName: customerName.trim(),
         customerPhone: customerPhone.trim(),
         address: finalAddress,
-        notes: notes.trim(),
+        notes: [mesaName ? `Pedido da ${mesaName} (QR da mesa)` : "", notes.trim()].filter(Boolean).join(" — "),
         paymentMethod,
         changeForCents: paymentMethod.toLowerCase().includes("dinheiro") ? parseBRL(changeFor) : null,
         couponCode: couponApplied?.code ?? "",
@@ -1598,6 +1617,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         scheduledAt.trim() ? `Agendado: ${scheduledAt.trim()}` : "",
         notes.trim() ? `Observações: ${notes.trim()}` : "",
       ].filter(Boolean);
+      void api.trackAbandonedCart({ storeId, deviceKey, converted: true }).catch(() => undefined);
       setPlaced({ orderId: result.orderId, waText: textLines.join("\n"), phone: customerPhone.trim(), pickupCode: result.pickupCode });
       saveLastOrder(storeId, result.orderId, customerPhone.trim());
       setTracking({ orderId: result.orderId, phone: customerPhone.trim() });
@@ -7008,42 +7028,501 @@ function IntegracoesTab({ store }: { store: Store }) {
 }
 
 
-function MarketingTab({ store }: { storeId: number; store: Store }) {
+type MarketingSettings = ApiResponse<typeof api, "getMarketing">["settings"];
+type MarketingCustomer = ApiResponse<typeof api, "listCustomers">["customers"][number];
+
+function QrImg({ link, size = 224, label }: { link: string; size?: number; label: string }) {
+  const [url, setUrl] = useState("");
+  useEffect(() => {
+    let alive = true;
+    QRCode.toDataURL(link, { width: 640, margin: 2 }).then((u) => { if (alive) setUrl(u); }).catch(() => { if (alive) setUrl(""); });
+    return () => { alive = false; };
+  }, [link]);
+  return url
+    ? <img src={url} alt={label} style={{ width: size, height: size }} className="mx-auto" />
+    : <p className="py-8 text-center text-sm text-[var(--dim)]">Gerando QR Code…</p>;
+}
+
+function MkToggle({ label, desc, checked, onChange }: { label: string; desc?: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <div className="flex items-start justify-between gap-3 py-2">
+      <div><p className="font-semibold">{label}</p>{desc && <p className="text-sm text-[var(--dim)]">{desc}</p>}</div>
+      <button type="button" role="switch" aria-checked={checked} aria-label={label} onClick={() => onChange(!checked)}
+        className={`relative h-7 w-12 shrink-0 rounded-full transition ${checked ? "bg-teal-600" : "bg-slate-300"}`}>
+        <span className={`absolute top-0.5 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "left-[22px]" : "left-0.5"}`} />
+      </button>
+    </div>
+  );
+}
+
+function birthdayParts(b: string): { day: number; month: number } | null {
+  const iso = b.match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (iso) return { day: Number(iso[3]), month: Number(iso[2]) };
+  const br = b.match(/(\d{1,2})\/(\d{1,2})/);
+  if (br) return { day: Number(br[1]), month: Number(br[2]) };
+  return null;
+}
+
+function MarketingTab({ storeId, store }: { storeId: number; store: Store }) {
+  const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
   const [copied, setCopied] = useState("");
   const menuLink = storeFullLink(store.slug);
-  const items: { key: string; title: string; desc: string; action?: string }[] = [
-    { key: "carrinho", title: "Recuperar carrinho abandonado", desc: "Envie um lembrete pelo WhatsApp para quem montou a sacola e não finalizou. Use a tela Disparos WhatsApp com a mensagem pronta.", action: "Ver a tela Disparos WhatsApp" },
-    { key: "clientes", title: "Cadastro de Clientes", desc: "Clientes são cadastrados no PDV e na tela Fidelidade / Cashback, com telefone, endereço, aniversário e e-mail.", action: "Ver a tela Fidelidade / Cashback" },
-    { key: "aniversariantes", title: "Cadastro de Aniversariantes", desc: "A data de aniversário fica no cadastro do cliente (PDV/Fidelidade). Filtre aniversariantes do mês na tela Fidelidade / Cashback.", action: "Ver a tela Fidelidade / Cashback" },
-    { key: "embaixadores", title: "Cadastro de Embaixadores", desc: "Marque clientes como embaixadores no cadastro (Fidelidade) e acompanhe indicados na tela Indicações.", action: "Ver a tela Fidelidade / Cashback / Mais" },
-    { key: "instagram", title: "Incentivos Instagram", desc: "Próximo módulo: cupom automático para quem postar e marcar a loja. Por enquanto, crie um cupom na tela Cupons e divulgue no Instagram da loja." },
-    { key: "google", title: "Avaliação no Google", desc: "Próximo módulo: link de avaliação automática pós-pedido. Dica: cole o link de avaliação do Google na descrição da loja em Configurações." },
-    { key: "qr-delivery", title: "QR Code Delivery", desc: `Aponte para o cardápio da loja: ${menuLink}`, action: "qr" },
-    { key: "qr-mesa", title: "QR Code Mesa", desc: `QR das mesas usa o mesmo link da loja: ${menuLink}. Imprima e cole nas mesas; o cliente abre o cardápio e pede.`, action: "qr" },
-    { key: "automacao", title: "Automação de Marketing", desc: "Próximo módulo: mensagens automáticas (aniversário, cliente sumido, pós-pedido). Hoje use Disparos WhatsApp manuais." },
-    { key: "bonus", title: "Bônus Novos Clientes", desc: "Crie um cupom de boas-vindas na tela Cupons (ex.: primeira compra) e ative o cashback de boas-vindas em Fidelidade.", action: "Ver a tela Cupons" },
-    { key: "pdf", title: "Gerar Cardápio PDF", desc: "Abra o cardápio da loja e use Imprimir/Salvar como PDF do navegador para gerar o PDF do cardápio.", action: "Abrir cardápio pelo botão Ver cardápio" },
-    { key: "ima", title: "Ímã de Geladeira", desc: "Próximo módulo: arte pronta do ímã com QR da loja. Use o QR Code Delivery acima para montar a arte na gráfica parceira (tela Parceiros)." },
-    { key: "redes", title: "Redes Sociais", desc: "Cadastre Instagram/Facebook da loja na descrição em Configurações e divulgue o link do cardápio nas bios." },
-    { key: "artes", title: "Exemplos de Artes", desc: "Próximo módulo: galeria de artes prontas para stories e feed com o link da loja." },
-    { key: "sorteio", title: "Sorteio", desc: "Próximo módulo: sorteio entre clientes que pediram no período. A base de clientes está na tela Fidelidade / Cashback." },
-    { key: "dicas", title: "Dicas de marketing", desc: "1) Cupom de primeira compra. 2) Disparo na sexta à tarde. 3) QR nas mesas e na embalagem. 4) Cashback para o cliente voltar. 5) Peça avaliação após a entrega." },
+
+  const mk = useQuery({ queryKey: ["marketing", storeId], queryFn: () => api.getMarketing({ storeId }) });
+  const customersQ = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
+  const tablesQ = useQuery({ queryKey: ["tables", storeId], queryFn: () => api.listTables({ storeId }) });
+  const menuQ = useQuery({ queryKey: ["menu", storeId], queryFn: () => api.getMenu({ storeId }), enabled: openKey === "pdf" });
+  const reportsQ = useQuery({ queryKey: ["reports-detail", storeId], queryFn: () => api.getReportsDetail({ storeId }), enabled: openKey === "automacao" });
+
+  const [draft, setDraft] = useState<MarketingSettings | null>(null);
+  useEffect(() => { if (mk.data && !draft) setDraft(mk.data.settings); }, [mk.data, draft]);
+  const set = (patch: Partial<MarketingSettings>) => setDraft((d) => (d ? { ...d, ...patch } : d));
+
+  const saveSettings = useMutation({
+    mutationFn: async () => { if (!draft) throw new Error("Aguarde carregar."); return api.saveMarketingSettings({ storeId, settings: draft }); },
+    onSuccess: (r) => { setDraft(r.settings); setErr(""); setMsg("Configurações de marketing salvas."); qc.invalidateQueries({ queryKey: ["marketing", storeId] }); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar."),
+  });
+  const saveBtn = (
+    <button type="button" className={`${btnPrimary} mt-3 w-full`} disabled={saveSettings.isPending || !draft} onClick={() => saveSettings.mutate()}>
+      {saveSettings.isPending ? "Salvando…" : "Salvar"}
+    </button>
+  );
+
+  const copy = (key: string, text: string) => { void copyTextToClipboard(text).then((ok) => { if (ok) setCopied(key); }); };
+  const copyBtn = (key: string, text: string, label = "Copiar texto") => (
+    <button type="button" className={btnGhost} onClick={() => copy(key, text)}><Copy size={15} /> {copied === key ? "Copiado!" : label}</button>
+  );
+  const personalize = (tpl: string, name: string) => tpl.replaceAll("[nome]", name.split(" ")[0] || "tudo bem").replaceAll("[loja]", store.name).replaceAll("[link]", menuLink);
+  const waBtn = (phone: string, text: string, label: string, onClick?: () => void) => (
+    <a href={`https://wa.me/${waIntlPhone(phone)}?text=${encodeURIComponent(text)}`} target="_blank" rel="noreferrer" onClick={onClick}
+      className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3 py-2 text-sm font-bold text-white"><MessageCircle size={15} /> {label}</a>
+  );
+
+  const customers = customersQ.data?.customers ?? [];
+  const invCustomers = () => qc.invalidateQueries({ queryKey: ["customers", storeId] });
+
+  // Cadastro de clientes (criar/editar/excluir, aniversário, embaixador)
+  const [custForm, setCustForm] = useState({ id: null as number | null, name: "", phone: "", email: "", birthday: "", neighborhood: "", isAmbassador: false });
+  const [custSearch, setCustSearch] = useState("");
+  const saveCustomer = useMutation({
+    mutationFn: async () => api.saveCustomer({ id: custForm.id, storeId, name: custForm.name.trim(), phone: custForm.phone.trim(), email: custForm.email.trim(), birthday: custForm.birthday, neighborhood: custForm.neighborhood.trim(), street: "", number: "", complement: "", isAmbassador: custForm.isAmbassador }),
+    onSuccess: () => { setCustForm({ id: null, name: "", phone: "", email: "", birthday: "", neighborhood: "", isAmbassador: false }); setErr(""); setMsg("Cliente salvo."); invCustomers(); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar cliente."),
+  });
+  const deleteCustomer = useMutation({ mutationFn: async (id: number) => api.deleteCustomer({ id }), onSuccess: invCustomers });
+  const toggleAmbassador = useMutation({
+    mutationFn: async (c: MarketingCustomer) => api.saveCustomer({ id: c.id, storeId, name: c.name, phone: c.phone, email: c.email, birthday: c.birthday, neighborhood: c.neighborhood, street: c.street, number: c.number, complement: c.complement, isAmbassador: !c.isAmbassador }),
+    onSuccess: invCustomers,
+  });
+  const customerForm = (
+    <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (!custForm.name.trim()) { setErr("Digite o nome do cliente."); return; } saveCustomer.mutate(); }}>
+      <div><label className={labelCls} htmlFor="mk-c-name">Nome *</label><input id="mk-c-name" className={inputCls} value={custForm.name} onChange={(e) => setCustForm({ ...custForm, name: e.target.value })} /></div>
+      <div><label className={labelCls} htmlFor="mk-c-phone">WhatsApp com DDD</label><input id="mk-c-phone" className={inputCls} inputMode="tel" value={custForm.phone} onChange={(e) => setCustForm({ ...custForm, phone: e.target.value })} /></div>
+      <div><label className={labelCls} htmlFor="mk-c-email">E-mail</label><input id="mk-c-email" className={inputCls} type="email" value={custForm.email} onChange={(e) => setCustForm({ ...custForm, email: e.target.value })} /></div>
+      <div><label className={labelCls} htmlFor="mk-c-birth">Aniversário</label><input id="mk-c-birth" className={inputCls} type="date" value={custForm.birthday} onChange={(e) => setCustForm({ ...custForm, birthday: e.target.value })} /></div>
+      <div><label className={labelCls} htmlFor="mk-c-hood">Bairro</label><input id="mk-c-hood" className={inputCls} value={custForm.neighborhood} onChange={(e) => setCustForm({ ...custForm, neighborhood: e.target.value })} /></div>
+      <label className="flex items-center gap-2 self-end pb-2 font-semibold"><input type="checkbox" checked={custForm.isAmbassador} onChange={(e) => setCustForm({ ...custForm, isAmbassador: e.target.checked })} className="h-5 w-5" /> Embaixador da loja</label>
+      <div className="flex gap-2 sm:col-span-2">
+        <button type="submit" className={btnPrimary} disabled={saveCustomer.isPending}>{custForm.id ? "Salvar cliente" : "Cadastrar cliente"}</button>
+        {custForm.id && <button type="button" className={btnGhost} onClick={() => setCustForm({ id: null, name: "", phone: "", email: "", birthday: "", neighborhood: "", isAmbassador: false })}>Cancelar edição</button>}
+      </div>
+    </form>
+  );
+  const editCustomer = (c: MarketingCustomer) => setCustForm({ id: c.id, name: c.name, phone: c.phone, email: c.email, birthday: /^\d{4}-\d{2}-\d{2}/.test(c.birthday) ? c.birthday.slice(0, 10) : "", neighborhood: c.neighborhood, isAmbassador: c.isAmbassador });
+
+  // Cupom de incentivo (Instagram / bônus): cria ou atualiza o cupom real
+  const createCoupon = useMutation({
+    mutationFn: async (a: { code: string; percent: number; minCents: number }) =>
+      api.saveCoupon({ id: null, storeId, code: a.code, discountType: "percent", discountValue: a.percent * 100, minOrderCents: a.minCents, expiresAt: "", maxUses: null, active: true }),
+    onSuccess: () => { setErr(""); setMsg("Cupom criado/ativado — já vale na sacola do cliente."); qc.invalidateQueries({ queryKey: ["coupons", storeId] }); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao criar cupom."),
+  });
+
+  const cartStatus = useMutation({
+    mutationFn: async (a: { id: number; status: "recuperado" | "descartado" }) => api.setAbandonedCartStatus({ storeId, id: a.id, status: a.status }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["marketing", storeId] }),
+  });
+
+  const [prize, setPrize] = useState("");
+  const [periodDays, setPeriodDays] = useState(30);
+  const draw = useMutation({
+    mutationFn: async () => api.drawRaffle({ storeId, prize: prize.trim(), periodDays }),
+    onSuccess: () => { setErr(""); qc.invalidateQueries({ queryKey: ["marketing", storeId] }); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao sortear."),
+  });
+
+  const [birthMonth, setBirthMonth] = useState(new Date().getMonth() + 1);
+  const today = new Date();
+  const birthdays = customers.filter((c) => birthdayParts(c.birthday)?.month === birthMonth)
+    .sort((a, b) => (birthdayParts(a.birthday)?.day ?? 0) - (birthdayParts(b.birthday)?.day ?? 0));
+  const ambassadors = customers.filter((c) => c.isAmbassador);
+  const carts = mk.data?.abandonedCarts ?? [];
+  const s = draft;
+
+  const sections: { key: string; title: string; icon: ReactNode; body: ReactNode }[] = [
+    {
+      key: "carrinho", title: "Recuperar carrinho abandonado", icon: <ShoppingBag size={20} />,
+      body: s && (<div>
+        <MkToggle label="Registrar sacolas abandonadas" desc="Quando o cliente monta a sacola, informa o WhatsApp e não finaliza, ela aparece aqui para você chamar. Sem WhatsApp informado, nada é registrado." checked={s.abandonedEnabled} onChange={(v) => set({ abandonedEnabled: v })} />
+        <div className="mt-2"><label className={labelCls} htmlFor="mk-delay">Esperar quantos minutos antes de chamar</label>
+          <input id="mk-delay" type="number" min={1} max={1440} className={inputCls + " max-w-32"} value={s.abandonedDelayMin} onChange={(e) => set({ abandonedDelayMin: Number(e.target.value) })} /></div>
+        <div className="mt-2"><label className={labelCls} htmlFor="mk-ab-msg">Mensagem de recuperação</label>
+          <textarea id="mk-ab-msg" rows={3} className={inputCls} value={s.abandonedMessage} onChange={(e) => set({ abandonedMessage: e.target.value })} />
+          <p className="mt-1 text-xs text-[var(--dim)]">Use [nome], [loja] e [link] — trocamos sozinho na hora de enviar.</p></div>
+        {saveBtn}
+        <h4 className="mt-5 font-display font-black">Sacolas em aberto ({carts.length})</h4>
+        {carts.length === 0 && <p className="mt-1 text-sm text-[var(--dim)]">Nenhuma sacola abandonada agora. Quando um cliente montar a sacola, informar o WhatsApp e sair sem finalizar, ela aparece aqui.</p>}
+        <div className="mt-2 space-y-2">{carts.map((c) => {
+          const mins = Math.max(0, Math.floor((Date.now() - new Date(c.updatedAt).getTime()) / 60000));
+          return (<div key={c.id} className="rounded-xl bg-[var(--bg)] p-3">
+            <p className="font-bold">{c.customerName || "Cliente"} · {fmt(c.subtotalCents)} <span className="text-sm font-normal text-[var(--dim)]">há {mins} min{mins < s.abandonedDelayMin ? ` (aguardar ${s.abandonedDelayMin} min)` : ""}</span></p>
+            <p className="text-sm text-[var(--dim)]">{c.itemsText}</p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {waBtn(c.customerPhone, personalize(s.abandonedMessage, c.customerName), "Chamar no WhatsApp", () => cartStatus.mutate({ id: c.id, status: "recuperado" }))}
+              <button type="button" className={btnGhost} onClick={() => cartStatus.mutate({ id: c.id, status: "descartado" })}>Descartar</button>
+            </div>
+          </div>);
+        })}</div>
+      </div>),
+    },
+    {
+      key: "clientes", title: "Cadastro de Clientes", icon: <Users size={20} />,
+      body: (<div>
+        <p className="text-sm text-[var(--dim)]">{customers.length} cliente(s) cadastrado(s). Quem pede pelo cardápio ou PDV entra sozinho; aqui você cadastra e corrige.</p>
+        {customerForm}
+        <div className="mt-4"><label className={labelCls} htmlFor="mk-c-search">Buscar cliente</label>
+          <input id="mk-c-search" className={inputCls} value={custSearch} onChange={(e) => setCustSearch(e.target.value)} placeholder="Nome ou telefone" /></div>
+        <div className="mt-2 space-y-2">
+          {customers.filter((c) => `${c.name} ${c.phone}`.toLowerCase().includes(custSearch.toLowerCase())).slice(0, 50).map((c) => (
+            <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg)] p-3">
+              <div><p className="font-bold">{c.name}{c.isAmbassador ? " ⭐" : ""}</p>
+                <p className="text-sm text-[var(--dim)]">{c.phone || "sem telefone"} · {c.totalOrders} pedido(s) · {fmt(c.totalSpentCents)}{c.birthday ? ` · 🎂 ${c.birthday.split("-").reverse().join("/")}` : ""}</p></div>
+              <div className="flex gap-2">
+                {c.phone && waBtn(c.phone, personalize("Olá [nome]! Aqui é da [loja]. Peça pelo link: [link]", c.name), "WhatsApp")}
+                <button type="button" className={btnGhost} onClick={() => editCustomer(c)}><Pencil size={15} /> Editar</button>
+                <button type="button" className={btnGhost} aria-label={`Excluir ${c.name}`} onClick={() => { if (window.confirm(`Excluir ${c.name} do cadastro?`)) deleteCustomer.mutate(c.id); }}><Trash2 size={15} /></button>
+              </div>
+            </div>))}
+          {customers.length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum cliente ainda — cadastre acima ou aguarde o primeiro pedido.</p>}
+        </div>
+      </div>),
+    },
+    {
+      key: "aniversariantes", title: "Cadastro de Aniversariantes", icon: <Cake size={20} />,
+      body: s && (<div>
+        <p className="text-sm text-[var(--dim)]">A data fica no cadastro do cliente. Escolha o mês e chame quem faz aniversário — a mensagem é a da Automação de Marketing.</p>
+        <div className="mt-2"><label className={labelCls} htmlFor="mk-b-month">Mês</label>
+          <select id="mk-b-month" className={inputCls + " max-w-52"} value={birthMonth} onChange={(e) => setBirthMonth(Number(e.target.value))}>
+            {["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"].map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
+          </select></div>
+        <div className="mt-3 space-y-2">
+          {birthdays.map((c) => { const p = birthdayParts(c.birthday)!; const isToday = p.day === today.getDate() && p.month === today.getMonth() + 1; return (
+            <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg)] p-3">
+              <p className="font-bold">🎂 {String(p.day).padStart(2, "0")}/{String(p.month).padStart(2, "0")} — {c.name}{isToday ? " (hoje!)" : ""}</p>
+              {c.phone ? waBtn(c.phone, personalize(s.autoBirthdayMessage, c.name), "Parabenizar") : <span className="text-sm text-[var(--dim)]">sem telefone</span>}
+            </div>); })}
+          {birthdays.length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum aniversariante neste mês. Cadastre a data em Cadastro de Clientes.</p>}
+        </div>
+      </div>),
+    },
+    {
+      key: "embaixadores", title: "Cadastro de Embaixadores", icon: <Star size={20} />,
+      body: (<div>
+        <p className="text-sm text-[var(--dim)]">Embaixador é o cliente fã que divulga a loja. Marque quem é embaixador e mande o link para ele compartilhar.</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          {copyBtn("embaixador", `Oi! Você é cliente especial da ${store.name} ⭐ Compartilhe nosso cardápio com quem você gosta: ${menuLink}`, "Copiar convite")}
+          <a href={`https://wa.me/?text=${encodeURIComponent(`Peça na ${store.name} pelo link: ${menuLink}`)}`} target="_blank" rel="noreferrer" className={btnPrimary}><Share2 size={15} /> Compartilhar link</a>
+        </div>
+        <h4 className="mt-4 font-display font-black">Embaixadores ({ambassadors.length})</h4>
+        <div className="mt-2 space-y-2">
+          {customers.slice(0, 50).map((c) => (
+            <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg)] p-3">
+              <p className="font-bold">{c.name} <span className="text-sm font-normal text-[var(--dim)]">· {c.totalOrders} pedido(s)</span></p>
+              <button type="button" className={c.isAmbassador ? btnPrimary : btnGhost} onClick={() => toggleAmbassador.mutate(c)}>
+                <Star size={15} /> {c.isAmbassador ? "Embaixador ⭐" : "Marcar embaixador"}
+              </button>
+            </div>))}
+          {customers.length === 0 && <p className="text-sm text-[var(--dim)]">Cadastre clientes primeiro (Cadastro de Clientes).</p>}
+        </div>
+      </div>),
+    },
+    {
+      key: "instagram", title: "Incentivos Instagram", icon: <Camera size={20} />,
+      body: s && (<div>
+        <p className="text-sm text-[var(--dim)]">Cliente posta foto marcando a loja e ganha cupom. Crie o cupom aqui e divulgue a regra no Instagram.</p>
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <div><label className={labelCls} htmlFor="mk-ig">@ da loja</label><input id="mk-ig" className={inputCls} value={s.instagramHandle} onChange={(e) => set({ instagramHandle: e.target.value })} placeholder="brangusburguer" /></div>
+          <div><label className={labelCls} htmlFor="mk-ig-code">Código do cupom</label><input id="mk-ig-code" className={inputCls} value={s.instagramCouponCode} onChange={(e) => set({ instagramCouponCode: e.target.value.toUpperCase() })} /></div>
+          <div><label className={labelCls} htmlFor="mk-ig-pct">Desconto (%)</label><input id="mk-ig-pct" type="number" min={0} max={90} className={inputCls} value={s.instagramPercent} onChange={(e) => set({ instagramPercent: Number(e.target.value) })} /></div>
+        </div>
+        {saveBtn}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className={btnPrimary} disabled={createCoupon.isPending || !s.instagramCouponCode} onClick={() => createCoupon.mutate({ code: s.instagramCouponCode, percent: s.instagramPercent, minCents: 0 })}>Criar/ativar cupom {s.instagramCouponCode}</button>
+          {copyBtn("ig-legenda", `Postou, ganhou! 📸 Tire uma foto do seu pedido, poste nos stories marcando @${s.instagramHandle || "sualoja"} e ganhe ${s.instagramPercent}% OFF com o cupom ${s.instagramCouponCode}. Peça pelo link: ${menuLink}`, "Copiar legenda")}
+          {s.instagramHandle && <a className={btnGhost} href={`https://instagram.com/${s.instagramHandle.replace(/^@/, "")}`} target="_blank" rel="noreferrer"><ExternalLink size={15} /> Abrir Instagram</a>}
+        </div>
+        <p className="mt-2 text-sm text-[var(--dim)]">Link direto com cupom aplicado: <strong>{menuLink}?cupom={s.instagramCouponCode}</strong></p>
+      </div>),
+    },
+    {
+      key: "google", title: "Avaliação no Google", icon: <Globe size={20} />,
+      body: s && (<div>
+        <p className="text-sm text-[var(--dim)]">Cole o link de avaliação da sua ficha no Google (Google Maps → sua empresa → Compartilhar → link de avaliação). Ele vira QR e mensagem pronta para pedir avaliação após a entrega.</p>
+        <div className="mt-2"><label className={labelCls} htmlFor="mk-google">Link de avaliação do Google</label>
+          <input id="mk-google" className={inputCls} value={s.googleReviewUrl} onChange={(e) => set({ googleReviewUrl: e.target.value })} placeholder="https://g.page/r/..." /></div>
+        {saveBtn}
+        {s.googleReviewUrl ? (<div className="mt-4">
+          <div className="marketing-print rounded-2xl border border-[var(--border)] bg-white p-5 text-center text-slate-900">
+            <p className="font-display text-2xl font-black">{store.name}</p>
+            <p className="mt-1">Gostou? Avalie a gente no Google ⭐⭐⭐⭐⭐</p>
+            <QrImg link={s.googleReviewUrl} label="QR Code de avaliação no Google" />
+            <p className="break-all text-sm">{s.googleReviewUrl}</p>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button type="button" className={btnPrimary} onClick={() => window.print()}><Printer size={15} /> Imprimir QR</button>
+            {copyBtn("google-msg", `Obrigado pelo pedido na ${store.name}! Se gostou, deixe sua avaliação no Google — ajuda demais: ${s.googleReviewUrl}`, "Copiar mensagem")}
+            <a className={btnGhost} href={s.googleReviewUrl} target="_blank" rel="noreferrer"><ExternalLink size={15} /> Testar link</a>
+          </div>
+        </div>) : <p className="mt-3 text-sm font-semibold text-amber-700">Sem o link ainda — cole acima e salve para gerar o QR.</p>}
+      </div>),
+    },
+    {
+      key: "qr-delivery", title: "QR Code Delivery", icon: <QrCode size={20} />,
+      body: (<div>
+        <div className="marketing-print rounded-2xl border border-[var(--border)] bg-white p-5 text-center text-slate-900">
+          <p className="font-display text-2xl font-black">{store.name}</p>
+          <p className="mt-1">Aponte a câmera e peça pelo cardápio</p>
+          <QrImg link={menuLink} size={256} label={`QR Code do cardápio de ${store.name}`} />
+          <p className="break-all font-semibold">{menuLink}</p>
+          {store.whatsapp && <p className="text-sm">WhatsApp: {fmtPhoneBR(store.whatsapp)}</p>}
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className={btnPrimary} onClick={() => window.print()}><Printer size={15} /> Imprimir</button>
+          {copyBtn("qr-link", menuLink, "Copiar link")}
+          <a className={btnGhost} href={`https://wa.me/?text=${encodeURIComponent(`Peça na ${store.name} pelo link: ${menuLink}`)}`} target="_blank" rel="noreferrer"><Share2 size={15} /> Compartilhar</a>
+        </div>
+        <p className="mt-2 text-sm text-[var(--dim)]">Cole na embalagem, no balcão e na vitrine: o cliente abre direto o seu cardápio.</p>
+      </div>),
+    },
+    {
+      key: "qr-mesa", title: "QR Code Mesa", icon: <QrCode size={20} />,
+      body: (<div>
+        <p className="text-sm text-[var(--dim)]">Um QR por mesa cadastrada. O cliente abre o cardápio já identificado com a mesa, e o pedido chega com a mesa nas observações.</p>
+        {(tablesQ.data?.tables ?? []).length === 0 && <p className="mt-2 text-sm font-semibold text-amber-700">Nenhuma mesa cadastrada ainda — cadastre em Mesas no painel e volte aqui.</p>}
+        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+          {(tablesQ.data?.tables ?? []).map((t) => { const link = `${menuLink}?mesa=${encodeURIComponent(t.name)}`; return (
+            <div key={t.id} className="marketing-print rounded-2xl border border-[var(--border)] bg-white p-4 text-center text-slate-900">
+              <p className="font-display text-xl font-black">{store.name}</p>
+              <p className="font-display text-lg font-bold">{t.name}</p>
+              <p className="text-sm">Aponte a câmera e peça da mesa</p>
+              <QrImg link={link} size={192} label={`QR Code da ${t.name}`} />
+              <p className="break-all text-xs">{link}</p>
+            </div>); })}
+        </div>
+        {(tablesQ.data?.tables ?? []).length > 0 && <button type="button" className={`${btnPrimary} mt-3`} onClick={() => window.print()}><Printer size={15} /> Imprimir QR das mesas</button>}
+      </div>),
+    },
+    {
+      key: "automacao", title: "Automação de Marketing", icon: <Mail size={20} />,
+      body: s && (<div>
+        <p className="rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-800">Envio 100% automático depende da API oficial do WhatsApp conectada (Configurações → Automação WhatsApp). Sem ela, as listas abaixo geram a mensagem pronta para você enviar um a um — nada é enviado sozinho sem conexão.</p>
+        <MkToggle label="Mensagem de aniversário" checked={s.autoBirthdayEnabled} onChange={(v) => set({ autoBirthdayEnabled: v })} />
+        <textarea aria-label="Mensagem de aniversário" rows={2} className={inputCls} value={s.autoBirthdayMessage} onChange={(e) => set({ autoBirthdayMessage: e.target.value })} />
+        <MkToggle label="Cliente sumido (reativação)" checked={s.autoInactiveEnabled} onChange={(v) => set({ autoInactiveEnabled: v })} />
+        <div className="flex items-center gap-2"><span className="text-sm font-semibold">Sem pedir há</span>
+          <input aria-label="Dias sem pedir" type="number" min={1} max={365} className={inputCls + " max-w-24"} value={s.autoInactiveDays} onChange={(e) => set({ autoInactiveDays: Number(e.target.value) })} /><span className="text-sm font-semibold">dias</span></div>
+        <textarea aria-label="Mensagem de reativação" rows={2} className={`${inputCls} mt-2`} value={s.autoInactiveMessage} onChange={(e) => set({ autoInactiveMessage: e.target.value })} />
+        <MkToggle label="Pós-pedido (agradecimento/avaliação)" checked={s.autoPostOrderEnabled} onChange={(v) => set({ autoPostOrderEnabled: v })} />
+        <textarea aria-label="Mensagem pós-pedido" rows={2} className={inputCls} value={s.autoPostOrderMessage} onChange={(e) => set({ autoPostOrderMessage: e.target.value })} />
+        <p className="mt-1 text-xs text-[var(--dim)]">Use [nome], [loja] e [link].</p>
+        {saveBtn}
+        <h4 className="mt-5 font-display font-black">Para enviar agora</h4>
+        {reportsQ.isLoading && <p className="text-sm text-[var(--dim)]">Carregando listas…</p>}
+        <p className="mt-2 font-semibold">🎂 Aniversariantes de hoje</p>
+        <div className="mt-1 space-y-2">
+          {customers.filter((c) => { const p = birthdayParts(c.birthday); return p && p.day === today.getDate() && p.month === today.getMonth() + 1; }).map((c) => (
+            <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg)] p-3"><p className="font-bold">{c.name}</p>
+              {c.phone ? waBtn(c.phone, personalize(s.autoBirthdayMessage, c.name), "Enviar") : <span className="text-sm text-[var(--dim)]">sem telefone</span>}</div>))}
+        </div>
+        <p className="mt-3 font-semibold">😴 Clientes sumidos (30+ dias)</p>
+        <div className="mt-1 space-y-2">
+          {(reportsQ.data?.inactiveCustomers ?? []).filter((c) => (c.daysSinceLastOrder ?? 9999) >= s.autoInactiveDays).slice(0, 20).map((c) => (
+            <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-[var(--bg)] p-3">
+              <p className="font-bold">{c.name} <span className="text-sm font-normal text-[var(--dim)]">{c.daysSinceLastOrder === null ? "nunca pediu" : `há ${c.daysSinceLastOrder} dias`}</span></p>
+              {c.phone ? waBtn(c.phone, personalize(s.autoInactiveMessage, c.name), "Enviar") : <span className="text-sm text-[var(--dim)]">sem telefone</span>}</div>))}
+          {reportsQ.data && (reportsQ.data.inactiveCustomers ?? []).length === 0 && <p className="text-sm text-[var(--dim)]">Nenhum cliente sumido. 🎉</p>}
+        </div>
+      </div>),
+    },
+    {
+      key: "bonus", title: "Bônus Novos Clientes", icon: <Gift size={20} />,
+      body: s && (<div>
+        <MkToggle label="Bônus de primeira compra" desc="Cupom de boas-vindas para divulgar a quem ainda não pediu." checked={s.bonusEnabled} onChange={(v) => set({ bonusEnabled: v })} />
+        <div className="mt-2 grid gap-2 sm:grid-cols-3">
+          <div><label className={labelCls} htmlFor="mk-bonus-code">Código</label><input id="mk-bonus-code" className={inputCls} value={s.bonusCouponCode} onChange={(e) => set({ bonusCouponCode: e.target.value.toUpperCase() })} /></div>
+          <div><label className={labelCls} htmlFor="mk-bonus-pct">Desconto (%)</label><input id="mk-bonus-pct" type="number" min={0} max={90} className={inputCls} value={s.bonusPercent} onChange={(e) => set({ bonusPercent: Number(e.target.value) })} /></div>
+          <div><label className={labelCls} htmlFor="mk-bonus-min">Pedido mínimo (R$)</label><input id="mk-bonus-min" inputMode="decimal" className={inputCls} value={s.bonusMinCents ? String(s.bonusMinCents / 100).replace(".", ",") : ""} onChange={(e) => set({ bonusMinCents: parseBRL(e.target.value) ?? 0 })} placeholder="0,00" /></div>
+        </div>
+        {saveBtn}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className={btnPrimary} disabled={createCoupon.isPending || !s.bonusCouponCode} onClick={() => createCoupon.mutate({ code: s.bonusCouponCode, percent: s.bonusPercent, minCents: s.bonusMinCents })}>Criar/ativar cupom {s.bonusCouponCode}</button>
+          {copyBtn("bonus-msg", `Primeira vez na ${store.name}? 🎁 Ganhe ${s.bonusPercent}% OFF com o cupom ${s.bonusCouponCode}. Peça pelo link: ${menuLink}?cupom=${s.bonusCouponCode}`, "Copiar mensagem")}
+        </div>
+        <p className="mt-2 text-sm text-[var(--dim)]">Link com bônus aplicado: <strong>{menuLink}?cupom={s.bonusCouponCode}</strong></p>
+      </div>),
+    },
+    {
+      key: "pdf", title: "Gerar Cardápio PDF", icon: <FileText size={20} />,
+      body: (<div>
+        <p className="text-sm text-[var(--dim)]">Cardápio montado com os itens ativos da loja. Toque em Imprimir e escolha “Salvar como PDF” no aparelho.</p>
+        {menuQ.isLoading && <p className="mt-2 text-sm text-[var(--dim)]">Carregando cardápio…</p>}
+        {menuQ.data && (<div className="marketing-print mt-3 rounded-2xl border border-[var(--border)] bg-white p-5 text-slate-900">
+          <p className="text-center font-display text-3xl font-black">{store.name}</p>
+          {store.description && <p className="text-center text-sm">{store.description}</p>}
+          <p className="text-center text-sm font-semibold">{menuLink}{store.whatsapp ? ` · WhatsApp ${fmtPhoneBR(store.whatsapp)}` : ""}</p>
+          {menuQ.data.categories.filter((cat) => cat.available).map((cat) => {
+            const items = cat.items.filter((i) => i.available && !i.deleted);
+            if (!items.length) return null;
+            return (<div key={cat.id} className="mt-4">
+              <h4 className="border-b-2 border-slate-900 pb-1 font-display text-xl font-black">{cat.name}</h4>
+              {items.map((i) => (<div key={i.id} className="flex items-baseline justify-between gap-3 py-1.5">
+                <div><p className="font-bold">{i.name}</p>{i.description && <p className="text-sm text-slate-600">{i.description}</p>}</div>
+                <p className="shrink-0 font-display font-black">{i.priceFromCents ? `a partir de ${fmt(i.priceFromCents)}` : fmt(i.priceCents)}</p>
+              </div>))}
+            </div>);
+          })}
+          <div className="mt-5 text-center"><QrImg link={menuLink} size={160} label="QR Code do cardápio" /><p className="text-sm font-semibold">Peça pelo QR Code</p></div>
+        </div>)}
+        <button type="button" className={`${btnPrimary} mt-3`} onClick={() => window.print()}><Printer size={15} /> Imprimir / Salvar PDF</button>
+      </div>),
+    },
+    {
+      key: "ima", title: "Ímã de Geladeira", icon: <Magnet size={20} />,
+      body: (<div>
+        <p className="text-sm text-[var(--dim)]">Arte pronta do ímã com o QR da loja: imprima em papel adesivo/magnético ou mande o arquivo para a gráfica.</p>
+        <div className="marketing-print mx-auto mt-3 max-w-sm rounded-3xl border-4 border-slate-900 bg-white p-5 text-center text-slate-900">
+          <p className="font-display text-3xl font-black">{store.name}</p>
+          <p className="mt-1 font-display text-lg font-bold">Bateu a fome? Peça aqui! 🍔</p>
+          <QrImg link={menuLink} size={224} label={`QR Code de ${store.name} para ímã de geladeira`} />
+          <p className="break-all font-semibold">{menuLink}</p>
+          {store.whatsapp && <p className="font-display text-lg font-black">WhatsApp {fmtPhoneBR(store.whatsapp)}</p>}
+          {store.hours && <p className="text-sm">{store.hours}</p>}
+        </div>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" className={btnPrimary} onClick={() => window.print()}><Printer size={15} /> Imprimir ímã</button>
+          {copyBtn("ima-link", menuLink, "Copiar link p/ gráfica")}
+        </div>
+      </div>),
+    },
+    {
+      key: "redes", title: "Redes Sociais", icon: <Share2 size={20} />,
+      body: s && (<div>
+        <p className="text-sm text-[var(--dim)]">Links das redes da loja, salvos no MaiaFood para você abrir e divulgar rápido.</p>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <div><label className={labelCls} htmlFor="mk-soc-ig">Instagram</label><input id="mk-soc-ig" className={inputCls} value={s.socialInstagram} onChange={(e) => set({ socialInstagram: e.target.value })} placeholder="https://instagram.com/sualoja" /></div>
+          <div><label className={labelCls} htmlFor="mk-soc-fb">Facebook</label><input id="mk-soc-fb" className={inputCls} value={s.socialFacebook} onChange={(e) => set({ socialFacebook: e.target.value })} placeholder="https://facebook.com/sualoja" /></div>
+          <div><label className={labelCls} htmlFor="mk-soc-tt">TikTok</label><input id="mk-soc-tt" className={inputCls} value={s.socialTiktok} onChange={(e) => set({ socialTiktok: e.target.value })} placeholder="https://tiktok.com/@sualoja" /></div>
+          <div><label className={labelCls} htmlFor="mk-soc-yt">YouTube</label><input id="mk-soc-yt" className={inputCls} value={s.socialYoutube} onChange={(e) => set({ socialYoutube: e.target.value })} placeholder="https://youtube.com/@sualoja" /></div>
+        </div>
+        {saveBtn}
+        <div className="mt-3 flex flex-wrap gap-2">
+          {([["Instagram", s.socialInstagram], ["Facebook", s.socialFacebook], ["TikTok", s.socialTiktok], ["YouTube", s.socialYoutube]] as [string, string][]).filter(([, u]) => u).map(([label, u]) => (
+            <a key={label} className={btnGhost} href={u.startsWith("http") ? u : `https://${u}`} target="_blank" rel="noreferrer"><ExternalLink size={15} /> {label}</a>))}
+          {copyBtn("bio", `${store.name} 🍔 Peça pelo link 👇\n${menuLink}`, "Copiar texto da bio")}
+        </div>
+      </div>),
+    },
+    {
+      key: "artes", title: "Exemplos de Artes", icon: <ImageIcon size={20} />,
+      body: s && (<div>
+        <p className="text-sm text-[var(--dim)]">Textos prontos para stories/feed e um cartaz imprimível com o QR da loja. Copie, cole na sua arte e poste.</p>
+        <div className="mt-3 space-y-2">
+          {([
+            ["arte-promo", "Promoção do dia", `🔥 PROMOÇÃO na ${store.name}! Hoje tem desconto pedindo pelo link. Corre: ${menuLink}`],
+            ["arte-novidade", "Novidade no cardápio", `✨ NOVIDADE na ${store.name}! Já está no cardápio — peça pelo link: ${menuLink}`],
+            ["arte-cupom", "Cupom", `🎁 Cupom ${s.bonusCouponCode} = ${s.bonusPercent}% OFF na ${store.name}. Use no link: ${menuLink}?cupom=${s.bonusCouponCode}`],
+            ["arte-fds", "Fim de semana", `🍔 Fim de semana pede ${store.name}! Peça sem sair de casa: ${menuLink}`],
+          ] as [string, string, string][]).map(([key, title, text]) => (
+            <div key={key} className="rounded-xl bg-[var(--bg)] p-3"><p className="font-bold">{title}</p><p className="mt-1 text-sm text-[var(--dim)]">{text}</p>
+              <div className="mt-2">{copyBtn(key, text)}</div></div>))}
+        </div>
+        <div className="marketing-print mx-auto mt-4 max-w-sm rounded-3xl bg-slate-900 p-6 text-center text-white">
+          <p className="font-display text-3xl font-black">{store.name}</p>
+          <p className="mt-1 font-display text-xl font-bold text-yellow-300">Peça pelo QR Code!</p>
+          <div className="mx-auto mt-3 w-fit rounded-2xl bg-white p-2"><QrImg link={menuLink} size={208} label="QR Code do cartaz" /></div>
+          <p className="mt-3 break-all font-semibold">{menuLink}</p>
+        </div>
+        <button type="button" className={`${btnPrimary} mt-3`} onClick={() => window.print()}><Printer size={15} /> Imprimir cartaz</button>
+      </div>),
+    },
+    {
+      key: "sorteio", title: "Sorteio", icon: <Trophy size={20} />,
+      body: s && (<div>
+        <p className="text-sm text-[var(--dim)]">Sorteia entre os clientes que pediram no período — um voto por cliente, sem contar pedido cancelado.</p>
+        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+          <div><label className={labelCls} htmlFor="mk-prize">Prêmio</label><input id="mk-prize" className={inputCls} value={prize} onChange={(e) => setPrize(e.target.value)} placeholder="Ex.: 1 lanche grátis" /></div>
+          <div><label className={labelCls} htmlFor="mk-period">Pedidos dos últimos (dias)</label><input id="mk-period" type="number" min={1} max={365} className={inputCls} value={periodDays} onChange={(e) => setPeriodDays(Number(e.target.value))} /></div>
+        </div>
+        <button type="button" className={`${btnPrimary} mt-3`} disabled={draw.isPending || !prize.trim()} onClick={() => draw.mutate()}>
+          <Trophy size={16} /> {draw.isPending ? "Sorteando…" : "Sortear ganhador"}
+        </button>
+        {draw.data && (<div className="mt-3 rounded-2xl bg-emerald-50 p-4 text-center">
+          <p className="text-sm font-semibold text-emerald-800">🏆 Ganhador entre {draw.data.participants} cliente(s)</p>
+          <p className="font-display text-2xl font-black text-emerald-900">{draw.data.winnerName}</p>
+          <div className="mt-2 flex flex-wrap justify-center gap-2">
+            {waBtn(draw.data.winnerPhone, `Parabéns, ${draw.data.winnerName.split(" ")[0]}! 🎉 Você ganhou no sorteio da ${store.name}: ${prize}. Chama a gente aqui para resgatar!`, "Avisar ganhador")}
+            {copyBtn("sorteio-post", `🏆 Resultado do sorteio da ${store.name}: o prêmio "${prize}" vai para ${draw.data.winnerName}! Parabéns 🎉 Obrigado a todos que participaram — peça pelo link: ${menuLink}`, "Copiar resultado p/ postar")}
+          </div>
+        </div>)}
+        {s.raffleHistory.length > 0 && (<div className="mt-4"><h4 className="font-display font-black">Sorteios anteriores</h4>
+          <div className="mt-2 space-y-2">{s.raffleHistory.map((r, i) => (
+            <div key={i} className="rounded-xl bg-[var(--bg)] p-3 text-sm"><strong>{r.prize}</strong> → {r.winnerName} · {r.participants} participante(s) · {new Date(r.drawnAt).toLocaleDateString("pt-BR")}</div>))}
+          </div></div>)}
+      </div>),
+    },
+    {
+      key: "dicas", title: "Dicas de marketing", icon: <Lightbulb size={20} />,
+      body: (<div className="space-y-2">
+        {[
+          ["Cupom de primeira compra", "Ative o Bônus Novos Clientes e divulgue o link com cupom nas redes e no balcão."],
+          ["Disparo na hora da fome", "Sexta e sábado no fim da tarde são os melhores horários para chamar no WhatsApp (Disparos WhatsApp)."],
+          ["QR em todo lugar", "QR Delivery na embalagem e na vitrine, QR Mesa nas mesas, ímã de geladeira na entrega."],
+          ["Cliente que volta", "Fidelidade/Cashback faz o cliente voltar; aniversariante chamado no dia vira pedido."],
+          ["Avaliação no Google", "Peça avaliação após a entrega com o QR da Avaliação no Google — loja bem avaliada vende mais."],
+          ["Recupere a sacola", "Chame quem montou a sacola e não finalizou em até 1 hora — é o pedido mais fácil de fechar."],
+        ].map(([title, desc]) => (<div key={title} className="rounded-xl bg-[var(--bg)] p-3"><p className="font-bold">{title}</p><p className="text-sm text-[var(--dim)]">{desc}</p></div>))}
+      </div>),
+    },
   ];
-  const filtered = items.filter((i) => i.title.toLowerCase().includes(search.toLowerCase()));
+
+  const norm = (t: string) => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  const filtered = sections.filter((sec) => norm(sec.title).includes(norm(search)));
+
   return (
     <section className="mt-5">
-      <h3 className="font-display text-xl font-black">Configurações de Marketing</h3>
-      <div className="mt-3"><label htmlFor="mk-search" className={labelCls}>Buscar funcionalidade</label><input id="mk-search" className={inputCls} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Ex.: QR Code, sorteio, aniversariantes…" /></div>
+      <h3 className="text-center font-display text-2xl font-black">Configurações de Marketing</h3>
+      <div className="mt-3 flex gap-2">
+        <input aria-label="Buscar Funcionalidade" className={inputCls} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Buscar Funcionalidade" />
+        <span className="flex items-center rounded-xl bg-[#1d3557] px-3 text-white"><Search size={18} /></span>
+      </div>
+      {msg && <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">{msg}</p>}
+      {err && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{err}</p>}
+      {mk.isLoading && <p className="mt-3 text-[var(--dim)]">Carregando marketing…</p>}
       <div className="mt-3 space-y-2">
-        {filtered.map((i) => (
-          <div key={i.key} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
-            <button type="button" aria-expanded={openKey === i.key} onClick={() => setOpenKey(openKey === i.key ? null : i.key)} className="flex w-full items-center justify-between px-4 py-3 text-left font-display font-bold">{i.title}<span aria-hidden>{openKey === i.key ? "−" : "›"}</span></button>
-            {openKey === i.key && (<div className="border-t border-[var(--border)] px-4 py-3 text-sm text-[var(--dim)]"><p>{i.desc}</p>
-              {i.action === "qr" && (<div className="mt-3 flex flex-wrap items-center gap-3"><div><p className="font-semibold text-[var(--text)]">{menuLink}</p><p className="text-sm">Copie o link e gere o QR Code na gráfica ou em qualquer gerador de QR — cole nas mesas e nas embalagens.</p><button type="button" className={`${btnGhost} mt-2`} onClick={() => { void copyTextToClipboard(menuLink).then((ok) => { if (ok) setCopied(i.key); }); }}>{copied === i.key ? "Link copiado!" : "Copiar link"}</button></div></div>)}
-              {i.action && i.action !== "qr" && <p className="mt-2 font-semibold text-[var(--accent)]">{i.action}</p>}
-            </div>)}
+        {filtered.map((sec) => (
+          <div key={sec.key} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+            <button type="button" aria-expanded={openKey === sec.key} onClick={() => setOpenKey(openKey === sec.key ? null : sec.key)}
+              className="flex w-full items-center gap-3 px-4 py-3.5 text-left">
+              <span aria-hidden>{sec.icon}</span>
+              <span className="flex-1 text-center font-display font-bold">{sec.title}</span>
+              <span aria-hidden>{openKey === sec.key ? "−" : "›"}</span>
+            </button>
+            {openKey === sec.key && <div className="border-t border-[var(--border)] px-4 py-3">{sec.body}</div>}
           </div>
         ))}
         {filtered.length === 0 && <p className="text-[var(--dim)]">Nenhuma funcionalidade encontrada para essa busca.</p>}
