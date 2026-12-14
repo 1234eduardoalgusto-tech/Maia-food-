@@ -10357,8 +10357,9 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
     QRCode.toDataURL(payload, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
     return () => { alive = false; };
   }, [qrInvoiceId, qrInvoice?.pixQrCode, qrInvoice?.pixCode]);
-  const statusLabel = (s: string) => s === "pago" ? "Pago" : s === "atrasado" ? "Atrasado" : "Em aberto";
-  const statusCls = (s: string) => s === "pago" ? "font-semibold text-emerald-600" : s === "atrasado" ? "font-semibold text-red-600" : "font-semibold text-amber-600";
+  const statusLabel = (s: string) => s === "pago" ? "Pago" : s === "gratis" ? "Grátis" : s === "atrasado" ? "Atrasado" : "Em aberto";
+  const statusCls = (s: string) => s === "pago" || s === "gratis" ? "font-semibold text-emerald-600" : s === "atrasado" ? "font-semibold text-red-600" : "font-semibold text-amber-600";
+  const freeUntil = q.data?.freeUntil ?? "";
   const fmtDue = (d: string) => d ? new Date(`${d}T12:00:00`).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "") : "a definir";
   return (
     <section className="mt-5 max-w-3xl">
@@ -10376,6 +10377,9 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
           </>
         ) : (
           <p className="text-sm text-[var(--dim)]">WhatsApp do nosso Financeiro: ainda não configurado pelo dono do Maia Food (Painel do Dono → Configurações da plataforma → WhatsApp financeiro).</p>
+        )}
+        {freeUntil && (
+          <p role="status" className="mt-5 rounded-xl bg-emerald-50 px-4 py-3 text-base font-bold text-emerald-800">Sua mensalidade está grátis até {fmtDataBR(freeUntil)} — nada a pagar neste período.</p>
         )}
         <p className="mt-5 text-base leading-relaxed">Caso você tenha uma mensalidade aberta, a data de vencimento é sempre o dia 10. A plataforma está sujeita a bloqueio a partir do dia 13 caso a mensalidade não seja paga. Os dias 11 e 12 são tolerância e, pagando o PIX, a liberação é automática.</p>
         <p className="mt-2 text-sm text-[var(--dim)]">Como o valor é calculado: o sistema soma tudo que sua loja vende no mês e enquadra na faixa — até R$ 2.000 grátis; acima de R$ 2.000 até R$ 5.000, R$ 60; acima de R$ 5.000 até R$ 100.000, R$ 100; acima disso, valor a combinar. Fecha no fim do mês e vence dia 10 do mês seguinte. Neste mês ({store.billingMonthLabel}) sua loja vendeu {fmt(store.monthSalesCents)} — faixa {store.tierLabel}.</p>
@@ -10403,8 +10407,8 @@ function MensalidadeTab({ storeId, store }: { storeId: number; store: Store }) {
                   <td className="py-3 pr-3 whitespace-nowrap">{fmtDue(inv.dueDate)}{inv.referenceMonth ? <span className="block text-xs text-[var(--dim)]">Referência {inv.referenceMonth.split("-").reverse().join("/")}</span> : null}</td>
                   <td className="py-3 pr-3 whitespace-nowrap font-semibold">{fmt(inv.amountCents)}</td>
                   <td className="py-3 pr-3"><span className={statusCls(inv.status)}>{statusLabel(inv.status)}</span>{inv.blocking && <span className="mt-1 block text-xs font-bold text-red-700">Bloqueando a loja</span>}</td>
-                  <td className="py-3 pr-3">{inv.status !== "pago" && (inv.pixQrCode || inv.pixCode) ? <button type="button" className="font-semibold text-sky-700 underline" onClick={() => setQrInvoiceId(inv.id)}>Ver QR</button> : <span className="text-[var(--dim)]">—</span>}</td>
-                  <td className="py-3">{inv.status !== "pago" && inv.pixCode ? <button type="button" className="font-semibold text-sky-700 underline" onClick={() => { void copyTextToClipboard(inv.pixCode).then((ok) => { if (ok) setCopiedId(inv.id); }); }}>{copiedId === inv.id ? "Copiado!" : "Copiar"}</button> : <span className="text-[var(--dim)]">{inv.status === "pago" ? "—" : "PIX ainda não gerado"}</span>}</td>
+                  <td className="py-3 pr-3">{inv.status !== "pago" && inv.status !== "gratis" && (inv.pixQrCode || inv.pixCode) ? <button type="button" className="font-semibold text-sky-700 underline" onClick={() => setQrInvoiceId(inv.id)}>Ver QR</button> : <span className="text-[var(--dim)]">—</span>}</td>
+                  <td className="py-3">{inv.status !== "pago" && inv.status !== "gratis" && inv.pixCode ? <button type="button" className="font-semibold text-sky-700 underline" onClick={() => { void copyTextToClipboard(inv.pixCode).then((ok) => { if (ok) setCopiedId(inv.id); }); }}>{copiedId === inv.id ? "Copiado!" : "Copiar"}</button> : <span className="text-[var(--dim)]">{inv.status === "pago" || inv.status === "gratis" ? "—" : "PIX ainda não gerado"}</span>}</td>
                 </tr>
               ))}
               {invoices.length === 0 && !q.isLoading && (
@@ -12103,6 +12107,160 @@ export function AdminGeral({ stores }: { stores: Store[] }) {
   );
 }
 
+/* Mensalidade grátis concedida pelo dono: SÓ aqui, no Painel do dono.
+   O lojista não vê esta opção, não pede e não gerencia — ele só deixa de
+   ser cobrado no período. Concede pelo e-mail/telefone/CPF-CNPJ da pessoa;
+   se ela ainda não tem loja, fica pendente e vale quando ela se cadastrar. */
+function MensalidadeGratisSection({ stores }: { stores: Store[] }) {
+  const qc = useQueryClient();
+  const [identifier, setIdentifier] = useState("");
+  const [months, setMonths] = useState(12);
+  const [reason, setReason] = useState("");
+  const [excluded, setExcluded] = useState<number[]>([]);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [confirmRevoke, setConfirmRevoke] = useState<number | null>(null);
+  const history = useQuery({ queryKey: ["free-periods"], queryFn: () => api.listFreePeriods({ adminToken: readOwnerToken() }) });
+  const invalidate = () => {
+    qc.invalidateQueries({ queryKey: ["free-periods"] });
+    qc.invalidateQueries({ queryKey: ["stores"] });
+    qc.invalidateQueries({ queryKey: ["owner-overview"] });
+    qc.invalidateQueries({ queryKey: ["admin-invoices"] });
+  };
+  const matches = (() => {
+    const raw = identifier.trim();
+    if (raw.length < 3) return [];
+    const digits = raw.replace(/\D/g, "");
+    const noCountry = digits.startsWith("55") && digits.length > 11 ? digits.slice(2) : digits;
+    return stores.filter((s) => {
+      if (raw.includes("@")) return (s.email ?? "").trim().toLowerCase() === raw.toLowerCase();
+      const wa = (s.whatsapp ?? "").replace(/\D/g, "");
+      const waNo = wa.startsWith("55") && wa.length > 11 ? wa.slice(2) : wa;
+      const tax = (s.taxId ?? "").replace(/\D/g, "");
+      if (digits.length === 11 || digits.length === 14) return tax === digits || wa === digits || waNo === digits;
+      if (digits.length >= 10) return wa === digits || waNo === noCountry;
+      return false;
+    });
+  })();
+  const selected = matches.filter((s) => !excluded.includes(s.id));
+  const grant = useMutation({
+    mutationFn: async () => api.grantFreePeriod({
+      identifier: identifier.trim(), months, reason: reason.trim(),
+      storeIds: selected.map((s) => s.id), adminToken: readOwnerToken(),
+    }),
+    onSuccess: (r) => {
+      setErr("");
+      const parts = r.grants.map((g) => g.pending
+        ? `pendente para esse dado — vale quando a loja se cadastrar, grátis até ${fmtDataBR(g.endsOn)}`
+        : `${g.storeName} grátis até ${fmtDataBR(g.endsOn)}`);
+      setMsg(`Concedido: ${parts.join("; ")}.${r.waivedInvoices > 0 ? ` ${r.waivedInvoices} fatura(s) aberta(s) viraram grátis.` : ""}`);
+      setIdentifier(""); setReason(""); setExcluded([]);
+      invalidate();
+    },
+    onError: (e) => { setMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível conceder."); },
+  });
+  const revoke = useMutation({
+    mutationFn: async (id: number) => api.revokeFreePeriod({ id, adminToken: readOwnerToken() }),
+    onSuccess: () => { setConfirmRevoke(null); setMsg("Mensalidade grátis revogada — a cobrança volta nos próximos vencimentos, sem cobrar o período já coberto."); invalidate(); },
+    onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível revogar."),
+  });
+  const statusLabel: Record<string, string> = { ativa: "Ativa", pendente: "Pendente (aguardando cadastro)", encerrada: "Encerrada", revogada: "Revogada" };
+  const statusCls: Record<string, string> = {
+    ativa: "bg-emerald-100 text-emerald-800", pendente: "bg-amber-100 text-amber-800",
+    encerrada: "bg-[var(--surface-alt)] text-[var(--dim)]", revogada: "bg-red-100 text-red-800",
+  };
+  const kindLabel: Record<string, string> = { email: "E-mail", telefone: "Telefone", cpf_cnpj: "CPF/CNPJ" };
+  return (
+    <section className="mt-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="font-display text-xl font-black">Mensalidade grátis — só você concede</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        Dê um período de mensalidade grátis (ex.: 1 ano) para uma pessoa pelo e-mail, telefone ou CPF/CNPJ dela.
+        Isso é invisível para o lojista: ele não vê opção de pedir, não pede e não gerencia — só deixa de ser cobrado no período, sem bloqueio.
+        Se a pessoa ainda não tem loja, fica pendente e vale sozinho quando ela se cadastrar com esse dado.
+      </p>
+      <form className="mt-4 grid gap-3 sm:grid-cols-[1fr_auto]" onSubmit={(e) => { e.preventDefault(); setMsg(""); setErr(""); grant.mutate(); }}>
+        <div>
+          <label htmlFor="free-identifier" className={labelCls}>E-mail, telefone ou CPF/CNPJ da pessoa</label>
+          <input id="free-identifier" className={inputCls} value={identifier} onChange={(e) => { setIdentifier(e.target.value); setExcluded([]); }} placeholder="ex.: loja@exemplo.com, 43 99999-9999 ou CPF/CNPJ" autoComplete="off" />
+        </div>
+        <div>
+          <label htmlFor="free-months" className={labelCls}>Período grátis</label>
+          <select id="free-months" className={inputCls} value={months} onChange={(e) => setMonths(Number(e.target.value))}>
+            <option value={1}>1 mês</option>
+            <option value={3}>3 meses</option>
+            <option value={6}>6 meses</option>
+            <option value={12}>1 ano (12 meses)</option>
+            <option value={24}>2 anos (24 meses)</option>
+          </select>
+        </div>
+        <div className="sm:col-span-2">
+          <label htmlFor="free-reason" className={labelCls}>Motivo (opcional, só você vê)</label>
+          <input id="free-reason" className={inputCls} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="ex.: parceria, loja pioneira, acordo comercial" maxLength={300} />
+        </div>
+        {identifier.trim().length >= 3 && (
+          <div className="rounded-xl bg-[var(--surface-alt)] p-3 sm:col-span-2">
+            {matches.length === 0 ? (
+              <p className="text-sm font-semibold">Nenhuma loja com esse dado ainda — a concessão fica <strong>pendente</strong> e vale quando a loja se cadastrar com ele.</p>
+            ) : (
+              <>
+                <p className="text-sm font-bold">Lojas encontradas — conceder para:</p>
+                <ul className="mt-2 space-y-1.5">
+                  {matches.map((s) => (
+                    <li key={s.id}>
+                      <label className="flex items-center gap-2 text-sm font-semibold">
+                        <input type="checkbox" className="h-5 w-5 accent-[var(--accent)]" checked={!excluded.includes(s.id)}
+                          onChange={(e) => setExcluded((prev) => e.target.checked ? prev.filter((id) => id !== s.id) : [...prev, s.id])} />
+                        {s.name}{s.cityLabel ? ` · ${s.cityLabel}` : ""}
+                      </label>
+                    </li>
+                  ))}
+                </ul>
+              </>
+            )}
+          </div>
+        )}
+        <div className="sm:col-span-2">
+          <button type="submit" disabled={grant.isPending || identifier.trim().length < 3 || (matches.length > 0 && selected.length === 0)} className={btnPrimary}>
+            {grant.isPending ? "Concedendo…" : `Conceder ${months === 12 ? "1 ano" : months === 24 ? "2 anos" : `${months} ${months === 1 ? "mês" : "meses"}`} grátis`}
+          </button>
+          {msg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-700">{msg}</p>}
+          {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+        </div>
+      </form>
+      <div className="mt-5">
+        <h3 className="font-display text-base font-black">Histórico de concessões</h3>
+        {history.isLoading && <p className="mt-2 text-sm text-[var(--dim)]">Carregando…</p>}
+        <ul className="mt-2 divide-y divide-[var(--border)]">
+          {(history.data?.periods ?? []).map((p) => (
+            <li key={p.id} className="flex flex-wrap items-center gap-2 py-2.5 text-sm">
+              <span className={`rounded-full px-2.5 py-1 text-xs font-black ${statusCls[p.status] ?? ""}`}>{statusLabel[p.status] ?? p.status}</span>
+              <span className="font-semibold">{p.storeName || "Sem loja ainda"}</span>
+              <span className="text-[var(--dim)]">
+                {kindLabel[p.identifierKind]} {p.identifierValue} · {p.months} {p.months === 1 ? "mês" : "meses"} · {fmtDataBR(p.startsOn)} a <strong className="text-[var(--text)]">{fmtDataBR(p.endsOn)}</strong>
+                {p.reason ? ` · ${p.reason}` : ""}
+              </span>
+              {(p.status === "ativa" || p.status === "pendente") && (
+                confirmRevoke === p.id ? (
+                  <button type="button" disabled={revoke.isPending} onClick={() => revoke.mutate(p.id)} className="ml-auto rounded-lg bg-red-600 px-3 py-1.5 text-sm font-bold text-white">
+                    Revogar mesmo?
+                  </button>
+                ) : (
+                  <button type="button" onClick={() => setConfirmRevoke(p.id)} className="ml-auto rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-bold">
+                    Revogar
+                  </button>
+                )
+              )}
+            </li>
+          ))}
+          {!history.isLoading && (history.data?.periods ?? []).length === 0 && (
+            <li className="py-2 text-sm text-[var(--dim)]">Nenhuma mensalidade grátis concedida ainda.</li>
+          )}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
 function DonoView(props: {
   stores: Store[];
   loading: boolean;
@@ -12222,6 +12380,8 @@ function DonoPanel({
           </ul>
         </section>
       )}
+
+      <MensalidadeGratisSection stores={stores} />
 
       <section className="mt-6 rounded-2xl border-2 border-[var(--accent)] bg-[var(--surface)] p-5">
         <h2 className="font-display text-xl font-black">Cadastrar nova loja — bem simples</h2>

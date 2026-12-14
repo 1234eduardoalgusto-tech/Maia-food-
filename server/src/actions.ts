@@ -208,14 +208,15 @@ export function billingBlockDate(dueDate: string): Date | null {
  * 00:00 do dia 13 bloqueada (se a fatura não estiver paga).
  */
 export function isInvoiceBlockingAt(dueDate: string, status: string, now: Date): boolean {
-  if (status === "pago") return false;
+  if (status === "pago" || status === "gratis") return false;
   const blockAt = billingBlockDate(dueDate);
   if (!blockAt) return false;
   return now.getTime() >= blockAt.getTime();
 }
 
-export function invoiceDisplayStatus(inv: { dueDate: string; status: string }, now: Date): "aberto" | "pago" | "atrasado" {
+export function invoiceDisplayStatus(inv: { dueDate: string; status: string }, now: Date): "aberto" | "pago" | "atrasado" | "gratis" {
   if (inv.status === "pago") return "pago";
+  if (inv.status === "gratis") return "gratis";
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(inv.dueDate.trim());
   if (m) {
     const dueEnd = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1, 0, 0, 0, 0);
@@ -235,9 +236,97 @@ export function invoiceDisplayStatus(inv: { dueDate: string; status: string }, n
  */
 export type MensalidadeNoticePhase = "nenhuma" | "vence" | "tolerancia" | "bloqueado";
 export function mensalidadeNoticePhase(inv: { dueDate: string; status: string } | null, now: Date): MensalidadeNoticePhase {
-  if (!inv || inv.status === "pago") return "nenhuma";
+  if (!inv || inv.status === "pago" || inv.status === "gratis") return "nenhuma";
   if (isInvoiceBlockingAt(inv.dueDate, inv.status, now)) return "bloqueado";
   return invoiceDisplayStatus(inv, now) === "atrasado" ? "tolerancia" : "vence";
+}
+
+/**
+ * Mensalidade grátis concedida pelo dono da plataforma (regra do Eduardo,
+ * 2026-12-14): ele pode dar, por exemplo, 1 ano de mensalidade grátis para
+ * uma pessoa pelo e-mail/telefone/CPF-CNPJ dela. Isso é INVISÍVEL para o
+ * lojista: não existe opção de pedir no painel da loja, ninguém pede e
+ * ninguém gerencia — só o dono concede, revoga e vê o histórico, no Painel
+ * do dono. No período concedido a loja não é cobrada e não bloqueia:
+ * fatura com vencimento dentro do período não nasce; fatura aberta que já
+ * existia vira "gratis" na concessão (desbloqueia na hora). Revogar encerra
+ * daí para frente, sem cobrança retroativa do que já foi coberto.
+ * Identificador sem loja cadastrada fica pendente e amarra sozinho quando
+ * a loja se cadastrar com aquele e-mail/telefone/CPF-CNPJ.
+ */
+export type FreeIdentifierKind = "email" | "telefone" | "cpf_cnpj";
+export function normalizeFreeIdentifier(raw: string): { kind: FreeIdentifierKind; value: string } {
+  const text = raw.trim();
+  if (text.includes("@")) {
+    const email = text.toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error("Digite um e-mail válido, um telefone com DDD ou um CPF/CNPJ.");
+    return { kind: "email", value: email };
+  }
+  const digits = text.replace(/\D/g, "");
+  if (digits.length === 11 || digits.length === 14) {
+    // 11 dígitos pode ser CPF ou celular com DDD: guarda como CPF/CNPJ e o
+    // casamento abaixo confere os dois campos da loja.
+    return { kind: "cpf_cnpj", value: digits };
+  }
+  if (digits.length >= 10) {
+    const noCountry = digits.startsWith("55") && digits.length > 11 ? digits.slice(2) : digits;
+    return { kind: "telefone", value: noCountry };
+  }
+  throw new Error("Digite um e-mail válido, um telefone com DDD ou um CPF/CNPJ.");
+}
+function storeMatchesFreeIdentifier(
+  store: { email?: string | null; whatsapp?: string | null; taxId?: string | null },
+  kind: FreeIdentifierKind,
+  value: string,
+): boolean {
+  if (kind === "email") return (store.email ?? "").trim().toLowerCase() === value;
+  const wa = (store.whatsapp ?? "").replace(/\D/g, "");
+  const waNo = wa.startsWith("55") && wa.length > 11 ? wa.slice(2) : wa;
+  const tax = (store.taxId ?? "").replace(/\D/g, "");
+  if (kind === "telefone") return wa === value || waNo === value;
+  // cpf_cnpj: 11 dígitos também casa com o WhatsApp (celular com DDD).
+  return tax === value || wa === value || waNo === value;
+}
+/** Dia local (YYYY-MM-DD) de uma data, no relógio da cobrança. */
+export function billingDayKey(d: Date): string {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+/**
+ * Período de N meses a partir de hoje: começa hoje e o último dia coberto é
+ * a véspera do mesmo dia daqui a N meses (12 meses em 14/12/2026 cobre até
+ * 13/12/2027 — 12 vencimentos dia 10 dentro do período).
+ */
+export function freePeriodRange(months: number, now: Date): { startsOn: string; endsOn: string } {
+  const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const endExclusive = new Date(start.getFullYear(), start.getMonth() + months, start.getDate());
+  // Dia 31 + 1 mês transborda (31/01 -> 03/03): volta para o fim do mês alvo.
+  if (endExclusive.getDate() !== start.getDate()) endExclusive.setDate(0);
+  const end = new Date(endExclusive.getFullYear(), endExclusive.getMonth(), endExclusive.getDate() - 1);
+  return { startsOn: billingDayKey(start), endsOn: billingDayKey(end) };
+}
+type FreePeriodRow = typeof schema.subscriptionFreePeriods.$inferSelect;
+export function freePeriodStatusAt(row: Pick<FreePeriodRow, "status" | "startsOn" | "endsOn" | "storeId">, now: Date): "ativa" | "pendente" | "encerrada" | "revogada" {
+  if (row.status === "revogada") return "revogada";
+  const today = billingDayKey(now);
+  if (today > row.endsOn) return "encerrada";
+  if (!row.storeId) return "pendente";
+  return "ativa";
+}
+/** Período grátis vigente da loja hoje (o que termina por último), ou null. */
+async function activeFreePeriod(db: Db, storeId: number, now = billingNow()): Promise<FreePeriodRow | null> {
+  const rows = await db.select().from(schema.subscriptionFreePeriods).where(eq(schema.subscriptionFreePeriods.storeId, storeId));
+  const today = billingDayKey(now);
+  const active = rows.filter((r) => r.status === "ativa" && r.startsOn <= today && today <= r.endsOn);
+  active.sort((a, b) => b.endsOn.localeCompare(a.endsOn) || b.id - a.id);
+  return active[0] ?? null;
+}
+/** Algum período (não revogado) cobre um vencimento YYYY-MM-DD? */
+async function freePeriodCoveringDueDate(db: Db, storeId: number, dueDate: string): Promise<FreePeriodRow | null> {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) return null;
+  const rows = await db.select().from(schema.subscriptionFreePeriods).where(eq(schema.subscriptionFreePeriods.storeId, storeId));
+  const covering = rows.filter((r) => r.status === "ativa" && r.startsOn <= dueDate && dueDate <= r.endsOn);
+  covering.sort((a, b) => b.endsOn.localeCompare(a.endsOn) || b.id - a.id);
+  return covering[0] ?? null;
 }
 
 /** PIX copia e cola estático (BR Code) para o fallback manual. */
@@ -716,7 +805,9 @@ async function platformSetting(db: Db, key: string): Promise<string> {
 async function refreshBillingBlock(db: Db, storeId: number, now = billingNow()): Promise<{ blocked: boolean; blockingInvoiceId: number | null }> {
   const store = await requireStore(db, storeId);
   const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, storeId));
-  const blocking = rows.find((i) => isInvoiceBlockingAt(i.dueDate, i.status, now)) ?? null;
+  // Mensalidade grátis vigente (concedida pelo dono): nunca bloqueia.
+  const free = await activeFreePeriod(db, storeId, now);
+  const blocking = free ? null : rows.find((i) => isInvoiceBlockingAt(i.dueDate, i.status, now)) ?? null;
   if (blocking && (store.subscriptionStatus === "ativa" || store.subscriptionStatus === "pendente")) {
     await db.update(schema.stores).set({ subscriptionStatus: "bloqueada" }).where(eq(schema.stores.id, storeId));
   } else if (!blocking && store.subscriptionStatus === "bloqueada") {
@@ -751,7 +842,7 @@ function invoiceShapeOut(inv: typeof schema.invoices.$inferSelect, now: Date) {
 }
 const invoiceOutShape = z.object({
   id: z.number(), storeId: z.number(), referenceMonth: z.string(), dueDate: z.string(),
-  amountCents: z.number(), status: z.enum(["aberto", "pago", "atrasado"]), rawStatus: z.enum(["aberto", "pago"]),
+  amountCents: z.number(), status: z.enum(["aberto", "pago", "atrasado", "gratis"]), rawStatus: z.enum(["aberto", "pago", "gratis"]),
   pixCode: z.string(), pixQrCode: z.string(), provider: z.string(), providerChargeId: z.string(),
   paidAt: z.string().nullable(), blocking: z.boolean(),
 });
@@ -783,8 +874,18 @@ async function ensureMonthlyInvoice(db: Db, storeId: number, referenceMonth: str
   void existing;
   if (found) {
     const salesCents = await salesOfMonth(db, storeId, parsed.year, parsed.month);
-    if (found.status === "pago") {
-      return { invoice: found, created: false, feeCents: found.amountCents, salesCents, warning: "" };
+    if (found.status === "pago" || found.status === "gratis") {
+      return { invoice: found, created: false, feeCents: found.status === "gratis" ? 0 : found.amountCents, salesCents, warning: "" };
+    }
+    // Mensalidade grátis concedida pelo dono cobre este vencimento: a
+    // fatura aberta vira "gratis" (sem cobrança, sem bloqueio).
+    const covering = await freePeriodCoveringDueDate(db, storeId, found.dueDate);
+    if (covering) {
+      const [freeRow] = await db.update(schema.invoices)
+        .set({ status: "gratis", pixCode: "", pixQrCode: "", providerChargeId: "" })
+        .where(eq(schema.invoices.id, found.id)).returning();
+      await refreshBillingBlock(db, storeId);
+      return { invoice: freeRow ?? found, created: false, feeCents: 0, salesCents, warning: "" };
     }
     // Fatura aberta não fica presa no modo em que nasceu: se ela foi criada
     // com PIX manual (provedor fora do ar/sem chave na época) e o provedor
@@ -844,11 +945,15 @@ async function ensureMonthlyInvoice(db: Db, storeId: number, referenceMonth: str
     return { invoice: found, created: false, feeCents: found.amountCents, salesCents, warning: "" };
   }
   const salesCents = await salesOfMonth(db, storeId, parsed.year, parsed.month);
+  const due = shiftMonth(parsed.year, parsed.month, 1);
+  const dueDate = `${due.year}-${String(due.month).padStart(2, "0")}-${String(BILLING_DUE_DAY).padStart(2, "0")}`;
+  // Mensalidade grátis concedida pelo dono cobre este vencimento: nenhuma
+  // fatura nasce (nem na faixa Sob consulta).
+  const covering = await freePeriodCoveringDueDate(db, storeId, dueDate);
+  if (covering) return { invoice: null, created: false, feeCents: 0, salesCents, warning: "" };
   const { tier, feeCents } = monthlyFeeForSales(salesCents, store.monthlyFeeCents);
   if (feeCents === null) return { invoice: null, created: false, feeCents: null, salesCents, warning: "Faixa Sob consulta: o dono do MaiaFood precisa configurar o valor da mensalidade desta loja antes de gerar a fatura." };
   if (feeCents === 0) return { invoice: null, created: false, feeCents: 0, salesCents, warning: "" };
-  const due = shiftMonth(parsed.year, parsed.month, 1);
-  const dueDate = `${due.year}-${String(due.month).padStart(2, "0")}-${String(BILLING_DUE_DAY).padStart(2, "0")}`;
   const externalReference = `maiafood-mensalidade-${storeId}-${referenceMonth}`;
   const provider = paymentProvider();
   let charge: PixCharge | null = null;
@@ -1449,7 +1554,9 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
   const ratingAvg = ratingCount > 0 ? Math.round((reviews.reduce((sum, r) => sum + r.stars, 0) / ratingCount) * 10) / 10 : null;
   const normalizedPlan = normalizePlan(row.plan as string);
   const billingInvoices = await db.select({ dueDate: schema.invoices.dueDate, status: schema.invoices.status }).from(schema.invoices).where(eq(schema.invoices.storeId, row.id));
-  const billingBlocked = billingInvoices.some((i) => isInvoiceBlockingAt(i.dueDate, i.status, billingNow()));
+  // Mensalidade grátis vigente nunca bloqueia (e não é exposta aqui: esta
+  // forma da loja também vai para o cardápio do cliente).
+  const billingBlocked = !(await activeFreePeriod(db, row.id)) && billingInvoices.some((i) => isInvoiceBlockingAt(i.dueDate, i.status, billingNow()));
   const channels = effectiveChannels(row);
   return {
     id: row.id,
@@ -4456,6 +4563,17 @@ export const Actions = {
         })
         .returning();
       if (!row) throw new Error("Não foi possível cadastrar a loja.");
+      // Mensalidade grátis pendente para este e-mail/telefone/CPF-CNPJ
+      // (concedida pelo dono antes do cadastro): amarra nesta loja agora.
+      // Só a primeira loja que casa pega a concessão pendente.
+      const pendingGrants = (await db.select().from(schema.subscriptionFreePeriods))
+        .filter((g) => !g.storeId && g.status === "ativa" && storeMatchesFreeIdentifier(row, g.identifierKind, g.identifierValue));
+      for (const g of pendingGrants) {
+        await db.update(schema.subscriptionFreePeriods)
+          .set({ storeId: row.id, updatedAt: billingNow() })
+          .where(eq(schema.subscriptionFreePeriods.id, g.id));
+        await auditLog(db, "mensalidade_gratis_vinculada", `${row.name} (#${row.id}) — concessão pendente #${g.id} (${g.months} ${g.months === 1 ? "mês" : "meses"}, até ${g.endsOn}) vinculada no cadastro`);
+      }
       await auditLog(db, args.createdByOwner ? "loja_criada_pelo_dono" : "loja_cadastrada", `${row.name} (#${row.id})${cityLabelOf(row) ? ` — ${cityLabelOf(row)}` : ""} — aprovação: aprovada (automática)${sameOwner.length > 0 ? ` — outra loja do mesmo dono (${sameOwner.length + 1} no total)` : ""}${referredBy ? ` — indicada por ${referredBy.name} (#${referredBy.id})` : ""}`);
       const starter = ["Lanches", "Bebidas"];
       for (let i = 0; i < starter.length; i += 1) {
@@ -4900,6 +5018,135 @@ export const Actions = {
     },
   }),
 
+  grantFreePeriod: defineAction({
+    description: "SÓ o dono da plataforma concede mensalidade grátis por um período (ex.: 12 meses = 1 ano) a uma pessoa pelo e-mail, telefone ou CPF/CNPJ dela. Invisível para o lojista: não existe opção de pedir no painel da loja. Se a loja já existe, amarra nela (todas as lojas que casam com o identificador, ou só as escolhidas em storeIds); se ainda não existe, fica pendente e amarra sozinho no cadastro. No período a loja não é cobrada nem bloqueia; fatura aberta coberta vira grátis na hora. Conceder de novo para quem já está grátis estende o período.",
+    request: z.object({
+      identifier: z.string().trim().min(3).max(120),
+      months: z.number().int().min(1).max(60),
+      reason: z.string().trim().max(300).default(""),
+      storeIds: z.array(z.number().int().positive()).max(50).default([]),
+      adminToken: z.string().max(300).default(""),
+    }),
+    response: z.object({
+      grants: z.array(z.object({
+        id: z.number(), storeId: z.number().nullable(), storeName: z.string(),
+        months: z.number(), startsOn: z.string(), endsOn: z.string(), pending: z.boolean(),
+      })),
+      waivedInvoices: z.number(),
+    }),
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      const { kind, value } = normalizeFreeIdentifier(args.identifier);
+      const now = billingNow();
+      const today = billingDayKey(now);
+      const allStores = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const matches = allStores.filter((s) => storeMatchesFreeIdentifier(s, kind, value));
+      let targets: typeof matches = matches;
+      if (args.storeIds.length > 0) {
+        targets = matches.filter((s) => args.storeIds.includes(s.id));
+        if (targets.length === 0) throw new Error("As lojas escolhidas não casam com esse e-mail/telefone/CPF-CNPJ. Confira o dado e tente de novo.");
+      }
+      const existing = await db.select().from(schema.subscriptionFreePeriods);
+      // Já está grátis? O novo período começa no dia seguinte ao fim do
+      // atual (estende, sem desperdiçar os meses que já estavam dados).
+      const rangeFor = (storeId: number | null) => {
+        const mine = existing.filter((r) => r.status === "ativa" && r.endsOn >= today
+          && (storeId !== null ? r.storeId === storeId : !r.storeId && r.identifierKind === kind && r.identifierValue === value));
+        const latestEnd = mine.map((r) => r.endsOn).sort().pop();
+        if (!latestEnd) return freePeriodRange(args.months, now);
+        const [y, m, d] = latestEnd.split("-").map(Number);
+        return freePeriodRange(args.months, new Date(y!, m! - 1, d! + 1));
+      };
+      const grants: { id: number; storeId: number | null; storeName: string; months: number; startsOn: string; endsOn: string; pending: boolean }[] = [];
+      let waivedInvoices = 0;
+      const insertGrant = async (storeId: number | null, storeName: string) => {
+        const { startsOn, endsOn } = rangeFor(storeId);
+        const [row] = await db.insert(schema.subscriptionFreePeriods).values({
+          storeId, identifierKind: kind, identifierValue: value,
+          months: args.months, startsOn, endsOn, reason: args.reason, status: "ativa",
+        }).returning();
+        if (!row) throw new Error("Não foi possível conceder a mensalidade grátis.");
+        existing.push(row);
+        if (storeId !== null) {
+          // Fatura aberta com vencimento até o fim do período vira grátis
+          // agora (inclusive vencida/bloqueando: desbloqueia na hora).
+          const open = (await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, storeId)))
+            .filter((i) => i.status === "aberto" && i.dueDate <= endsOn);
+          for (const inv of open) {
+            await db.update(schema.invoices)
+              .set({ status: "gratis", pixCode: "", pixQrCode: "", providerChargeId: "" })
+              .where(eq(schema.invoices.id, inv.id));
+            waivedInvoices += 1;
+          }
+          await refreshBillingBlock(db, storeId, now);
+        }
+        await auditLog(db, "mensalidade_gratis_concedida", `${storeId !== null ? `${storeName} (#${storeId})` : `pendente para ${kind === "email" ? "e-mail" : kind === "telefone" ? "telefone" : "CPF/CNPJ"} informado`} — ${args.months} ${args.months === 1 ? "mês" : "meses"} grátis, ${startsOn} a ${endsOn}${args.reason ? ` — motivo: ${args.reason}` : ""}`);
+        grants.push({ id: row.id, storeId, storeName, months: args.months, startsOn, endsOn, pending: storeId === null });
+      };
+      if (targets.length === 0) {
+        await insertGrant(null, "");
+      } else {
+        for (const store of targets) await insertGrant(store.id, store.name);
+      }
+      ctx.invalidateQueries();
+      return { grants, waivedInvoices };
+    },
+  }),
+
+  listFreePeriods: defineAction({
+    description: "SÓ o dono da plataforma: histórico de mensalidades grátis concedidas (ativas, pendentes de cadastro, encerradas e revogadas), com loja, identificador, período, data final e motivo.",
+    request: z.object({ adminToken: z.string().max(300).default("") }),
+    response: z.object({
+      periods: z.array(z.object({
+        id: z.number(), storeId: z.number().nullable(), storeName: z.string(),
+        identifierKind: z.enum(["email", "telefone", "cpf_cnpj"]), identifierValue: z.string(),
+        months: z.number(), startsOn: z.string(), endsOn: z.string(), reason: z.string(),
+        status: z.enum(["ativa", "pendente", "encerrada", "revogada"]),
+        createdAt: z.string(), revokedAt: z.string().nullable(),
+      })),
+    }),
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      const now = billingNow();
+      const stores = await db.select().from(schema.stores);
+      const nameOf = new Map(stores.map((s) => [s.id, s.name]));
+      const rows = await db.select().from(schema.subscriptionFreePeriods).orderBy(desc(schema.subscriptionFreePeriods.id));
+      return {
+        periods: rows.map((r) => ({
+          id: r.id, storeId: r.storeId ?? null,
+          storeName: r.storeId ? (nameOf.get(r.storeId) ?? "Loja excluída") : "",
+          identifierKind: r.identifierKind, identifierValue: r.identifierValue,
+          months: r.months, startsOn: r.startsOn, endsOn: r.endsOn, reason: r.reason ?? "",
+          status: freePeriodStatusAt(r, now),
+          createdAt: r.createdAt.toISOString(),
+          revokedAt: r.revokedAt ? r.revokedAt.toISOString() : null,
+        })),
+      };
+    },
+  }),
+
+  revokeFreePeriod: defineAction({
+    description: "SÓ o dono da plataforma revoga uma mensalidade grátis concedida: encerra daí para frente (a cobrança volta nos próximos vencimentos) sem cobrar retroativo o período já coberto.",
+    request: z.object({ id: z.number().int().positive(), adminToken: z.string().max(300).default("") }),
+    response: z.object({ ok: z.literal(true), storeId: z.number().nullable() }),
+    async handler(ctx, args): Promise<{ ok: true; storeId: number | null }> {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      const [row] = await db.select().from(schema.subscriptionFreePeriods).where(eq(schema.subscriptionFreePeriods.id, args.id));
+      if (!row) throw new Error("Concessão não encontrada.");
+      if (row.status === "revogada") throw new Error("Essa mensalidade grátis já foi revogada.");
+      await db.update(schema.subscriptionFreePeriods)
+        .set({ status: "revogada", revokedAt: billingNow(), updatedAt: billingNow() })
+        .where(eq(schema.subscriptionFreePeriods.id, args.id));
+      if (row.storeId) await refreshBillingBlock(db, row.storeId);
+      await auditLog(db, "mensalidade_gratis_revogada", `concessão #${row.id}${row.storeId ? ` da loja #${row.storeId}` : " pendente"} (${row.startsOn} a ${row.endsOn}) revogada pelo dono`);
+      ctx.invalidateQueries();
+      return { ok: true, storeId: row.storeId ?? null };
+    },
+  }),
+
   listAdminAudit: defineAction({
     description: "Administrador geral: registro de ações importantes (aprovações, suspensões, remoções e cadastros).",
     request: z.object({ adminToken: z.string().max(300).default(""), }),
@@ -4960,6 +5207,7 @@ export const Actions = {
       await db.update(schema.stores).set({ referredByStoreId: null }).where(eq(schema.stores.referredByStoreId, args.storeId));
       await db.delete(schema.referralBank).where(eq(schema.referralBank.storeId, args.storeId));
       await db.delete(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
+      await db.delete(schema.subscriptionFreePeriods).where(eq(schema.subscriptionFreePeriods.storeId, args.storeId));
       await db.delete(schema.loyaltyHistory).where(eq(schema.loyaltyHistory.storeId, args.storeId));
       await db.delete(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.storeId, args.storeId));
       const storePosts = await db.select({ id: schema.socialPosts.id }).from(schema.socialPosts).where(eq(schema.socialPosts.storeId, args.storeId));
@@ -6326,7 +6574,7 @@ export const Actions = {
   listInvoices: defineAction({
     description: "Lista as mensalidades (faturas) de uma loja para a tela Pagamento de Mensalidade, com status Em aberto/Pago/Atrasado, QR PIX e copia e cola. Reavalia o bloqueio do dia 13.",
     request: z.object({ storeId: z.number().int().positive() }),
-    response: z.object({ invoices: z.array(invoiceOutShape), blocked: z.boolean(), providerConfigured: z.boolean(), providerLabel: z.string() }),
+    response: z.object({ invoices: z.array(invoiceOutShape), blocked: z.boolean(), providerConfigured: z.boolean(), providerLabel: z.string(), freeUntil: z.string() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
@@ -6334,7 +6582,8 @@ export const Actions = {
       const { blocked } = await refreshBillingBlock(db, args.storeId, now);
       const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId)).orderBy(desc(schema.invoices.id));
       const provider = paymentProvider();
-      return { invoices: rows.map((r) => invoiceShapeOut(r, now)), blocked, providerConfigured: provider.configured, providerLabel: provider.label };
+      const free = await activeFreePeriod(db, args.storeId, now);
+      return { invoices: rows.map((r) => invoiceShapeOut(r, now)), blocked, providerConfigured: provider.configured, providerLabel: provider.label, freeUntil: free?.endsOn ?? "" };
     },
   }),
 
@@ -6345,6 +6594,9 @@ export const Actions = {
       invoices: z.array(invoiceOutShape), blocked: z.boolean(),
       providerConfigured: z.boolean(), providerLabel: z.string(), warning: z.string(),
       financeWhatsapp: z.string(),
+      // Mensalidade grátis vigente concedida pelo dono: só a data final,
+      // para a tela dizer que não há nada a pagar. Sem opção de pedir.
+      freeUntil: z.string(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
@@ -6363,11 +6615,13 @@ export const Actions = {
       const { blocked } = await refreshBillingBlock(db, args.storeId, now);
       const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId)).orderBy(desc(schema.invoices.id));
       const provider = paymentProvider();
-      if (!provider.configured && !warning) warning = "Cobrança automática ainda não ativada: falta o dono do MaiaFood conectar o provedor de pagamento (Mercado Pago ou Asaas) no servidor. Por enquanto o pagamento é pelo PIX manual da fatura e a liberação é conferida pelo financeiro.";
+      const free = await activeFreePeriod(db, args.storeId, now);
+      if (!free && !provider.configured && !warning) warning = "Cobrança automática ainda não ativada: falta o dono do MaiaFood conectar o provedor de pagamento (Mercado Pago ou Asaas) no servidor. Por enquanto o pagamento é pelo PIX manual da fatura e a liberação é conferida pelo financeiro.";
       return {
         invoices: rows.map((r) => invoiceShapeOut(r, now)), blocked,
         providerConfigured: provider.configured, providerLabel: provider.label, warning,
         financeWhatsapp: await platformSetting(db, "finance_whatsapp"),
+        freeUntil: free?.endsOn ?? "",
       };
     },
   }),
@@ -6397,9 +6651,13 @@ export const Actions = {
         // painel: o aviso usa as faturas que já existem.
       }
       const { blocked } = await refreshBillingBlock(db, args.storeId, now);
+      // Mensalidade grátis vigente: nenhum banner, nada a pagar.
+      if (await activeFreePeriod(db, args.storeId, now)) {
+        return { phase: "nenhuma" as const, invoiceId: null, dueDate: "", amountCents: 0, openCount: 0, totalAmountCents: 0, blocked: false };
+      }
       const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
       const open = rows
-        .filter((i) => i.status !== "pago")
+        .filter((i) => i.status === "aberto")
         .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || a.id - b.id);
       const next = open[0] ?? null;
       return {
@@ -6720,9 +6978,15 @@ export const Actions = {
         const duePrefix = `${next.year}-${String(next.month).padStart(2, "0")}`;
         const invoices = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, ind.id));
         const invoice = invoices.filter((i) => i.dueDate.startsWith(duePrefix)).sort((a, b) => b.id - a.id)[0];
+        // Mensalidade grátis concedida pelo dono cobre o vencimento deste
+        // mês: não produziu mensalidade paga, então não gera comissão —
+        // e o indicador só vê o genérico "sem mensalidade neste mês".
+        const dueDateKey = `${duePrefix}-${String(BILLING_DUE_DAY).padStart(2, "0")}`;
+        const coveredFree = invoice?.status === "gratis" || Boolean(await freePeriodCoveringDueDate(db, ind.id, dueDateKey));
         let paidMonthlyFee: "sim" | "nao" | "sem_registro" | "sem_mensalidade";
         let paidMonthlyFeeLabel: string;
         if (feeCents === 0) { paidMonthlyFee = "sem_mensalidade"; paidMonthlyFeeLabel = "Sem mensalidade neste mês (faixa Grátis)"; }
+        else if (coveredFree) { paidMonthlyFee = "sem_mensalidade"; paidMonthlyFeeLabel = "Sem mensalidade neste mês"; }
         else if (invoice?.status === "pago") { paidMonthlyFee = "sim"; paidMonthlyFeeLabel = "Sim (fatura marcada como paga)"; }
         else if (invoice) { paidMonthlyFee = "nao"; paidMonthlyFeeLabel = "Ainda não (fatura em aberto)"; }
         else { paidMonthlyFee = "sem_registro"; paidMonthlyFeeLabel = "Sem registro de pagamento no sistema"; }
@@ -6734,8 +6998,8 @@ export const Actions = {
           monthSalesLabel: salesRangeLabel(monthSalesCents),
           tierLabel: tier.label, monthlyFeeCents: feeCents,
           paidMonthlyFee, paidMonthlyFeeLabel,
-          qualifies: qualifiesForReferral,
-          commissionCents: referralCommissionForSales(monthSalesCents, ind.monthlyFeeCents),
+          qualifies: qualifiesForReferral && !coveredFree,
+          commissionCents: coveredFree ? 0 : referralCommissionForSales(monthSalesCents, ind.monthlyFeeCents),
         });
       }
       const manual = await db.select().from(schema.referrals).where(eq(schema.referrals.storeId, args.storeId)).orderBy(desc(schema.referrals.id));

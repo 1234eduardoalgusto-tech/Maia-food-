@@ -260,6 +260,13 @@
       "when": 1797153000000,
       "tag": "0037_equipe_permissoes",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1797154000000,
+      "tag": "0038_mensalidade_gratis_dono",
+      "breakpoints": true
     }
   ]
 }

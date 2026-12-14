@@ -690,6 +690,66 @@ await check("mensalidade: aviso no painel — sem fatura sem banner, vence, tole
   return "nenhuma -> vence R$ 60 -> tolerancia -> bloqueado -> paga nenhuma";
 });
 
+await check("mensalidade grátis do dono: concede 1 ano por e-mail, sem cobrança/bloqueio/banner, pendente amarra no cadastro, estende e revoga", async () => {
+  const fmtDate = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  const today = new Date();
+  const shift = (days) => new Date(today.getFullYear(), today.getMonth(), today.getDate() + days);
+  const email = `gratis-dono-${stamp}@exemplo.com`;
+  const loja = await call("createStore", { name: "Loja Gratis do Dono", email, taxId: "55566677788", whatsapp: `43933${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  // fatura vencida bloqueando (dia 13)
+  const inv = await call("saveInvoice", { adminToken, id: null, storeId: loja.id, dueDate: fmtDate(shift(-3)), amountCents: 10000, status: "aberto", pixCode: "" });
+  let list = await call("listInvoices", { storeId: loja.id });
+  if (!list.blocked) throw new Error("loja tinha que estar bloqueada antes da concessão");
+  // invisível p/ lojista: sem sessão do dono, conceder/listar/revogar recusam
+  await callExpectError("grantFreePeriod", { identifier: email, months: 12 });
+  await callExpectError("listFreePeriods", {});
+  await callExpectError("revokeFreePeriod", { id: 1 });
+  // dono concede 1 ano pelo e-mail
+  const grant = await call("grantFreePeriod", { adminToken, identifier: email.toUpperCase(), months: 12, reason: "teste flow" });
+  if (grant.grants.length !== 1 || grant.grants[0].storeId !== loja.id || grant.grants[0].pending) throw new Error(`concessão errada: ${JSON.stringify(grant)}`);
+  const expectedEnd = fmtDate(new Date(today.getFullYear() + 1, today.getMonth(), today.getDate() - 1));
+  if (grant.grants[0].startsOn !== fmtDate(today) || grant.grants[0].endsOn !== expectedEnd) throw new Error(`período ${grant.grants[0].startsOn}..${grant.grants[0].endsOn}, esperado ${fmtDate(today)}..${expectedEnd}`);
+  if (grant.waivedInvoices !== 1) throw new Error(`fatura aberta tinha que virar grátis: ${JSON.stringify(grant)}`);
+  list = await call("listInvoices", { storeId: loja.id });
+  const mine = list.invoices.find((i) => i.id === inv.id);
+  if (list.blocked || mine.status !== "gratis" || mine.blocking || list.freeUntil !== expectedEnd) throw new Error(`depois de conceder: ${JSON.stringify(list)}`);
+  const notice = await call("getMensalidadeNotice", { storeId: loja.id });
+  if (notice.phase !== "nenhuma" || notice.blocked || notice.openCount !== 0) throw new Error(`banner tinha que sumir: ${JSON.stringify(notice)}`);
+  const mens = await call("getMensalidade", { storeId: loja.id });
+  if (mens.freeUntil !== expectedEnd || mens.blocked) throw new Error(`tela mensalidade: freeUntil=${mens.freeUntil} blocked=${mens.blocked}`);
+  // mês atual coberto: nenhuma fatura nova nasce
+  const monthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}`;
+  const gen = await call("generateMonthlyInvoice", { storeId: loja.id, referenceMonth: monthKey });
+  if (gen.invoice || gen.feeCents !== 0) throw new Error(`mês coberto gerou fatura: ${JSON.stringify(gen)}`);
+  // conceder de novo estende (começa no dia seguinte ao fim atual)
+  const ext = await call("grantFreePeriod", { adminToken, identifier: email, months: 12 });
+  if (ext.grants[0].startsOn !== fmtDate(new Date(today.getFullYear() + 1, today.getMonth(), today.getDate()))) throw new Error(`extensão começou em ${ext.grants[0].startsOn}`);
+  // pendente: pessoa ainda sem loja ganha pelo telefone e amarra no cadastro
+  const pendEmail = `pendente-gratis-${stamp}@exemplo.com`;
+  const pend = await call("grantFreePeriod", { adminToken, identifier: pendEmail, months: 12, reason: "antes do cadastro" });
+  if (!pend.grants[0].pending || pend.grants[0].storeId !== null) throw new Error(`pendente errada: ${JSON.stringify(pend)}`);
+  let history = await call("listFreePeriods", { adminToken });
+  if (history.periods.find((p) => p.id === pend.grants[0].id)?.status !== "pendente") throw new Error("histórico sem pendente");
+  const nova = await call("createStore", { name: "Loja Pendente Gratis", email: pendEmail, taxId: "44455566677", whatsapp: `43944${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  history = await call("listFreePeriods", { adminToken });
+  const linked = history.periods.find((p) => p.id === pend.grants[0].id);
+  if (linked.status !== "ativa" || linked.storeId !== nova.id) throw new Error(`pendente não amarrou no cadastro: ${JSON.stringify(linked)}`);
+  const mensNova = await call("getMensalidade", { storeId: nova.id });
+  if (mensNova.freeUntil !== expectedEnd) throw new Error(`loja nova sem freeUntil: ${mensNova.freeUntil}`);
+  // revogar as duas da primeira loja: cobrança volta, sem retroativo
+  await call("revokeFreePeriod", { adminToken, id: ext.grants[0].id });
+  await call("revokeFreePeriod", { adminToken, id: grant.grants[0].id });
+  await callExpectError("revokeFreePeriod", { adminToken, id: grant.grants[0].id });
+  list = await call("listInvoices", { storeId: loja.id });
+  if (list.freeUntil !== "" || list.invoices.find((i) => i.id === inv.id).status !== "gratis") throw new Error("revogar cobrou retroativo ou manteve freeUntil");
+  const inv2 = await call("saveInvoice", { adminToken, id: null, storeId: loja.id, dueDate: fmtDate(shift(1)), amountCents: 6000, status: "aberto", pixCode: "" });
+  const notice2 = await call("getMensalidadeNotice", { storeId: loja.id });
+  if (notice2.phase !== "vence" || notice2.invoiceId !== inv2.id) throw new Error(`cobrança não voltou após revogar: ${JSON.stringify(notice2)}`);
+  history = await call("listFreePeriods", { adminToken });
+  if (history.periods.find((p) => p.id === grant.grants[0].id)?.status !== "revogada") throw new Error("histórico sem revogada");
+  return `1 ano até ${expectedEnd}, fatura virou grátis, pendente amarrou, extensão + revogação ok`;
+});
+
 await check("tipos de pedido: só delivery recusa retirada (cliente, PDV) e exige um ligado", async () => {
   const indicatedId = globalThis.__indicatedId;
   const menu0 = await call("getMenu", { storeId: indicatedId });

@@ -475,7 +475,10 @@ export const invoices = sqliteTable("invoices", {
   storeId: integer("store_id").notNull(),
   dueDate: text("due_date").notNull().default(""),
   amountCents: integer("amount_cents").notNull(),
-  status: text("status", { enum: ["aberto", "pago"] }).notNull().default("aberto"),
+  // "gratis" = fatura coberta por mensalidade grátis concedida pelo dono da
+  // plataforma no Painel do dono (não é pagamento: não entra em relatório
+  // de mensalidade paga nem gera comissão de indicação).
+  status: text("status", { enum: ["aberto", "pago", "gratis"] }).notNull().default("aberto"),
   pixCode: text("pix_code").notNull().default(""),
   // Mensalidade automática: mês de referência (YYYY-MM), provedor de
   // pagamento que gerou a cobrança PIX e confirmação do pagamento.
@@ -746,3 +749,28 @@ export const printJobs = sqliteTable(
   },
   (t) => [uniqueIndex("print_jobs_dedupe_unique").on(t.dedupeKey)],
 );
+
+// Mensalidade grátis concedida pelo dono da plataforma (pedido do Eduardo,
+// 2026-12-14): SÓ no Painel do dono — o lojista não vê opção de pedir, não
+// pede e não gerencia; ele só deixa de ser cobrado no período. Concedida por
+// e-mail/telefone/CPF-CNPJ: se a loja já existe, amarra nela (storeId); se
+// ainda não existe, fica pendente pelo identificador e amarra sozinha quando
+// a loja se cadastrar com aquele dado. startsOn/endsOn são dias corridos
+// (YYYY-MM-DD, endsOn = último dia coberto, inclusive). Fatura com
+// vencimento dentro do período não é gerada/cobrada e nunca bloqueia.
+// Revogar encerra daí para frente: fatura já marcada "gratis" não volta a
+// ser cobrada (sem cobrança retroativa).
+export const subscriptionFreePeriods = sqliteTable("subscription_free_periods", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id"),
+  identifierKind: text("identifier_kind", { enum: ["email", "telefone", "cpf_cnpj"] }).notNull(),
+  identifierValue: text("identifier_value").notNull(),
+  months: integer("months").notNull(),
+  startsOn: text("starts_on").notNull(),
+  endsOn: text("ends_on").notNull(),
+  reason: text("reason").notNull().default(""),
+  status: text("status", { enum: ["ativa", "revogada"] }).notNull().default("ativa"),
+  revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
