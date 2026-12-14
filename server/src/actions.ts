@@ -1257,8 +1257,10 @@ async function saveViewerSessionRow(db: Db, viewerKey: string, patch: { storeId?
 export type ItemOptions = {
   sizes: { name: string; priceCents: number }[];
   flavors: { mode: "single" | "multi"; options: { name: string; priceCents: number }[] };
-  extras: { name: string; priceCents: number }[];
-  compGroups: { name: string; min: number; max: number; required: boolean; options: { name: string; priceCents: number }[] }[];
+  // paused: complemento/adicional pausado em Pausar Itens > Complementos —
+  // some da escolha do cliente e o servidor recusa a venda dele.
+  extras: { name: string; priceCents: number; paused?: boolean }[];
+  compGroups: { name: string; min: number; max: number; required: boolean; options: { name: string; priceCents: number; paused?: boolean }[] }[];
 };
 export function parseItemOptions(raw: string): ItemOptions {
   const empty: ItemOptions = { sizes: [], flavors: { mode: "single", options: [] }, extras: [], compGroups: [] };
@@ -1301,6 +1303,7 @@ export function priceOrderLine(item: { name: string; priceCents: number; options
   for (const ename of line.extraNames) {
     const ex = opts.extras.find((o) => o.name === ename);
     if (!ex) throw new Error(`Adicional inválido para ${item.name}.`);
+    if (ex.paused) throw new Error(`O adicional "${ename}" de ${item.name} está pausado no momento.`);
     unit += ex.priceCents;
     parts.push(`Adicional: ${ename}${ex.priceCents > 0 ? ` (+${(ex.priceCents / 100).toFixed(2).replace(".", ",")})` : ""}`);
   }
@@ -1310,6 +1313,7 @@ export function priceOrderLine(item: { name: string; priceCents: number; options
     for (const n of sel.names) {
       const op = grp.options.find((o) => o.name === n);
       if (!op) throw new Error(`Opção inválida em ${grp.name} para ${item.name}.`);
+      if (op.paused) throw new Error(`O complemento "${n}" (${grp.name}) de ${item.name} está pausado no momento.`);
       unit += op.priceCents;
       parts.push(`${grp.name}: ${n}${op.priceCents > 0 ? ` (+${(op.priceCents / 100).toFixed(2).replace(".", ",")})` : ""}`);
     }
@@ -1613,12 +1617,12 @@ export async function sanitizeAiDraft(db: Db, storeId: number, draft: AiDraft): 
     const opts = parseItemOptions(item.optionsJson ?? "");
     const sizeName = line.sizeName && opts.sizes.some((s) => s.name === line.sizeName) ? line.sizeName : "";
     const flavorNames = (line.flavorNames ?? []).filter((n) => opts.flavors.options.some((o) => o.name === n)).slice(0, 20);
-    const extraNames = (line.extraNames ?? []).filter((n) => opts.extras.some((o) => o.name === n)).slice(0, 30);
+    const extraNames = (line.extraNames ?? []).filter((n) => opts.extras.some((o) => o.name === n && !o.paused)).slice(0, 30);
     const compSelections = (line.compSelections ?? [])
       .map((sel) => {
         const grp = opts.compGroups.find((g) => g.name === sel.group);
         if (!grp) return null;
-        return { group: grp.name, names: (sel.names ?? []).filter((n) => grp.options.some((o) => o.name === n)).slice(0, 30) };
+        return { group: grp.name, names: (sel.names ?? []).filter((n) => grp.options.some((o) => o.name === n && !o.paused)).slice(0, 30) };
       })
       .filter((s): s is { group: string; names: string[] } => s !== null);
     cleanLines.push({
@@ -1695,8 +1699,9 @@ export async function buildAiMenuContext(db: Db, store: typeof schema.stores.$in
       const opts = parseItemOptions(it.optionsJson ?? "");
       if (opts.sizes.length) s += `\n  Tamanhos (o cliente escolhe 1; o preço do tamanho substitui o preço base): ${opts.sizes.map((o) => `${o.name} = ${fmtBRLServer(o.priceCents)}`).join("; ")}`;
       if (opts.flavors.options.length) s += `\n  Sabores (${opts.flavors.mode === "multi" ? "pode escolher mais de um" : "escolher 1"}): ${opts.flavors.options.map((o) => `${o.name}${o.priceCents > 0 ? ` (+${fmtBRLServer(o.priceCents)})` : ""}`).join("; ")}`;
-      if (opts.extras.length) s += `\n  Adicionais (opcionais): ${opts.extras.map((o) => `${o.name} (+${fmtBRLServer(o.priceCents)})`).join("; ")}`;
-      for (const g of opts.compGroups) s += `\n  Grupo de complementos "${g.name}" (${g.required ? "obrigatório" : "opcional"}, escolher de ${g.min} a ${g.max}): ${g.options.map((o) => `${o.name}${o.priceCents > 0 ? ` (+${fmtBRLServer(o.priceCents)})` : ""}`).join("; ")}`;
+      const extrasOn = opts.extras.filter((o) => !o.paused);
+      if (extrasOn.length) s += `\n  Adicionais (opcionais): ${extrasOn.map((o) => `${o.name} (+${fmtBRLServer(o.priceCents)})`).join("; ")}`;
+      for (const g of opts.compGroups) { const on = g.options.filter((o) => !o.paused); if (on.length) s += `\n  Grupo de complementos "${g.name}" (${g.required ? "obrigatório" : "opcional"}, escolher de ${g.min} a ${g.max}): ${on.map((o) => `${o.name}${o.priceCents > 0 ? ` (+${fmtBRLServer(o.priceCents)})` : ""}`).join("; ")}`; }
       rendered.push(s);
     }
     if (rendered.length) lines.push(`Categoria ${cat.name}:\n${rendered.join("\n")}`);
@@ -2670,6 +2675,29 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       if (args.storeId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id)); if (it && it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja."); }
       await db.update(schema.items).set({ available: args.available }).where(eq(schema.items.id, args.id));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  setComplementPaused: defineAction({
+    description: "Pausa ou reativa um complemento (opção de grupo de complementos) ou adicional de um item, na tela Pausar Itens > Complementos: pausado some da escolha do cliente e o servidor recusa a venda dele, sem apagar o cadastro.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive(), kind: z.enum(["complemento", "adicional"]), group: z.string().trim().max(60).default(""), name: z.string().trim().min(1).max(60), paused: z.boolean() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+      if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
+      const opts = parseItemOptions(it.optionsJson ?? "");
+      let found = false;
+      if (args.kind === "adicional") {
+        for (const o of opts.extras) if (o.name === args.name) { o.paused = args.paused; found = true; }
+      } else {
+        const grp = opts.compGroups.find((g) => g.name === args.group);
+        if (grp) for (const o of grp.options) if (o.name === args.name) { o.paused = args.paused; found = true; }
+      }
+      if (!found) throw new Error(args.kind === "adicional" ? "Adicional não encontrado neste item." : "Complemento não encontrado neste item.");
+      await db.update(schema.items).set({ optionsJson: JSON.stringify(opts) }).where(eq(schema.items.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
     },

@@ -903,6 +903,48 @@ await check("caixa: abertura, operação, vendas do dia por pagamento/tipo, filt
 });
 
 
+await check("pausar itens: item pausado não vende, complemento pausado some e recusa, reativar volta", async () => {
+  const loja = await call("createStore", { name: "Loja Pausar Teste", email: `pausar-${stamp}@exemplo.com`, taxId: "88899900011", whatsapp: `43933${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Lanches Pausar" });
+  const optionsJson = JSON.stringify({
+    sizes: [], flavors: { mode: "single", options: [] },
+    extras: [{ name: "Bacon extra", priceCents: 500 }],
+    compGroups: [{ name: "Molhos", min: 0, max: 2, required: false, options: [{ name: "Molho da casa", priceCents: 200 }, { name: "Molho picante", priceCents: 200 }] }],
+  });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Lanche Pausar", priceCents: 2000, stock: 9, optionsJson });
+  const line = { itemId: item.id, qty: 1, extraNames: ["Bacon extra"], compSelections: [{ group: "Molhos", names: ["Molho da casa"] }] };
+  const ok1 = await call("createManualOrder", { storeId: loja.id, customerName: "Antes", paymentMethod: "Pix", orderType: "retirada", lines: [line] });
+  if (ok1.totalCents !== 2700) throw new Error(`total com complemento/adicional=${ok1.totalCents}, esperado 2700`);
+  // Pausa o complemento e o adicional (Pausar Itens > Complementos)
+  await call("setComplementPaused", { id: item.id, storeId: loja.id, kind: "complemento", group: "Molhos", name: "Molho da casa", paused: true });
+  await call("setComplementPaused", { id: item.id, storeId: loja.id, kind: "adicional", group: "", name: "Bacon extra", paused: true });
+  const menu = await call("getMenu", { storeId: loja.id });
+  const opts = JSON.parse(menu.categories.flatMap((c) => c.items).find((i) => i.id === item.id).optionsJson);
+  if (!opts.compGroups[0].options.find((o) => o.name === "Molho da casa").paused) throw new Error("complemento não gravou pausado");
+  if (!opts.extras[0].paused) throw new Error("adicional não gravou pausado");
+  const errComp = await callExpectError("placeOrder", { storeId: loja.id, orderType: "retirada", customerName: "Cliente", customerPhone: "43999998888", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1, compSelections: [{ group: "Molhos", names: ["Molho da casa"] }] }] });
+  if (!/pausado/.test(errComp)) throw new Error(`complemento pausado devia recusar: ${errComp}`);
+  const errExtra = await callExpectError("createManualOrder", { storeId: loja.id, customerName: "PDV", paymentMethod: "Pix", orderType: "retirada", lines: [{ itemId: item.id, qty: 1, extraNames: ["Bacon extra"] }] });
+  if (!/pausado/.test(errExtra)) throw new Error(`adicional pausado devia recusar no PDV: ${errExtra}`);
+  const errWrong = await callExpectError("setComplementPaused", { id: item.id, storeId: storeId, kind: "complemento", group: "Molhos", name: "Molho picante", paused: true });
+  if (!/outra loja/.test(errWrong)) throw new Error(`isolamento de loja falhou: ${errWrong}`);
+  // Complemento não pausado continua vendendo; reativar volta a vender
+  const ok2 = await call("placeOrder", { storeId: loja.id, orderType: "retirada", customerName: "Cliente", customerPhone: "43999998888", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1, compSelections: [{ group: "Molhos", names: ["Molho picante"] }] }] });
+  if (ok2.totalCents !== 2200) throw new Error(`total molho picante=${ok2.totalCents}, esperado 2200`);
+  await call("setComplementPaused", { id: item.id, storeId: loja.id, kind: "complemento", group: "Molhos", name: "Molho da casa", paused: false });
+  await call("setComplementPaused", { id: item.id, storeId: loja.id, kind: "adicional", group: "", name: "Bacon extra", paused: false });
+  const ok3 = await call("createManualOrder", { storeId: loja.id, customerName: "Depois", paymentMethod: "Pix", orderType: "retirada", lines: [line] });
+  if (ok3.totalCents !== 2700) throw new Error(`reativado total=${ok3.totalCents}, esperado 2700`);
+  // Item pausado não vende; reativado vende
+  await call("setItemAvailable", { id: item.id, storeId: loja.id, available: false });
+  const errItem = await callExpectError("placeOrder", { storeId: loja.id, orderType: "retirada", customerName: "Cliente", customerPhone: "43999998888", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] });
+  if (!/indispon|pausad|fechad/i.test(errItem)) throw new Error(`item pausado devia recusar: ${errItem}`);
+  await call("setItemAvailable", { id: item.id, storeId: loja.id, available: true });
+  const ok4 = await call("placeOrder", { storeId: loja.id, orderType: "retirada", customerName: "Cliente", customerPhone: "43999998888", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1 }] });
+  if (ok4.totalCents !== 2000) throw new Error(`item reativado total=${ok4.totalCents}, esperado 2000`);
+  return "complemento/adicional pausado recusa cliente+PDV, isolamento ok, reativar e item pausado/reativado ok";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

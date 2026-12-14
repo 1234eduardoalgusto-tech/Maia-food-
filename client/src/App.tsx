@@ -54,7 +54,11 @@ Menu,
 RefreshCw,
 Store,
 Timer,
-UtensilsCrossed
+UtensilsCrossed,
+Info,
+Wrench,
+Clapperboard,
+ListChecks
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -2975,7 +2979,7 @@ function PainelView({
       {screen === "mesas" && <MesasTab storeId={storeId} onVerPedidos={() => go("pedidos")} onNovo={() => go("pdv")} />}
       {screen === "caixa" && store && <CaixaTab key={store.id} store={store} />}
       {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
-      {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
+      {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} onBack={() => go("inicio")} onNavigate={go} />}
       {screen === "disparos" && store && <DisparosTab storeId={storeId} store={store} />}
       {screen === "cupons" && store && <CuponsTab key={store.id} storeId={storeId} store={store} />}
       {screen === "fidelidade" && store && <FidelidadeTab key={store.id} storeId={storeId} store={store} />}
@@ -4562,7 +4566,7 @@ function ItemForm({
   const [activeDays, setActiveDays] = useState<number[]>(initial?.activeDays ? initial.activeDays.split(",").map((d) => Number(d.trim())).filter((n) => Number.isFinite(n)) : ALL_DAYS);
   const [compLists, setCompLists] = useState<string[]>(initial?.complements ? initial.complements.split(/[\n,]/).map((s) => s.trim()).filter(Boolean) : []);
   type OptRow = { name: string; price: string };
-  type ParsedOpts = { sizes?: { name: string; priceCents: number }[]; flavors?: { mode?: string; options?: { name: string; priceCents: number }[] }; extras?: { name: string; priceCents: number }[]; compGroups?: { name: string; min?: number; max?: number; required?: boolean; options?: { name: string; priceCents: number }[] }[] };
+  type ParsedOpts = { sizes?: { name: string; priceCents: number }[]; flavors?: { mode?: string; options?: { name: string; priceCents: number }[] }; extras?: { name: string; priceCents: number; paused?: boolean }[]; compGroups?: { name: string; min?: number; max?: number; required?: boolean; options?: { name: string; priceCents: number; paused?: boolean }[] }[] };
   const initOpts: ParsedOpts | null = (() => { try { return initial?.optionsJson ? (JSON.parse(initial.optionsJson) as ParsedOpts) : null; } catch { return null; } })();
   const toOptRows = (arr?: { name: string; priceCents: number }[]): OptRow[] => (arr ?? []).map((o) => ({ name: o.name, price: (o.priceCents / 100).toFixed(2).replace(".", ",") }));
   const [sizes, setSizes] = useState<OptRow[]>(toOptRows(initOpts?.sizes));
@@ -4656,10 +4660,11 @@ function ItemForm({
         optionsJson: JSON.stringify({
           sizes: sizes.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), priceCents: parseBRL(r.price) ?? 0 })),
           flavors: { mode: flavorMode, options: flavors.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), priceCents: parseBRL(r.price) ?? 0 })) },
-          extras: extras.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), priceCents: parseBRL(r.price) ?? 0 })),
+          // Complemento/adicional pausado em Pausar Itens continua pausado ao editar o item.
+          extras: extras.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), priceCents: parseBRL(r.price) ?? 0, paused: (initOpts?.extras ?? []).some((o) => o.name === r.name.trim() && o.paused) })),
           compGroups: compGroups.filter((g) => g.name.trim()).map((g) => ({
             name: g.name.trim(), min: Math.max(0, Number(g.min) || 0), max: Math.max(0, Number(g.max) || 0), required: g.required,
-            options: g.optionsText.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const parts = l.split(";").map((s) => s.trim()); return { name: parts[0] ?? "", priceCents: parseBRL(parts[1] ?? "") ?? 0 }; }).filter((o) => o.name),
+            options: g.optionsText.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => { const parts = l.split(";").map((s) => s.trim()); const nm = parts[0] ?? ""; return { name: nm, priceCents: parseBRL(parts[1] ?? "") ?? 0, paused: (initOpts?.compGroups ?? []).some((og) => og.name === g.name.trim() && (og.options ?? []).some((o) => o.name === nm && o.paused)) }; }).filter((o) => o.name),
           })),
         }),
         imageKey2: photos[1]?.key ?? null,
@@ -5103,18 +5108,28 @@ function ItemForm({
     </div>
   );
 }
-function PauseTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
+function PauseTab({ storeId, menu, loading, onBack, onNavigate }: { storeId: number; menu: Menu | undefined; loading: boolean; onBack: () => void; onNavigate: (t: PanelScreen) => void }) {
   const [pauseFilter, setPauseFilter] = useState("");
+  const [infoId, setInfoId] = useState<number | null>(null);
+  const [compItemId, setCompItemId] = useState<number | null>(null);
+  const [notice, setNotice] = useState("");
+  const [refreshing, setRefreshing] = useState(false);
   const queryClient = useQueryClient();
   const [error, setError] = useState("");
+  const platform = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["menu", storeId] });
     queryClient.invalidateQueries({ queryKey: ["stores"] });
   };
   const toggleItem = useMutation({
-    mutationFn: async (args: { id: number; available: boolean }) => api.setItemAvailable(args),
+    mutationFn: async (args: { id: number; available: boolean }) => api.setItemAvailable({ ...args, storeId }),
     onSuccess: invalidate,
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar o item."),
+  });
+  const toggleComp = useMutation({
+    mutationFn: async (args: { id: number; kind: "complemento" | "adicional"; group: string; name: string; paused: boolean }) => api.setComplementPaused({ ...args, storeId }),
+    onSuccess: invalidate,
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar o complemento."),
   });
   const toggleStore = useMutation({
     mutationFn: async (store: Store) =>
@@ -5136,16 +5151,76 @@ function PauseTab({ storeId, menu, loading }: { storeId: number; menu: Menu | un
   if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando itens…</p>;
   if (!menu) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar os itens.</p>;
   const store = menu.store;
+  const settings = platform.data?.settings ?? {};
+  const videosUrl = (settings.videos_montar_url ?? "").trim();
+  const montamosUrl = (settings.montamos_url ?? "").trim();
+  const q = pauseFilter.trim().toLowerCase();
+  const matches = (item: MenuItem) => !item.deleted && (!q ||
+    item.name.toLowerCase().includes(q) || item.code.toLowerCase().includes(q) || item.pdvId.toLowerCase().includes(q) ||
+    item.tag.toLowerCase().includes(q) || item.customTag1.toLowerCase().includes(q) || item.customTag2.toLowerCase().includes(q) || item.customTag3.toLowerCase().includes(q) ||
+    (item.tagPromo && "promoção promocao".includes(q)) || (item.tagBestSeller && "mais vendido".includes(q)) || (item.tagNew && "novidade".includes(q)));
+  const totalItems = menu.categories.reduce((sum, c) => sum + c.items.filter((i) => !i.deleted).length, 0);
+  const visibleCats = menu.categories
+    .map((cat) => ({ cat, items: cat.items.filter(matches) }))
+    .filter(({ items }) => items.length > 0 || !q);
+  const compItem = compItemId !== null ? menu.categories.flatMap((c) => c.items).find((i) => i.id === compItemId) ?? null : null;
+  const compOpts = compItem ? parseItemOptionsClient(compItem.optionsJson) : null;
+  const refresh = async () => {
+    setRefreshing(true);
+    try { await queryClient.invalidateQueries({ queryKey: ["menu", storeId] }); await queryClient.invalidateQueries({ queryKey: ["stores"] }); }
+    finally { setRefreshing(false); }
+  };
+  const switchBtn = (on: boolean, label: string, disabled: boolean, onClick: () => void) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={on}
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+      className={`relative h-8 w-14 shrink-0 rounded-full transition-colors disabled:opacity-50 ${on ? "bg-[#0d9488]" : "bg-[#cbd5e1]"}`}
+    >
+      <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${on ? "left-7" : "left-1"}`} />
+    </button>
+  );
 
   return (
     <section className="mt-5">
       {error && <p role="alert" className="mb-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
-      <p className="font-display text-lg font-black">Pausar Itens</p>
-      <p className="text-sm text-[var(--dim)]">Total de {menu.categories.length} grupos, {menu.categories.reduce((s, c) => s + c.items.length, 0)} itens cadastrados</p>
-      <div className="mt-3 mb-4"><label htmlFor="pause-filter" className={labelCls}>Filtrar — busca item por nome/código/etiqueta</label><input id="pause-filter" className={inputCls} value={pauseFilter} onChange={(e) => setPauseFilter(e.target.value)} placeholder="Ex.: smash, código, promoção" /></div>
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--ink)] p-5 text-[var(--on-ink)]">
+      <div className="rounded-3xl border border-[var(--border)] bg-white p-4 shadow-sm">
+        <div className="flex items-center justify-between gap-3">
+          <button type="button" onClick={onBack} className="inline-flex items-center gap-1 font-display text-lg font-bold text-[#5c6b62]"><ChevronLeft size={22} /> Voltar</button>
+          <span className="text-[#5c6b62]" aria-hidden="true"><Menu size={24} /></span>
+        </div>
+        <h2 className="mt-2 flex items-center justify-center gap-2 text-center font-display text-2xl font-black">
+          <button type="button" onClick={() => void refresh()} aria-label="Atualizar lista de itens" className="text-sky-600">
+            <RefreshCw size={24} className={refreshing ? "animate-spin" : ""} />
+          </button>
+          Pausar Itens
+        </h2>
+        <div className="mt-3 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-[15px] font-semibold">
+          {videosUrl ? (
+            <a href={videosUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-sky-600 underline underline-offset-2"><Clapperboard size={18} /> Vídeos como montar</a>
+          ) : (
+            <button type="button" onClick={() => setNotice("Os vídeos de como montar ainda não foram publicados pelo dono do Maia Food — o link aparece aqui assim que ele configurar no Painel do Dono.")} className="inline-flex items-center gap-1.5 text-sky-600 underline underline-offset-2"><Clapperboard size={18} /> Vídeos como montar</button>
+          )}
+          {montamosUrl ? (
+            <a href={montamosUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-sky-600 underline underline-offset-2"><Wrench size={18} /> Montamos p/ você</a>
+          ) : (
+            <button type="button" onClick={() => onNavigate("treinamento")} className="inline-flex items-center gap-1.5 text-sky-600 underline underline-offset-2"><Wrench size={18} /> Montamos p/ você</button>
+          )}
+        </div>
+        {notice && <p role="status" className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-center text-sm font-semibold text-amber-800">{notice}</p>}
+        <p className="mt-3 text-center italic text-[var(--dim)]">Total de {menu.categories.length} grupos, {totalItems} itens cadastrados</p>
+        <div className="mt-3 rounded-2xl bg-[var(--surface-alt)] p-3">
+          <label htmlFor="pause-filter" className="font-display text-base font-black">Filtrar</label>
+          <input id="pause-filter" className={`${inputCls} mt-1.5 bg-white`} value={pauseFilter} onChange={(e) => setPauseFilter(e.target.value)} placeholder="Busca item por nome/código/etiqueta" />
+        </div>
+      </div>
+
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--ink)] p-4 text-[var(--on-ink)]">
         <div>
-          <h3 className="font-display text-lg font-black">{store.isOpen ? "Loja recebendo pedidos" : "Loja pausada"}</h3>
+          <h3 className="font-display text-base font-black">{store.isOpen ? "Loja recebendo pedidos" : "Loja pausada"}</h3>
           <p className="text-sm opacity-80">{store.isOpen ? "Clientes conseguem pedir pelo cardápio." : "O cardápio aparece como fechado para os clientes."}</p>
         </div>
         <button type="button" disabled={toggleStore.isPending} onClick={() => toggleStore.mutate(store)} className={`inline-flex items-center gap-2 rounded-xl px-4 py-2.5 font-display font-bold ${store.isOpen ? "bg-red-500 text-white" : "bg-emerald-500 text-white"}`}>
@@ -5153,34 +5228,90 @@ function PauseTab({ storeId, menu, loading }: { storeId: number; menu: Menu | un
         </button>
       </div>
 
-      {menu.categories.map((cat) => (
-        <div key={cat.id} className="mt-5">
-          <h3 className="font-display text-base font-black text-[var(--dim)]">{cat.name}</h3>
-          <ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4">
-            {cat.items.filter((item) => !item.deleted && (!pauseFilter.trim() || item.name.toLowerCase().includes(pauseFilter.toLowerCase()) || item.code.toLowerCase().includes(pauseFilter.toLowerCase()) || item.tag.toLowerCase().includes(pauseFilter.toLowerCase()) || item.pdvId.toLowerCase().includes(pauseFilter.toLowerCase()))).map((item) => (
-              <li key={item.id} className="flex items-center gap-3 py-3">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold">{item.name}</p>
-                  <p className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{item.stock !== null && ` (Estoque: ${item.stock})`} · {item.available ? "vendendo" : "pausado"}{item.code && ` · cód. ${item.code}`}</p>
-                  {item.complements && <p className="text-xs text-[var(--dim)]">Complementos: {item.complements}</p>}
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={item.available}
-                  aria-label={`${item.available ? "Pausar" : "Reativar"} ${item.name}`}
-                  disabled={toggleItem.isPending}
-                  onClick={() => toggleItem.mutate({ id: item.id, available: !item.available })}
-                  className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${item.available ? "bg-emerald-500" : "bg-[var(--border)]"}`}
-                >
-                  <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${item.available ? "left-7" : "left-1"}`} />
-                </button>
-              </li>
-            ))}
-            {cat.items.length === 0 && <li className="py-3 text-sm text-[var(--dim)]">Sem itens nesta categoria.</li>}
+      {visibleCats.map(({ cat, items }) => (
+        <div key={cat.id} className="mt-4 rounded-3xl border border-[var(--border)] bg-white p-4 shadow-sm">
+          <h3 className="border-b border-[var(--border)] pb-2 font-display text-lg font-black">{cat.name}{!cat.available && <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 align-middle text-xs font-black text-red-700">grupo desativado</span>}</h3>
+          <ul className="mt-3 space-y-2.5">
+            {items.map((item) => {
+              const opts = parseItemOptionsClient(item.optionsJson);
+              const pausedComps = opts.extras.filter((o) => o.paused).length + opts.compGroups.reduce((sum, g) => sum + g.options.filter((o) => o.paused).length, 0);
+              return (
+                <li key={item.id} className="rounded-2xl bg-[var(--surface-alt)] p-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <p className={`min-w-0 font-display text-[17px] font-black leading-snug ${item.available ? "" : "text-[var(--dim)]"}`}>
+                      {item.name}
+                      <button type="button" aria-label={`Informações de ${item.name}`} aria-expanded={infoId === item.id} onClick={() => setInfoId(infoId === item.id ? null : item.id)} className="ml-1.5 inline-flex align-middle text-sky-600"><Info size={20} /></button>
+                      {!item.available && <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 align-middle text-xs font-black text-red-700">pausado</span>}
+                    </p>
+                    {switchBtn(item.available, `${item.available ? "Pausar" : "Reativar"} ${item.name}`, toggleItem.isPending, () => toggleItem.mutate({ id: item.id, available: !item.available }))}
+                  </div>
+                  {infoId === item.id && (
+                    <div className="mt-2 rounded-xl bg-white px-3 py-2 text-sm text-[var(--dim)]">
+                      {item.description && <p>{item.description}</p>}
+                      <p>{item.available ? "Vendendo no cardápio do cliente." : "Pausado: não vende até reativar no interruptor."}{item.code && ` Código: ${item.code}.`}{item.pdvId && ` ID no PDV: ${item.pdvId}.`}{(item.tag || item.customTag1) && ` Etiqueta: ${[item.tag, item.customTag1, item.customTag2, item.customTag3].filter(Boolean).join(", ")}.`}</p>
+                      {item.complements && <p>Listas de complementos: {item.complements}</p>}
+                      {pausedComps > 0 && <p>{pausedComps} complemento(s)/adicional(is) pausado(s) neste item — toque em Complementos para reativar.</p>}
+                    </div>
+                  )}
+                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[15px]"><strong>{fmt(item.priceCents)}</strong> <em className="text-[var(--dim)]">Estoque: {item.stock !== null ? item.stock : "Desativado"}</em></p>
+                    <button type="button" onClick={() => setCompItemId(item.id)} className="inline-flex items-center gap-1.5 rounded-lg border border-[#94a3b8] bg-white px-3 py-1.5 font-display text-[15px] font-bold">
+                      <ListChecks size={17} className="text-sky-600" /> Complementos{pausedComps > 0 ? ` (${pausedComps} pausado${pausedComps > 1 ? "s" : ""})` : ""}
+                    </button>
+                  </div>
+                </li>
+              );
+            })}
+            {items.length === 0 && <li className="py-2 text-sm text-[var(--dim)]">Sem itens neste grupo.</li>}
           </ul>
         </div>
       ))}
+      {q && visibleCats.length === 0 && <p className="mt-4 rounded-2xl bg-white p-4 text-center text-sm font-semibold text-[var(--dim)]">Nenhum item encontrado para “{pauseFilter.trim()}”.</p>}
+
+      {compItem && compOpts && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 sm:items-center" role="dialog" aria-label={`Complementos de ${compItem.name}`}>
+          <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-t-3xl bg-white p-5 pb-safe sm:rounded-3xl">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h3 className="font-display text-xl font-black">Complementos</h3>
+                <p className="text-sm text-[var(--dim)]">{compItem.name} — desligue o que acabou: o complemento pausado some da escolha do cliente e não vende, sem apagar o cadastro.</p>
+              </div>
+              <button type="button" aria-label="Fechar complementos" onClick={() => setCompItemId(null)} className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-[var(--border)]"><X size={18} /></button>
+            </div>
+            {compOpts.compGroups.length === 0 && compOpts.extras.length === 0 && (
+              <p className="mt-4 rounded-2xl bg-[var(--surface-alt)] p-4 text-sm">Este item ainda não tem complementos nem adicionais cadastrados. Cadastre em <strong>Editar Cardápio → Editar item → Grupos de complementos</strong> e eles aparecem aqui para pausar e reativar.</p>
+            )}
+            {compOpts.compGroups.map((g) => (
+              <div key={g.name} className="mt-4">
+                <p className="font-display font-black">{g.name}</p>
+                <ul className="mt-2 space-y-2">
+                  {g.options.map((op) => (
+                    <li key={`${g.name}-${op.name}`} className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--surface-alt)] px-3 py-2.5">
+                      <p className={`min-w-0 font-semibold ${op.paused ? "text-[var(--dim)]" : ""}`}>{op.name} <span className="text-sm font-bold text-[var(--dim)]">{op.priceCents > 0 ? `+ ${fmt(op.priceCents)}` : "Grátis"}</span>{op.paused && <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-700">pausado</span>}</p>
+                      {switchBtn(!op.paused, `${op.paused ? "Reativar" : "Pausar"} complemento ${op.name}`, toggleComp.isPending, () => toggleComp.mutate({ id: compItem.id, kind: "complemento", group: g.name, name: op.name, paused: !op.paused }))}
+                    </li>
+                  ))}
+                  {g.options.length === 0 && <li className="text-sm text-[var(--dim)]">Sem opções neste grupo.</li>}
+                </ul>
+              </div>
+            ))}
+            {compOpts.extras.length > 0 && (
+              <div className="mt-4">
+                <p className="font-display font-black">Adicionais</p>
+                <ul className="mt-2 space-y-2">
+                  {compOpts.extras.map((op) => (
+                    <li key={`extra-${op.name}`} className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--surface-alt)] px-3 py-2.5">
+                      <p className={`min-w-0 font-semibold ${op.paused ? "text-[var(--dim)]" : ""}`}>{op.name} <span className="text-sm font-bold text-[var(--dim)]">{op.priceCents > 0 ? `+ ${fmt(op.priceCents)}` : "Grátis"}</span>{op.paused && <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-700">pausado</span>}</p>
+                      {switchBtn(!op.paused, `${op.paused ? "Reativar" : "Pausar"} adicional ${op.name}`, toggleComp.isPending, () => toggleComp.mutate({ id: compItem.id, kind: "adicional", group: "", name: op.name, paused: !op.paused }))}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            <button type="button" onClick={() => setCompItemId(null)} className="mt-5 w-full rounded-xl bg-[var(--accent)] px-4 py-3 font-display font-black text-[var(--on-accent)]">Pronto</button>
+          </div>
+        </div>
+      )}
     </section>
   );
 }
@@ -6930,6 +7061,8 @@ function PlatformAdmin() {
     { key: "training_price_cents", label: "Valor do Treinamento + Montagem (em centavos)", placeholder: "Ex.: 5000 = R$ 50,00 — você define" },
     { key: "news_group_url", label: "Link do grupo de novidades (WhatsApp)" },
     { key: "stores_group_url", label: "Link do grupo de lojistas (WhatsApp)" },
+    { key: "videos_montar_url", label: "Link dos vídeos como montar (Pausar Itens / Editar Cardápio)", placeholder: "https://… (YouTube/Drive) — vazio = aviso honesto na tela" },
+    { key: "montamos_url", label: "Link Montamos p/ você (vazio = abre a tela Treinamento)", placeholder: "https://…" },
   ];
   const [vals, setVals] = useState<Record<string, string>>({});
   const [loaded, setLoaded] = useState(false);
@@ -7003,8 +7136,8 @@ function PlatformAdmin() {
 export type ItemOptionsData = {
   sizes: { name: string; priceCents: number }[];
   flavors: { mode: "single" | "multi"; options: { name: string; priceCents: number }[] };
-  extras: { name: string; priceCents: number }[];
-  compGroups: { name: string; min: number; max: number; required: boolean; options: { name: string; priceCents: number }[] }[];
+  extras: { name: string; priceCents: number; paused?: boolean }[];
+  compGroups: { name: string; min: number; max: number; required: boolean; options: { name: string; priceCents: number; paused?: boolean }[] }[];
 };
 export type ItemSelections = { sizeName: string; flavorNames: string[]; extraNames: string[]; compSelections: { group: string; names: string[] }[] };
 
@@ -7044,7 +7177,13 @@ export function selectionsText(sel: ItemSelections): string {
 }
 
 export function OptionsSheet({ item, onClose, onAdd }: { item: MenuItem; onClose: () => void; onAdd: (sel: ItemSelections, qty: number, note: string) => void }) {
-  const opts = parseItemOptionsClient(item.optionsJson);
+  const rawOpts = parseItemOptionsClient(item.optionsJson);
+  // Complemento/adicional pausado em Pausar Itens some da escolha do cliente.
+  const opts: ItemOptionsData = {
+    ...rawOpts,
+    extras: rawOpts.extras.filter((o) => !o.paused),
+    compGroups: rawOpts.compGroups.map((g) => ({ ...g, options: g.options.filter((o) => !o.paused) })).filter((g) => g.options.length > 0),
+  };
   const [sizeName, setSizeName] = useState(opts.sizes[0]?.name ?? "");
   const [flavorNames, setFlavorNames] = useState<string[]>([]);
   const [extraNames, setExtraNames] = useState<string[]>([]);
