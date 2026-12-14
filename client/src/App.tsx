@@ -3063,8 +3063,11 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
   const fmtWhen = (iso: string) => iso ? new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
   const scopeLabel = (sc: string) => sc === "tudo" ? "Tudo" : sc === "delivery" ? "Delivery" : "MaiaFood + iFood";
   const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
-  // Alerta no botão Estoque: item controlado acabando (5 ou menos, incl. zerado).
-  const lowStockCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted && (i.stockControlled || i.stock !== null) && (i.stock ?? 0) <= 5).length, 0) ?? 0;
+  // Alerta no botão Estoque: insumo acabando (principal) + item pronto
+  // controlado acabando (opcional, 5 ou menos, incl. zerado).
+  const rawStock = useQuery({ queryKey: ["raw-materials", store.id], queryFn: () => api.listRawMaterials({ storeId: store.id }) });
+  const lowRawCount = (rawStock.data?.materials ?? []).filter((m) => m.stockMilli !== null && m.stockMilli <= m.minStockMilli).length;
+  const lowStockCount = lowRawCount + (menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted && (i.stockControlled || i.stock !== null) && (i.stock ?? 0) <= 5).length, 0) ?? 0);
   const checklist: { label: string; done: boolean; action: () => void; cta: string }[] = [
     { label: "Nome, WhatsApp e cidade da loja confirmados", done: Boolean(store.name.trim() && store.whatsapp.trim() && store.city.trim()), action: () => onTab("config"), cta: "Conferir" },
     { label: "Horário de funcionamento", done: Boolean(store.hours.trim()), action: () => onTab("config"), cta: "Preencher" },
@@ -5801,8 +5804,8 @@ function StockPanel({ storeId, menu, onChanged }: { storeId: number; menu: Menu;
   );
   return (
     <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-      <p className="font-display text-lg font-black">Estoque dos itens</p>
-      <p className="text-sm text-[var(--dim)]">Item com estoque controlado baixa sozinho a cada pedido e esgota quando zera. Use − / + para conferir e repor.</p>
+      <p className="font-display text-lg font-black">Estoque de item pronto (opcional)</p>
+      <p className="text-sm text-[var(--dim)]">Só para item que já vem pronto e contado (ex.: lata de refrigerante, sobremesa pronta). Lanche montado na hora não precisa disto — controle os <strong>insumos</strong> dele. Item controlado aqui baixa sozinho a cada pedido e esgota quando zera.</p>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       {controlled.length > 0 && <ul className="mt-2 divide-y divide-[var(--border)]">{controlled.map(row)}</ul>}
       {controlled.length === 0 && <p className="mt-2 text-sm text-[var(--dim)]">Nenhum item com estoque controlado ainda.</p>}
@@ -5869,26 +5872,26 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   const recipeCost = materials.reduce((sum, m) => sum + Math.round(((parseQty(recipeQty[m.id] ?? "") ?? 0) / 1000) * m.costCents), 0);
   return (
     <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-      <p className="font-display text-lg font-black">Matéria-Prima</p>
-      <p className="text-sm text-[var(--dim)]">Cadastre os insumos (pão, carne, cheddar…) com custo e estoque. Depois monte a ficha técnica de cada item: o custo do item é calculado sozinho e o estoque do insumo baixa a cada pedido.</p>
+      <p className="font-display text-lg font-black">Meus insumos</p>
+      <p className="text-sm text-[var(--dim)]">Cada loja cria os seus insumos do seu jeito (pão, carne, cheddar, bacon…). Só o nome já cria; estoque, custo e mínimo são opcionais e dá para preencher depois. Ligando o insumo na ficha técnica do item, ele baixa sozinho a cada pedido.</p>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setErr("Digite o nome do insumo."); return; } save.mutate(); }}>
-        <div><label htmlFor="raw-name" className={labelCls}>Insumo *</label><input id="raw-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Hambúrguer 90g" /></div>
+        <div><label htmlFor="raw-name" className={labelCls}>Nome do insumo *</label><input id="raw-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pão brioche" /></div>
+        <div><label htmlFor="raw-stock" className={labelCls}>Quanto tem agora? (opcional)</label><input id="raw-stock" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Ex.: 100 — vazio = sem controle" inputMode="decimal" /></div>
         <div><label htmlFor="raw-unit" className={labelCls}>Unidade</label>
           <select id="raw-unit" className={inputCls} value={unit} onChange={(e) => setUnit(e.target.value)}>
-            {["un", "kg", "g", "L", "ml", "pct"].map((u) => (<option key={u} value={u}>{u}</option>))}
+            {[["un","unidade (un)"],["kg","quilo (kg)"],["g","grama (g)"],["L","litro (L)"],["ml","ml"],["pct","pacote (pct)"]].map(([u,rotulo]) => (<option key={u} value={u}>{rotulo}</option>))}
           </select>
         </div>
-        <div><label htmlFor="raw-cost" className={labelCls}>Custo por unidade (R$)</label><input id="raw-cost" className={inputCls} value={cost} onChange={(e) => setCost(e.target.value)} placeholder="Ex.: 4,50" inputMode="decimal" /></div>
-        <div><label htmlFor="raw-stock" className={labelCls}>Estoque atual (vazio = sem controle)</label><input id="raw-stock" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Ex.: 100" inputMode="decimal" /></div>
-        <div><label htmlFor="raw-min" className={labelCls}>Estoque mínimo (aviso)</label><input id="raw-min" className={inputCls} value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="Ex.: 20" inputMode="decimal" /></div>
+        <div><label htmlFor="raw-min" className={labelCls}>Avisar quando chegar em (opcional)</label><input id="raw-min" className={inputCls} value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="Ex.: 20" inputMode="decimal" /></div>
+        <div><label htmlFor="raw-cost" className={labelCls}>Custo por unidade R$ (opcional)</label><input id="raw-cost" className={inputCls} value={cost} onChange={(e) => setCost(e.target.value)} placeholder="Ex.: 4,50 — p/ calcular custo do lanche" inputMode="decimal" /></div>
         <div className="flex items-end gap-2">
-          <button type="submit" disabled={save.isPending} className={btnPrimary}><Plus size={16} /> {editingId ? "Salvar insumo" : "Criar insumo"}</button>
+          <button type="submit" disabled={save.isPending} className={`${btnPrimary} flex-1 justify-center py-3 text-base`}><Plus size={18} /> {editingId ? "Salvar insumo" : "Criar insumo"}</button>
           {editingId && <button type="button" className={btnGhost} onClick={() => { setEditingId(null); setName(""); setCost(""); setStock(""); setMinStock(""); }}>Cancelar</button>}
         </div>
       </form>
       {list.isLoading ? <p className="mt-3 text-sm text-[var(--dim)]">Carregando insumos…</p> : materials.length === 0 ? (
-        <p className="mt-3 text-sm text-[var(--dim)]">Nenhum insumo cadastrado ainda.</p>
+        <p className="mt-3 rounded-xl bg-[var(--surface-alt)] p-3 text-sm text-[var(--dim)]">Nenhum insumo ainda. Crie o primeiro aqui em cima — só o nome já basta, do seu jeito.</p>
       ) : (
         <ul className="mt-3 divide-y divide-[var(--border)]">
           {materials.map((m) => {
@@ -5961,12 +5964,12 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   );
 }
 
-/** Tela própria de Estoque (botão na grade Gestão, celular e PC): junta o
- * estoque dos itens e a matéria-prima que já existiam dentro do Editar
- * Cardápio, com os alertas de estoque baixo/zerado logo no topo. */
+/** Tela própria de Estoque (botão na grade Gestão, celular e PC): foco nos
+ * insumos que cada lojista cria (matéria-prima), com alertas no topo.
+ * Estoque de item pronto é opcional/secundário. */
 function EstoqueTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
   const queryClient = useQueryClient();
-  const [parte, setParte] = useState<"itens" | "materia">("itens");
+  const [parte, setParte] = useState<"itens" | "materia">("materia");
   const rawList = useQuery({ queryKey: ["raw-materials", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["menu", storeId] });
 
@@ -5991,30 +5994,33 @@ function EstoqueTab({ storeId, menu, loading }: { storeId: number; menu: Menu | 
 
   return (
     <section className="mt-5">
-      <p className="text-sm text-[var(--dim)]">Estoque dos itens do cardápio e da matéria-prima (insumos). Item ou insumo controlado baixa sozinho a cada pedido.</p>
+      <p className="text-sm text-[var(--dim)]">Aqui você controla os <strong>insumos da sua loja</strong> — cada um cria os seus, do seu jeito. Insumo ligado na ficha técnica baixa sozinho a cada pedido e o sistema avisa quando estiver acabando.</p>
 
       {alertCount > 0 ? (
         <div className="mt-3 rounded-2xl border-2 border-red-300 bg-red-50 p-4" role="alert">
           <p className="font-display font-black text-red-800">⚠️ {alertCount === 1 ? "1 alerta de estoque" : `${alertCount} alertas de estoque`}</p>
           <ul className="mt-1.5 space-y-0.5 text-sm font-semibold text-red-900">
-            {outItems.map((i) => <li key={`out-${i.id}`}>• {i.name} — <strong>esgotado</strong> (0 un.)</li>)}
-            {lowItems.map((i) => <li key={`low-${i.id}`}>• {i.name} — estoque baixo ({i.stock} un.)</li>)}
-            {lowRaw.map((m) => <li key={`raw-${m.id}`}>• {m.name} — insumo {(m.stockMilli ?? 0) <= 0 ? <strong>esgotado</strong> : "no mínimo ou abaixo"} ({((m.stockMilli ?? 0) / 1000).toString().replace(".", ",")} {m.unit})</li>)}
+            {lowRaw.map((m) => <li key={`raw-${m.id}`}>• {m.name} — insumo {(m.stockMilli ?? 0) <= 0 ? <strong>esgotado</strong> : "acabando"} ({((m.stockMilli ?? 0) / 1000).toString().replace(".", ",")} {m.unit})</li>)}
+            {outItems.map((i) => <li key={`out-${i.id}`}>• {i.name} — item pronto <strong>esgotado</strong> (0 un.)</li>)}
+            {lowItems.map((i) => <li key={`low-${i.id}`}>• {i.name} — item pronto acabando ({i.stock} un.)</li>)}
           </ul>
         </div>
       ) : nothingControlled ? (
         <p className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-4 text-sm font-semibold" role="status">
-          Nenhum item ou insumo com estoque controlado ainda. Toque em <strong>Controlar estoque</strong> num item aqui embaixo, ou cadastre um insumo em <strong>Matéria-Prima</strong> — aí o sistema baixa sozinho a cada pedido e avisa quando estiver acabando.
+          Nenhum insumo cadastrado ainda. Crie os insumos da sua loja aqui embaixo (pão, carne, cheddar… — só o nome já basta). Ligando cada insumo na ficha técnica do item, ele baixa sozinho a cada pedido e o sistema avisa quando estiver acabando.
         </p>
       ) : (
         <p className="mt-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-semibold text-emerald-900" role="status">
-          ✅ Estoque em dia: nenhum item ou insumo acabando.
+          ✅ Estoque em dia: nenhum insumo acabando.
         </p>
       )}
 
       <div className="mt-4 flex gap-2.5">
-        {parteBtn("itens", "Estoque dos Itens", "bg-purple-700")}
-        {parteBtn("materia", "Matéria-Prima", "bg-emerald-700")}
+        {parteBtn("materia", "Meus Insumos", "bg-emerald-700")}
+        <button type="button" aria-pressed={parte === "itens"} onClick={() => setParte("itens")}
+          className={`rounded-xl border-2 border-[var(--border)] px-3 py-3.5 text-sm font-bold text-[var(--dim)] ${parte === "itens" ? "bg-[var(--surface-alt)] ring-2 ring-black/20" : ""}`}>
+          Item pronto (opcional)
+        </button>
       </div>
 
       {parte === "itens"
@@ -6133,10 +6139,10 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
         {modeBtn("upsell", "Item Upsell", "bg-red-600")}
         {modeBtn("complementos", "Complementos", "bg-amber-500")}
         {modeBtn("excluidos", `Excluídos${deletedCount ? ` (${deletedCount})` : ""}`, "bg-red-900")}
-        {modeBtn("estoque", "Estoque", "bg-purple-700")}
+        {modeBtn("materia", "Meus Insumos", "bg-emerald-700")}
         {modeBtn("ordenar", "Ordenar", "bg-sky-600")}
         {modeBtn("destaques", "★ Destaques", "bg-yellow-600")}
-        {modeBtn("materia", "Matéria Prima", "bg-emerald-700")}
+        {modeBtn("estoque", "Item Pronto (opcional)", "bg-purple-700")}
       </div>
       {viewMode !== "todos" && (
         <button type="button" onClick={() => setViewMode("todos")} className="mt-2 text-sm font-bold text-[var(--accent)] underline underline-offset-2">← Ver cardápio inteiro</button>
@@ -8932,7 +8938,7 @@ function RelatoriosTab({ storeId, view, setView }: { storeId: number; view: stri
             <div className={card}>
               <div>{det.rawMaterialsReport.materials.length ? det.rawMaterialsReport.materials.map((m) => (
                 <p key={m.id} className={row}><span><strong>{m.name}</strong> · {fmt(m.costCents)}/{m.unit}{m.lowStock ? <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-800">estoque baixo</span> : null}<span className="block text-[var(--dim)]">Estoque: {m.stockMilli === null ? "sem controle" : `${(m.stockMilli / 1000).toLocaleString("pt-BR")} ${m.unit}`} · entra em {m.usedInItems} item(ns) · consumido {(m.consumedMilli / 1000).toLocaleString("pt-BR")} {m.unit}</span></span><strong>{fmt(m.consumedCostCents)}</strong></p>
-              )) : empty("Nenhum insumo cadastrado. Cadastre em Estoque → Matéria-Prima e monte a ficha técnica dos itens.")}</div>
+              )) : empty("Nenhum insumo cadastrado. Cadastre em Estoque → Meus Insumos e monte a ficha técnica dos itens.")}</div>
             </div>
           </div>
         ) : detailLoading)}
