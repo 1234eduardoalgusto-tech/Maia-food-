@@ -68,6 +68,7 @@ Camera,
 Globe,
 Mail,
 Magnet,
+Package,
 Image as ImageIcon,
 Trophy
 } from "lucide-react";
@@ -2946,7 +2947,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
 
 /* -------------------------------- Store panel ------------------------------ */
 
-type PanelScreen = "inicio" | "minhaslojas" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
+type PanelScreen = "inicio" | "minhaslojas" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "estoque" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
 
 export const PANEL_TITLES: Record<PanelScreen, string> = {
   inicio: "Início",
@@ -2957,6 +2958,7 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   caixa: "Controle de Caixa",
   cardapio: "Editar Cardápio",
   pausar: "Pausar Itens",
+  estoque: "Estoque",
   disparos: "Disparos WhatsApp",
   cupons: "Cupons de Desconto",
   fidelidade: "Fidelidade/Cashback",
@@ -3061,6 +3063,8 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
   const fmtWhen = (iso: string) => iso ? new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
   const scopeLabel = (sc: string) => sc === "tudo" ? "Tudo" : sc === "delivery" ? "Delivery" : "MaiaFood + iFood";
   const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
+  // Alerta no botão Estoque: item controlado acabando (5 ou menos, incl. zerado).
+  const lowStockCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted && (i.stockControlled || i.stock !== null) && (i.stock ?? 0) <= 5).length, 0) ?? 0;
   const checklist: { label: string; done: boolean; action: () => void; cta: string }[] = [
     { label: "Nome, WhatsApp e cidade da loja confirmados", done: Boolean(store.name.trim() && store.whatsapp.trim() && store.city.trim()), action: () => onTab("config"), cta: "Conferir" },
     { label: "Horário de funcionamento", done: Boolean(store.hours.trim()), action: () => onTab("config"), cta: "Preencher" },
@@ -3091,6 +3095,7 @@ function InicioTab({ store, menu, onNavigate, onLoja }: { store: Store; menu: Me
     { title: "Gestão", desktopTitle: "Gestão", buttons: [
       { key: "cardapio", label: "Editar Cardápio", icon: <Pencil size={22} />, bg: "#333333" },
       { key: "pausar", label: "Pausar Itens", icon: <PauseCircle size={22} />, bg: "#333333" },
+      { key: "estoque", label: "Estoque", icon: <Package size={22} />, bg: "#7e22ce", badge: lowStockCount > 0 ? String(lowStockCount) : undefined },
       { key: "config", label: "Configurações", icon: <Settings size={22} />, bg: "#3b9eff" },
       { key: "minhaslojas", label: "Minhas lojas", icon: <MapPin size={22} />, bg: "#0e7490" },
       { key: "relatorios", label: "Relatórios", icon: <TrendingUp size={22} />, bg: "#808080" },
@@ -4239,6 +4244,7 @@ function PainelView({
       {screen === "caixa" && store && <CaixaTab key={store.id} store={store} />}
       {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
       {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} onNavigate={go} />}
+      {screen === "estoque" && <EstoqueTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
       {screen === "disparos" && store && <DisparosTab storeId={storeId} store={store} />}
       {screen === "cupons" && store && <CuponsTab key={store.id} storeId={storeId} store={store} />}
       {screen === "fidelidade" && store && <FidelidadeTab key={store.id} storeId={storeId} store={store} />}
@@ -5952,6 +5958,69 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
         )}
       </div>
     </div>
+  );
+}
+
+/** Tela própria de Estoque (botão na grade Gestão, celular e PC): junta o
+ * estoque dos itens e a matéria-prima que já existiam dentro do Editar
+ * Cardápio, com os alertas de estoque baixo/zerado logo no topo. */
+function EstoqueTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
+  const queryClient = useQueryClient();
+  const [parte, setParte] = useState<"itens" | "materia">("itens");
+  const rawList = useQuery({ queryKey: ["raw-materials", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
+  const invalidate = () => queryClient.invalidateQueries({ queryKey: ["menu", storeId] });
+
+  if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando estoque…</p>;
+  if (!menu) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o estoque.</p>;
+
+  const items = menu.categories.flatMap((c) => c.items).filter((i) => !i.deleted);
+  const controlled = items.filter((i) => i.stockControlled || i.stock !== null);
+  const outItems = controlled.filter((i) => (i.stock ?? 0) <= 0);
+  const lowItems = controlled.filter((i) => (i.stock ?? 0) > 0 && (i.stock ?? 0) <= 5);
+  const materials = rawList.data?.materials ?? [];
+  const lowRaw = materials.filter((m) => m.stockMilli !== null && m.stockMilli <= m.minStockMilli);
+  const alertCount = outItems.length + lowItems.length + lowRaw.length;
+  const nothingControlled = controlled.length === 0 && materials.length === 0;
+
+  const parteBtn = (v: typeof parte, label: string, bg: string) => (
+    <button type="button" aria-pressed={parte === v} onClick={() => setParte(v)}
+      className={`flex-1 rounded-xl px-4 py-3.5 font-display font-black text-white ${bg} ${parte === v ? "ring-4 ring-black/30" : "opacity-70"}`}>
+      {label}
+    </button>
+  );
+
+  return (
+    <section className="mt-5">
+      <p className="text-sm text-[var(--dim)]">Estoque dos itens do cardápio e da matéria-prima (insumos). Item ou insumo controlado baixa sozinho a cada pedido.</p>
+
+      {alertCount > 0 ? (
+        <div className="mt-3 rounded-2xl border-2 border-red-300 bg-red-50 p-4" role="alert">
+          <p className="font-display font-black text-red-800">⚠️ {alertCount === 1 ? "1 alerta de estoque" : `${alertCount} alertas de estoque`}</p>
+          <ul className="mt-1.5 space-y-0.5 text-sm font-semibold text-red-900">
+            {outItems.map((i) => <li key={`out-${i.id}`}>• {i.name} — <strong>esgotado</strong> (0 un.)</li>)}
+            {lowItems.map((i) => <li key={`low-${i.id}`}>• {i.name} — estoque baixo ({i.stock} un.)</li>)}
+            {lowRaw.map((m) => <li key={`raw-${m.id}`}>• {m.name} — insumo {(m.stockMilli ?? 0) <= 0 ? <strong>esgotado</strong> : "no mínimo ou abaixo"} ({((m.stockMilli ?? 0) / 1000).toString().replace(".", ",")} {m.unit})</li>)}
+          </ul>
+        </div>
+      ) : nothingControlled ? (
+        <p className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-4 text-sm font-semibold" role="status">
+          Nenhum item ou insumo com estoque controlado ainda. Toque em <strong>Controlar estoque</strong> num item aqui embaixo, ou cadastre um insumo em <strong>Matéria-Prima</strong> — aí o sistema baixa sozinho a cada pedido e avisa quando estiver acabando.
+        </p>
+      ) : (
+        <p className="mt-3 rounded-2xl border border-emerald-300 bg-emerald-50 p-4 text-sm font-semibold text-emerald-900" role="status">
+          ✅ Estoque em dia: nenhum item ou insumo acabando.
+        </p>
+      )}
+
+      <div className="mt-4 flex gap-2.5">
+        {parteBtn("itens", "Estoque dos Itens", "bg-purple-700")}
+        {parteBtn("materia", "Matéria-Prima", "bg-emerald-700")}
+      </div>
+
+      {parte === "itens"
+        ? <StockPanel storeId={storeId} menu={menu} onChanged={invalidate} />
+        : <RawMaterialsPanel storeId={storeId} menu={menu} onChanged={invalidate} />}
+    </section>
   );
 }
 
@@ -8863,7 +8932,7 @@ function RelatoriosTab({ storeId, view, setView }: { storeId: number; view: stri
             <div className={card}>
               <div>{det.rawMaterialsReport.materials.length ? det.rawMaterialsReport.materials.map((m) => (
                 <p key={m.id} className={row}><span><strong>{m.name}</strong> · {fmt(m.costCents)}/{m.unit}{m.lowStock ? <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-800">estoque baixo</span> : null}<span className="block text-[var(--dim)]">Estoque: {m.stockMilli === null ? "sem controle" : `${(m.stockMilli / 1000).toLocaleString("pt-BR")} ${m.unit}`} · entra em {m.usedInItems} item(ns) · consumido {(m.consumedMilli / 1000).toLocaleString("pt-BR")} {m.unit}</span></span><strong>{fmt(m.consumedCostCents)}</strong></p>
-              )) : empty("Nenhum insumo cadastrado. Cadastre em Editar Cardápio → Matéria Prima e monte a ficha técnica dos itens.")}</div>
+              )) : empty("Nenhum insumo cadastrado. Cadastre em Estoque → Matéria-Prima e monte a ficha técnica dos itens.")}</div>
             </div>
           </div>
         ) : detailLoading)}
