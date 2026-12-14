@@ -184,6 +184,8 @@ export const orders = sqliteTable("orders", {
   status: text("status", { enum: ["novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"] }).notNull().default("novo"),
   refusalReason: text("refusal_reason").notNull().default(""),
   loyaltyPointsCredited: integer("loyalty_points_credited").notNull().default(0),
+  cashbackCreditedCents: integer("cashback_credited_cents").notNull().default(0),
+  cashbackUsedCents: integer("cashback_used_cents").notNull().default(0),
   source: text("source", { enum: ["online", "balcao", "mesa", "telefone", "ifood"] }).notNull().default("online"),
   tableId: integer("table_id"),
   discountCents: integer("discount_cents").notNull().default(0),

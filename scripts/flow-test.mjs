@@ -1041,6 +1041,56 @@ await check("contas a pagar/receber: categorias/fornecedores CRUD, baixar, exclu
   return "cadastro automático, CRUD, renomear propaga, em uso não exclui, baixa com data, excluir/restaurar e isolamento ok";
 });
 
+
+await check("fidelidade/cashback + cupons: modo, cupom de texto, validade e saldo no checkout", async () => {
+  const loja = await call("createStore", { name: "Loja Fidelidade Teste", email: `fid-${stamp}@exemplo.com`, taxId: "99900033344", whatsapp: `43955${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Lanches" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Burger Fid", priceCents: 2000 });
+  const phone = "43988887777";
+  await call("saveCoupon", { storeId: loja.id, code: "FID10", discountType: "percent", discountValue: 1000, minOrderCents: 0, active: true });
+  await call("saveCoupon", { storeId: loja.id, code: "VELHO10", discountType: "percent", discountValue: 1000, minOrderCents: 0, expiresAt: "2020-01-01", active: true });
+  // cupom vencido não valida nem fecha pedido
+  const venc = await call("validateCoupon", { storeId: loja.id, code: "VELHO10", subtotalCents: 2000 });
+  if (venc.valid || !/venceu/.test(venc.message)) throw new Error(`vencido: ${JSON.stringify(venc)}`);
+  // modo cashback 10%: pedido online entregue credita R$ 2,00 (2000*10%), sem pontos
+  await call("saveStoreFlags", { storeId: loja.id, loyaltyMode: "cashback", couponsTextEnabled: true, showInactiveCoupons: true, cashbackPercent: 10 });
+  const o1 = await call("placeOrder", { storeId: loja.id, customerName: "Cliente Fid", customerPhone: phone, address: "Rua A, 10 — Centro", paymentMethod: "Pix", couponCode: "", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("updateOrderStatus", { orderId: o1.orderId, status: "entregue" });
+  let loy = await call("getCustomerLoyalty", { storeId: loja.id, phone });
+  if (loy.loyaltyMode !== "cashback" || loy.cashbackCents !== 200 || loy.points !== 0) throw new Error(`cashback creditado: ${JSON.stringify(loy)}`);
+  // usar saldo no checkout: total 2000-200=1800 e saldo zera
+  const o2 = await call("placeOrder", { storeId: loja.id, customerName: "Cliente Fid", customerPhone: phone, address: "Rua A, 10 — Centro", paymentMethod: "Pix", couponCode: "", useCashback: true, lines: [{ itemId: item.id, qty: 1 }] });
+  if (o2.totalCents !== 1800) throw new Error(`total com cashback: ${o2.totalCents}`);
+  loy = await call("getCustomerLoyalty", { storeId: loja.id, phone });
+  if (loy.cashbackCents !== 0) throw new Error(`saldo após uso: ${loy.cashbackCents}`);
+  // cancelar devolve o saldo usado
+  await call("updateOrderStatus", { orderId: o2.orderId, status: "cancelado" });
+  loy = await call("getCustomerLoyalty", { storeId: loja.id, phone });
+  if (loy.cashbackCents !== 200) throw new Error(`saldo após cancelamento: ${loy.cashbackCents}`);
+  // cupom de texto desligado: não valida, online e PDV recusam
+  await call("saveStoreFlags", { storeId: loja.id, loyaltyMode: "cashback", couponsTextEnabled: false, showInactiveCoupons: false, cashbackPercent: 10 });
+  const off = await call("validateCoupon", { storeId: loja.id, code: "FID10", subtotalCents: 2000 });
+  if (off.valid || !/cupom de texto/.test(off.message)) throw new Error(`texto desligado valida: ${JSON.stringify(off)}`);
+  const errOnline = await callExpectError("placeOrder", { storeId: loja.id, customerName: "Cliente Fid", customerPhone: phone, address: "Rua A, 10 — Centro", paymentMethod: "Pix", couponCode: "FID10", lines: [{ itemId: item.id, qty: 1 }] });
+  if (!/cupom de texto/.test(errOnline)) throw new Error(`online com texto desligado: ${errOnline}`);
+  const errPdv = await callExpectError("createManualOrder", { storeId: loja.id, customerName: "Cliente Fid", customerPhone: phone, paymentMethod: "Pix", source: "balcao", orderType: "retirada", couponCode: "FID10", lines: [{ itemId: item.id, qty: 1 }] });
+  if (!/cupom de texto/.test(errPdv)) throw new Error(`PDV com texto desligado: ${errPdv}`);
+  // modo fidelidade: PDV credita só pontos (20), entrega não duplica, cashback intacto
+  await call("saveStoreFlags", { storeId: loja.id, loyaltyMode: "fidelidade", couponsTextEnabled: true, showInactiveCoupons: true });
+  const o3 = await call("createManualOrder", { storeId: loja.id, customerName: "Cliente Fid", customerPhone: phone, paymentMethod: "Pix", source: "balcao", orderType: "retirada", couponCode: "FID10", lines: [{ itemId: item.id, qty: 1 }] });
+  if (o3.totalCents !== 1800) throw new Error(`PDV com cupom: ${o3.totalCents}`);
+  await call("updateOrderStatus", { orderId: o3.orderId, status: "entregue" });
+  loy = await call("getCustomerLoyalty", { storeId: loja.id, phone });
+  if (loy.points !== 20 || loy.cashbackCents !== 200) throw new Error(`fidelidade sem duplicar: ${JSON.stringify(loy)}`);
+  // desativado: nada credita
+  await call("saveStoreFlags", { storeId: loja.id, loyaltyMode: "desativado", couponsTextEnabled: true, showInactiveCoupons: true });
+  const o4 = await call("placeOrder", { storeId: loja.id, customerName: "Cliente Fid", customerPhone: phone, address: "Rua A, 10 — Centro", paymentMethod: "Pix", couponCode: "", lines: [{ itemId: item.id, qty: 1 }] });
+  await call("updateOrderStatus", { orderId: o4.orderId, status: "entregue" });
+  loy = await call("getCustomerLoyalty", { storeId: loja.id, phone });
+  if (loy.points !== 20 || loy.cashbackCents !== 200 || loy.rewards.length !== 0) throw new Error(`desativado creditou: ${JSON.stringify(loy)}`);
+  return "cashback credita/usa/estorna, cupom vencido e texto desligado recusados online+PDV, fidelidade só pontos sem duplicar, desativado nada";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

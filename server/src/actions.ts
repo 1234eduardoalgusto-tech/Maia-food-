@@ -1327,10 +1327,31 @@ export function priceOrderLine(item: { name: string; priceCents: number; options
   return { unit, optionsText: parts.join(" · ") };
 }
 
+/** Modo Fidelidade/Cashback da loja (tela Fidelidade/Cashback): desativado não credita nada; fidelidade só pontos; cashback só % de volta. Lojas antigas só com loyaltyEnabled ligado contam como fidelidade. */
+export function loyaltyModeOf(store: typeof schema.stores.$inferSelect): "desativado" | "fidelidade" | "cashback" {
+  const m = store.loyaltyMode ?? "desativado";
+  if (m !== "desativado") return m;
+  return store.loyaltyEnabled ? "fidelidade" : "desativado";
+}
+/** Cupom vencido (validade AAAA-MM-DD; vale até o fim daquele dia). */
+export function couponExpired(c: typeof schema.coupons.$inferSelect, now = new Date()): boolean {
+  const exp = (c.expiresAt ?? "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}/.test(exp)) return false;
+  const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+  return exp.slice(0, 10) < today;
+}
+/** "Permitir a utilização de cupons de texto" desligado: código digitado não vale em nenhum canal. O cupom gerado pela troca de pontos (FIDELIDADE-…) não é texto digitado e continua valendo. */
+export function assertTextCouponAllowed(store: typeof schema.stores.$inferSelect, code: string) {
+  if ((store.couponsTextEnabled ?? true) === false && code.trim() && !code.trim().toUpperCase().startsWith("FIDELIDADE-")) {
+    throw new Error("Esta loja não aceita cupom de texto no momento.");
+  }
+}
+
 /** Credita os pontos de fidelidade do cliente quando um pedido é entregue (painel da loja ou confirmação do motoboy). */
 export async function creditLoyaltyOnDelivery(db: Db, order: typeof schema.orders.$inferSelect, store: typeof schema.stores.$inferSelect) {
   const phone = order.customerPhone.replace(/\D/g, "");
-  if ((order.loyaltyPointsCredited ?? 0) !== 0 || !phone || !store.loyaltyEnabled) return;
+  const mode = loyaltyModeOf(store);
+  if (mode === "desativado" || (order.loyaltyPointsCredited ?? 0) !== 0 || (order.cashbackCreditedCents ?? 0) !== 0 || !phone) return;
   // Itens marcados "não dá pontos fidelidade/cashback" ficam fora da conta:
   // no modo por real, os pontos nascem só do valor dos itens que pontuam.
   const orderLines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
@@ -1345,8 +1366,10 @@ export async function creditLoyaltyOnDelivery(db: Db, order: typeof schema.order
     eligibleCents += l.qty * l.unitPriceCents;
   }
   if (!hasEligible) return;
-  const points = (store.loyaltyPointsMode ?? "por_real") === "fixo" ? (store.loyaltyPointsValue ?? 0) : Math.floor(eligibleCents / 100) * (store.loyaltyPointsValue ?? 1);
-  if (points <= 0 || order.totalCents < (store.loyaltyMinOrderCents ?? 0)) return;
+  if (order.totalCents < (store.loyaltyMinOrderCents ?? 0)) return;
+  const points = mode === "fidelidade" ? ((store.loyaltyPointsMode ?? "por_real") === "fixo" ? (store.loyaltyPointsValue ?? 0) : Math.floor(eligibleCents / 100) * (store.loyaltyPointsValue ?? 1)) : 0;
+  const cashback = mode === "cashback" ? Math.floor(eligibleCents * (store.cashbackPercent ?? 0) / 100) : 0;
+  if (points <= 0 && cashback <= 0) return;
   const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, order.storeId));
   let cust = custs.find((c) => c.phone.replace(/\D/g, "") === phone);
   if (!cust) {
@@ -1354,9 +1377,9 @@ export async function creditLoyaltyOnDelivery(db: Db, order: typeof schema.order
     cust = created;
   }
   if (cust) {
-    await db.update(schema.customers).set({ points: cust.points + points, totalOrders: cust.totalOrders + 1, totalSpentCents: cust.totalSpentCents + order.totalCents }).where(eq(schema.customers.id, cust.id));
-    await db.insert(schema.loyaltyHistory).values({ storeId: order.storeId, customerId: cust.id, phone, pointsDelta: points, kind: "ganho", reason: `Pedido #${order.id} entregue`, orderId: order.id });
-    await db.update(schema.orders).set({ loyaltyPointsCredited: points }).where(eq(schema.orders.id, order.id));
+    await db.update(schema.customers).set({ points: cust.points + points, cashbackCents: cust.cashbackCents + cashback, totalOrders: cust.totalOrders + 1, totalSpentCents: cust.totalSpentCents + order.totalCents }).where(eq(schema.customers.id, cust.id));
+    if (points > 0) await db.insert(schema.loyaltyHistory).values({ storeId: order.storeId, customerId: cust.id, phone, pointsDelta: points, kind: "ganho", reason: `Pedido #${order.id} entregue`, orderId: order.id });
+    await db.update(schema.orders).set({ loyaltyPointsCredited: points, cashbackCreditedCents: cashback }).where(eq(schema.orders.id, order.id));
   }
 }
 
@@ -1452,6 +1475,7 @@ export type OnlineOrderInput = {
   paymentMethod: string;
   changeForCents: number | null;
   couponCode: string;
+  useCashback?: boolean;
   lines: {
     itemId: number;
     qty: number;
@@ -1509,10 +1533,12 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   if (orderType === "delivery" && feat.cepMode === "obrigatorio" && cepDigits.length !== 8) throw new Error("Informe o CEP de entrega (8 números).");
   let discount = 0;
   let couponUsed: typeof schema.coupons.$inferSelect | null = null;
+  assertTextCouponAllowed(store, input.couponCode);
   if (input.couponCode.trim()) {
     const allCoupons = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, store.id));
     const found = allCoupons.find((c) => c.code.toUpperCase() === input.couponCode.trim().toUpperCase() && c.active);
     if (!found) throw new Error("Cupom não encontrado ou inativo.");
+    if (couponExpired(found)) throw new Error("Este cupom já venceu.");
     if (found.maxUses != null && found.usedCount >= found.maxUses) throw new Error("Cupom esgotado.");
     if (subtotal < found.minOrderCents) throw new Error("Este cupom exige um pedido mínimo maior.");
     if (found.discountType === "percent") discount = Math.floor((subtotal * found.discountValue) / 10000);
@@ -1524,7 +1550,18 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   const deliveryFee = orderType === "delivery" ? store.deliveryFeeCents : 0;
   const nowHour = new Date().getHours();
   const surcharge = feat.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && nowHour >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
-  const total = subtotal - discount + (freeDelivery ? 0 : deliveryFee) + surcharge;
+  const grossTotal = subtotal - discount + (freeDelivery ? 0 : deliveryFee) + surcharge;
+  // Cashback: cliente usa o saldo como desconto, conferido no servidor pelo telefone.
+  let cashbackUsed = 0; let cashbackCustomer: typeof schema.customers.$inferSelect | null = null;
+  if (input.useCashback) {
+    if (loyaltyModeOf(store) !== "cashback") throw new Error("O cashback não está ativo nesta loja.");
+    const digits = input.customerPhone.replace(/\D/g, "");
+    const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, store.id));
+    cashbackCustomer = custs.find((c) => c.phone.replace(/\D/g, "") === digits) ?? null;
+    if (!cashbackCustomer || cashbackCustomer.cashbackCents <= 0) throw new Error("Você ainda não tem saldo de cashback nesta loja.");
+    cashbackUsed = Math.min(cashbackCustomer.cashbackCents, Math.max(0, grossTotal));
+  }
+  const total = grossTotal - cashbackUsed;
   const pickupCode = feat.orderPassword3 ? String(Math.floor(100 + Math.random() * 900)) : "";
   const [order] = await db
     .insert(schema.orders)
@@ -1542,7 +1579,8 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
       pickupCode,
       surchargeCents: surcharge,
       notes: cepDigits && orderType === "delivery" ? `${input.notes}${input.notes ? " · " : ""}CEP ${cepDigits}` : input.notes,
-      discountCents: discount,
+      discountCents: discount + cashbackUsed,
+      cashbackUsedCents: cashbackUsed,
       couponCode: couponUsed ? couponUsed.code : "",
       scheduledAt: (input.scheduledAt ?? "").trim(),
       orderType,
@@ -1557,7 +1595,8 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   for (const b of boughtItems) await decrementItemStock(db, b.item, b.qty);
   await deductIngredients(db, ingredientNeeds);
   if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
-  return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount, pickupCode };
+  if (cashbackCustomer && cashbackUsed > 0) await db.update(schema.customers).set({ cashbackCents: cashbackCustomer.cashbackCents - cashbackUsed }).where(eq(schema.customers.id, cashbackCustomer.id));
+  return { orderId: order.id, totalCents: Math.max(0, total), discountCents: discount + cashbackUsed, pickupCode };
 }
 
 /* ------------------------- Atendimento IA da loja -------------------------
@@ -2215,6 +2254,7 @@ export const Actions = {
       paymentMethod: z.string().trim().min(1).max(30),
       changeForCents: z.number().int().nonnegative().nullable().default(null),
       couponCode: z.string().trim().max(30).default(""),
+      useCashback: z.boolean().default(false),
       lines: z
         .array(
           z.object({
@@ -2309,10 +2349,12 @@ export const Actions = {
     response: z.object({ valid: z.boolean(), discountCents: z.number(), freeDelivery: z.boolean(), message: z.string() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
+      const couponStore = await requireStore(db, args.storeId);
+      if ((couponStore.couponsTextEnabled ?? true) === false && !args.code.toUpperCase().startsWith("FIDELIDADE-")) return { valid: false, discountCents: 0, freeDelivery: false, message: "Esta loja não aceita cupom de texto no momento." };
       const all = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, args.storeId));
       const found = all.find((c) => c.code.toUpperCase() === args.code.toUpperCase() && c.active);
       if (!found) return { valid: false, discountCents: 0, freeDelivery: false, message: "Cupom não encontrado ou inativo." };
+      if (couponExpired(found)) return { valid: false, discountCents: 0, freeDelivery: false, message: "Este cupom já venceu." };
       if (found.maxUses != null && found.usedCount >= found.maxUses) return { valid: false, discountCents: 0, freeDelivery: false, message: "Cupom esgotado." };
       if (args.subtotalCents < found.minOrderCents) return { valid: false, discountCents: 0, freeDelivery: false, message: `Este cupom pede no mínimo ${fmtBRLServer(found.minOrderCents)}.` };
       if (found.discountType === "entrega_gratis") return { valid: true, discountCents: 0, freeDelivery: true, message: "Cupom aplicado: entrega grátis!" };
@@ -2456,15 +2498,17 @@ export const Actions = {
       if (args.status === "pronto" && !order.readyAt) await db.update(schema.orders).set({ readyAt: new Date() }).where(eq(schema.orders.id, args.orderId));
       if (args.status === "saiu" && !order.dispatchedAt) await db.update(schema.orders).set({ dispatchedAt: new Date() }).where(eq(schema.orders.id, args.orderId));
       // Estorno: pedido cancelado/recusado depois de já ter creditado pontos
-      if ((args.status === "cancelado" || args.status === "recusado") && (order.loyaltyPointsCredited ?? 0) > 0 && phone) {
+      if ((args.status === "cancelado" || args.status === "recusado") && ((order.loyaltyPointsCredited ?? 0) > 0 || (order.cashbackCreditedCents ?? 0) > 0 || (order.cashbackUsedCents ?? 0) > 0) && phone) {
         const credited = order.loyaltyPointsCredited ?? 0;
+        const cashbackCredited = order.cashbackCreditedCents ?? 0;
+        const cashbackUsed = order.cashbackUsedCents ?? 0;
         const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, order.storeId));
         const cust = custs.find((c) => c.phone.replace(/\D/g, "") === phone);
         if (cust) {
-          await db.update(schema.customers).set({ points: Math.max(0, cust.points - credited) }).where(eq(schema.customers.id, cust.id));
-          await db.insert(schema.loyaltyHistory).values({ storeId: order.storeId, customerId: cust.id, phone, pointsDelta: -credited, kind: "estorno", reason: `Pedido #${order.id} ${args.status}`, orderId: order.id });
+          await db.update(schema.customers).set({ points: Math.max(0, cust.points - credited), cashbackCents: Math.max(0, cust.cashbackCents - cashbackCredited) + cashbackUsed }).where(eq(schema.customers.id, cust.id));
+          if (credited > 0) await db.insert(schema.loyaltyHistory).values({ storeId: order.storeId, customerId: cust.id, phone, pointsDelta: -credited, kind: "estorno", reason: `Pedido #${order.id} ${args.status}`, orderId: order.id });
         }
-        await db.update(schema.orders).set({ loyaltyPointsCredited: 0 }).where(eq(schema.orders.id, order.id));
+        await db.update(schema.orders).set({ loyaltyPointsCredited: 0, cashbackCreditedCents: 0, cashbackUsedCents: 0 }).where(eq(schema.orders.id, order.id));
       }
       // Automação WhatsApp: aceitou (novo → preparando) e saiu avisam o
       // cliente sozinhos quando a loja conectou a API oficial.
@@ -3408,7 +3452,7 @@ export const Actions = {
   getCustomerLoyalty: defineAction({
     description: "Saldo e histórico de pontos de um cliente (por telefone) numa loja, com as recompensas ativas para troca no checkout.",
     request: z.object({ storeId: z.number().int().positive(), phone: z.string().trim().min(8).max(30) }),
-    response: z.object({ found: z.boolean(), name: z.string(), points: z.number(), cashbackCents: z.number(), expiryDays: z.number(), history: z.array(z.object({ pointsDelta: z.number(), kind: z.string(), reason: z.string(), createdAt: z.string() })), rewards: z.array(z.object({ id: z.number(), name: z.string(), kind: z.string(), pointsCost: z.number() })) }),
+    response: z.object({ found: z.boolean(), name: z.string(), points: z.number(), cashbackCents: z.number(), expiryDays: z.number(), loyaltyMode: z.enum(["desativado", "fidelidade", "cashback"]), cashbackPercent: z.number(), history: z.array(z.object({ pointsDelta: z.number(), kind: z.string(), reason: z.string(), createdAt: z.string() })), rewards: z.array(z.object({ id: z.number(), name: z.string(), kind: z.string(), pointsCost: z.number() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
@@ -3416,10 +3460,10 @@ export const Actions = {
       const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
       const cust = custs.find((c) => c.phone.replace(/\D/g, "") === digits);
       const rewards = await db.select().from(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.storeId, args.storeId));
-      const activeRewards = rewards.filter((r) => r.active && (r.maxUses === null || r.usedCount < r.maxUses)).map((r) => ({ id: r.id, name: r.name, kind: r.kind as string, pointsCost: r.pointsCost }));
-      if (!cust) return { found: false, name: "", points: 0, cashbackCents: 0, expiryDays: store.loyaltyExpiryDays ?? 0, history: [], rewards: activeRewards };
+      const activeRewards = (loyaltyModeOf(store) === "fidelidade" ? rewards.filter((r) => r.active && (r.maxUses === null || r.usedCount < r.maxUses)) : []).map((r) => ({ id: r.id, name: r.name, kind: r.kind as string, pointsCost: r.pointsCost }));
+      if (!cust) return { found: false, name: "", points: 0, cashbackCents: 0, expiryDays: store.loyaltyExpiryDays ?? 0, loyaltyMode: loyaltyModeOf(store), cashbackPercent: store.cashbackPercent ?? 0, history: [], rewards: activeRewards };
       const hist = await db.select().from(schema.loyaltyHistory).where(eq(schema.loyaltyHistory.storeId, args.storeId)).orderBy(desc(schema.loyaltyHistory.id));
-      return { found: true, name: cust.name, points: cust.points, cashbackCents: cust.cashbackCents, expiryDays: store.loyaltyExpiryDays ?? 0, history: hist.filter((h) => h.phone.replace(/\D/g, "") === digits).slice(0, 30).map((h) => ({ pointsDelta: h.pointsDelta, kind: h.kind as string, reason: h.reason, createdAt: h.createdAt.toISOString() })), rewards: activeRewards };
+      return { found: true, name: cust.name, points: cust.points, cashbackCents: cust.cashbackCents, expiryDays: store.loyaltyExpiryDays ?? 0, loyaltyMode: loyaltyModeOf(store), cashbackPercent: store.cashbackPercent ?? 0, history: hist.filter((h) => h.phone.replace(/\D/g, "") === digits).slice(0, 30).map((h) => ({ pointsDelta: h.pointsDelta, kind: h.kind as string, reason: h.reason, createdAt: h.createdAt.toISOString() })), rewards: activeRewards };
     },
   }),
 
@@ -3429,7 +3473,8 @@ export const Actions = {
     response: z.object({ couponCode: z.string(), pointsRestantes: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
+      const redeemStore = await requireStore(db, args.storeId);
+      if (loyaltyModeOf(redeemStore) !== "fidelidade") throw new Error("A troca de pontos não está ativa nesta loja (modo fidelidade desligado).");
       const [reward] = await db.select().from(schema.loyaltyRewards).where(eq(schema.loyaltyRewards.id, args.rewardId));
       if (!reward || reward.storeId !== args.storeId) throw new Error("Recompensa não encontrada nesta loja.");
       if (!reward.active) throw new Error("Esta recompensa está inativa.");
@@ -3811,10 +3856,12 @@ export const Actions = {
       const ingredientNeeds = await assertIngredientsStock(db, boughtItems);
       let discount = args.manualDiscountCents;
       let couponUsed: typeof schema.coupons.$inferSelect | null = null;
+      assertTextCouponAllowed(store, args.couponCode);
       if (args.couponCode.trim()) {
         const allCoupons = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, args.storeId));
         const found = allCoupons.find((c) => c.code.toUpperCase() === args.couponCode.trim().toUpperCase() && c.active);
         if (!found) throw new Error("Cupom não encontrado ou inativo.");
+        if (couponExpired(found)) throw new Error("Este cupom já venceu.");
         if (found.maxUses != null && found.usedCount >= found.maxUses) throw new Error("Cupom esgotado.");
         if (subtotal < found.minOrderCents) throw new Error(`Cupom exige pedido mínimo de R$ ${(found.minOrderCents/100).toFixed(2)}.`);
         if (found.discountType === "percent") discount += Math.floor(subtotal * found.discountValue / 10000);
@@ -3871,14 +3918,23 @@ export const Actions = {
           else if (args.setDefaultAddress && !same.isDefault) await db.update(schema.customerAddresses).set({ isDefault: true }).where(eq(schema.customerAddresses.id, same.id));
         }
       }
-      // fidelidade: credita cashback/pontos se cliente cadastrado pelo telefone
-      if (store.loyaltyEnabled && args.customerPhone.trim()) {
+      // Fidelidade/Cashback no PDV: credita na hora conforme o MODO da loja
+      // (fidelidade = só pontos; cashback = só % de volta; desativado = nada)
+      // e marca no pedido para a entrega não creditar de novo.
+      const manualMode = loyaltyModeOf(store);
+      if (manualMode !== "desativado" && args.customerPhone.trim() && Math.max(0, total) >= (store.loyaltyMinOrderCents ?? 0)) {
         const phoneClean = args.customerPhone.replace(/\D/g, "");
         const custs = await db.select().from(schema.customers).where(eq(schema.customers.storeId, args.storeId));
         const cust = custs.find((c) => c.phone.replace(/\D/g, "") === phoneClean);
         if (cust) {
-          const cashback = Math.floor(Math.max(0, total) * (store.cashbackPercent) / 100);
-          await db.update(schema.customers).set({ cashbackCents: cust.cashbackCents + cashback, points: cust.points + Math.floor(Math.max(0, total)/100), totalOrders: cust.totalOrders + 1, totalSpentCents: cust.totalSpentCents + Math.max(0, total) }).where(eq(schema.customers.id, cust.id));
+          const eligibleCents = lineRows.reduce((sum, r, i) => sum + (boughtItems[i]?.item.noLoyalty ? 0 : r.qty * r.unitPriceCents), 0);
+          const points = manualMode === "fidelidade" ? ((store.loyaltyPointsMode ?? "por_real") === "fixo" ? (store.loyaltyPointsValue ?? 0) : Math.floor(eligibleCents / 100) * (store.loyaltyPointsValue ?? 1)) : 0;
+          const cashback = manualMode === "cashback" ? Math.floor(eligibleCents * (store.cashbackPercent ?? 0) / 100) : 0;
+          if (points > 0 || cashback > 0) {
+            await db.update(schema.customers).set({ cashbackCents: cust.cashbackCents + cashback, points: cust.points + points, totalOrders: cust.totalOrders + 1, totalSpentCents: cust.totalSpentCents + Math.max(0, total) }).where(eq(schema.customers.id, cust.id));
+            if (points > 0) await db.insert(schema.loyaltyHistory).values({ storeId: args.storeId, customerId: cust.id, phone: phoneClean, pointsDelta: points, kind: "ganho", reason: `Pedido #${order.id} (PDV)`, orderId: order.id });
+            await db.update(schema.orders).set({ loyaltyPointsCredited: points, cashbackCreditedCents: cashback }).where(eq(schema.orders.id, order.id));
+          }
         }
       }
       ctx.invalidateQueries();
@@ -4510,12 +4566,12 @@ export const Actions = {
 
   saveStoreFlags: defineAction({
     description: "Salva opções da loja: modo fidelidade/cashback, cupom de texto e exibir cupons inativos.",
-    request: z.object({ storeId: z.number().int().positive(), loyaltyMode: z.enum(["desativado", "fidelidade", "cashback"]), couponsTextEnabled: z.boolean(), showInactiveCoupons: z.boolean() }),
+    request: z.object({ storeId: z.number().int().positive(), loyaltyMode: z.enum(["desativado", "fidelidade", "cashback"]), couponsTextEnabled: z.boolean(), showInactiveCoupons: z.boolean(), cashbackPercent: z.number().int().min(0).max(50).optional() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
-      await db.update(schema.stores).set({ loyaltyMode: args.loyaltyMode, loyaltyEnabled: args.loyaltyMode !== "desativado", couponsTextEnabled: args.couponsTextEnabled, showInactiveCoupons: args.showInactiveCoupons }).where(eq(schema.stores.id, args.storeId));
+      await db.update(schema.stores).set({ loyaltyMode: args.loyaltyMode, loyaltyEnabled: args.loyaltyMode !== "desativado", couponsTextEnabled: args.couponsTextEnabled, showInactiveCoupons: args.showInactiveCoupons, ...(args.cashbackPercent !== undefined ? { cashbackPercent: args.cashbackPercent } : {}) }).where(eq(schema.stores.id, args.storeId));
       ctx.invalidateQueries(); return { ok: true };
     },
   }),

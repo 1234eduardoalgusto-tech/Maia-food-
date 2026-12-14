@@ -187,6 +187,18 @@ export function storeShareText(name: string, slug: string): string {
 export function referralFullLink(code: string): string {
   return `${STORE_DOMAIN}/?r=${code}`;
 }
+/** Link de desconto da loja: abre o cardápio já com o cupom aplicado na sacola. */
+export function couponFullLink(slug: string, code: string): string {
+  return `${STORE_DOMAIN}/${slug}?cupom=${encodeURIComponent(code)}`;
+}
+export function couponCodeFromAddress(): string {
+  try {
+    const fromSearch = new URLSearchParams(window.location.search).get("cupom") ?? "";
+    const hashQuery = window.location.hash.includes("?") ? window.location.hash.slice(window.location.hash.indexOf("?") + 1) : "";
+    const fromHash = new URLSearchParams(hashQuery).get("cupom") ?? "";
+    return (fromSearch || fromHash).trim().toUpperCase();
+  } catch { return ""; }
+}
 export function referralShareText(name: string, code: string): string {
   return `Oi! Eu uso o MaiaFood na ${name} para vender delivery com cardápio online e link próprio. Cadastre sua loja pelo meu link, é grátis para começar: ${referralFullLink(code)}`;
 }
@@ -1453,6 +1465,8 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const [menuSearch, setMenuSearch] = useState("");
   const [loyalty, setLoyalty] = useState<ApiResponse<typeof api, "getCustomerLoyalty"> | null>(null);
   const [loyaltyMsg, setLoyaltyMsg] = useState("");
+  const [useCashback, setUseCashback] = useState(false);
+  const [linkCouponTried, setLinkCouponTried] = useState(false);
 
   const lines = useMemo(() => Object.values(cart), [cart]);
   const itemCount = lines.reduce((sum, l) => sum + l.qty, 0);
@@ -1471,7 +1485,8 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
   const nightSurcharge = feat?.nightSurchargeEnabled && feat.nightSurchargeCents > 0 && new Date().getHours() >= feat.nightSurchargeHour ? feat.nightSurchargeCents : 0;
   const couponDiscount = couponApplied ? Math.min(couponApplied.discountCents, subtotal) : 0;
   const effectiveFee = couponApplied?.freeDelivery ? 0 : deliveryFee;
-  const total = subtotal - couponDiscount + effectiveFee + nightSurcharge;
+  const cashbackDiscount = useCashback && store?.loyaltyMode === "cashback" && loyalty?.found ? Math.min(loyalty.cashbackCents, Math.max(0, subtotal - couponDiscount + effectiveFee + nightSurcharge)) : 0;
+  const total = subtotal - couponDiscount + effectiveFee + nightSurcharge - cashbackDiscount;
   const payMethods = (store?.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim()).filter(Boolean);
   const deviceKey = useMemo(() => getDeviceKey(), []);
   const social = useQuery({ queryKey: ["social-feed", deviceKey], queryFn: () => api.listSocialFeed({ deviceKey }) });
@@ -1520,8 +1535,8 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
     } catch (e) { setCouponMsg(e instanceof Error ? e.message : "Não foi possível validar o cupom."); }
   };
   const loadLoyalty = async () => {
-    if (customerPhone.replace(/\D/g, "").length < 8) { setLoyaltyMsg("Digite seu WhatsApp acima para ver seus pontos nesta loja."); return; }
-    try { const r = await api.getCustomerLoyalty({ storeId, phone: customerPhone.trim() }); setLoyalty(r); setLoyaltyMsg(r.found ? `Você tem ${r.points} pontos nesta loja.` : "Você ainda não tem pontos nesta loja — eles chegam quando um pedido seu é entregue."); }
+    if (customerPhone.replace(/\D/g, "").length < 8) { setLoyaltyMsg("Digite seu WhatsApp acima para ver seu saldo nesta loja."); return; }
+    try { const r = await api.getCustomerLoyalty({ storeId, phone: customerPhone.trim() }); setLoyalty(r); setLoyaltyMsg(r.loyaltyMode === "cashback" ? (r.found && r.cashbackCents > 0 ? `Você tem ${fmt(r.cashbackCents)} de cashback nesta loja.` : `Você ainda não tem cashback nesta loja — cada pedido entregue devolve ${r.cashbackPercent}% em saldo.`) : (r.found ? `Você tem ${r.points} pontos nesta loja.` : "Você ainda não tem pontos nesta loja — eles chegam quando um pedido seu é entregue.")); }
     catch (e) { setLoyaltyMsg(e instanceof Error ? e.message : "Não foi possível consultar seus pontos."); }
   };
   const redeem = async (rewardId: number) => {
@@ -1533,6 +1548,15 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
       await loadLoyalty();
     } catch (e) { setLoyaltyMsg(e instanceof Error ? e.message : "Não foi possível trocar os pontos."); }
   };
+
+  // Link de desconto (?cupom=CODIGO): preenche e aplica sozinho quando a sacola tem item.
+  useEffect(() => {
+    if (linkCouponTried || subtotal <= 0 || !store?.couponsTextEnabled) return;
+    const code = couponCodeFromAddress();
+    if (!code) { setLinkCouponTried(true); return; }
+    setLinkCouponTried(true); setCouponInput(code); void applyCoupon(code);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subtotal, store?.couponsTextEnabled, linkCouponTried]);
 
   const placeOrder = useMutation({
     mutationFn: async () =>
@@ -1548,6 +1572,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         paymentMethod,
         changeForCents: paymentMethod.toLowerCase().includes("dinheiro") ? parseBRL(changeFor) : null,
         couponCode: couponApplied?.code ?? "",
+        useCashback: cashbackDiscount > 0,
         scheduledAt: scheduledAt.trim(),
         lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })),
       }),
@@ -1562,6 +1587,7 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
         "",
         `Subtotal: ${fmt(subtotal)}`,
         couponDiscount > 0 ? `Desconto (cupom ${couponApplied?.code}): -${fmt(couponDiscount)}` : "",
+        cashbackDiscount > 0 ? `Cashback usado: -${fmt(cashbackDiscount)}` : "",
         effectiveFee > 0 ? `Entrega: ${fmt(effectiveFee)}` : finalAddress ? "Entrega grátis" : "Retirada no balcão",
         `*Total: ${fmt(result.totalCents)}*`,
         "",
@@ -2036,14 +2062,18 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                   )}
                 </div>
 
+                {(store!.couponsTextEnabled || store!.loyaltyMode !== "desativado") && (
                 <div className="mt-4 rounded-xl border border-[var(--border)] p-4">
+                  {store!.couponsTextEnabled && (<>
                   <p className="font-display font-black">Cupom de desconto</p>
                   <div className="mt-2 flex gap-2">
                     <input aria-label="Código do cupom" {...FIELDS.validateCoupon.code} className={inputCls} value={couponInput} onChange={(e) => setCouponInput(e.target.value)} placeholder="Ex.: BEMVINDO10" />
                     <button type="button" className={btnGhost} onClick={() => void applyCoupon(couponInput)}>Aplicar</button>
                   </div>
                   {couponMsg && <p role="status" className="mt-2 text-sm font-semibold">{couponMsg}</p>}
-                  {!feat?.hideCashbackTags && <p className="mt-3 font-display font-black">Fidelidade — seus pontos nesta loja</p>}
+                  </>)}
+                  {store!.loyaltyMode === "fidelidade" && !feat?.hideCashbackTags && (<>
+                  <p className="mt-3 font-display font-black">Fidelidade — seus pontos nesta loja</p>
                   <button type="button" className={`${btnGhost} mt-2`} onClick={() => void loadLoyalty()}>Ver meus pontos e recompensas</button>
                   {loyaltyMsg && <p role="status" className="mt-2 text-sm font-semibold">{loyaltyMsg}</p>}
                   {loyalty && loyalty.rewards.length > 0 && (
@@ -2061,11 +2091,25 @@ function LojaView({ storeId, onAtendimento }: { storeId: number; onAtendimento: 
                       {loyalty.history.slice(0, 5).map((h, i) => (<li key={i} className="flex justify-between gap-2"><span>{new Date(h.createdAt).toLocaleDateString("pt-BR")} · {h.reason || h.kind}</span><strong>{h.pointsDelta >= 0 ? "+" : ""}{h.pointsDelta}</strong></li>))}
                     </ul>
                   )}
+                  </>)}
+                  {store!.loyaltyMode === "cashback" && !feat?.hideCashbackTags && (<>
+                  <p className="mt-3 font-display font-black">Cashback — {store!.cashbackPercent}% de volta em cada pedido entregue</p>
+                  <button type="button" className={`${btnGhost} mt-2`} onClick={() => void loadLoyalty()}>Ver meu saldo de cashback</button>
+                  {loyaltyMsg && <p role="status" className="mt-2 text-sm font-semibold">{loyaltyMsg}</p>}
+                  {loyalty?.found && loyalty.cashbackCents > 0 && (
+                    <label className="mt-2 flex cursor-pointer items-center gap-3 rounded-lg bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">
+                      <input type="checkbox" checked={useCashback} onChange={(e) => setUseCashback(e.target.checked)} className="h-5 w-5 accent-emerald-600" />
+                      Usar meu cashback de {fmt(loyalty.cashbackCents)} neste pedido
+                    </label>
+                  )}
+                  </>)}
                 </div>
+                )}
 
                 <dl className="mt-4 space-y-1 rounded-xl bg-[var(--surface-alt)] p-4 text-sm">
                   <div className="flex justify-between"><dt>Subtotal</dt><dd className="font-semibold">{fmt(subtotal)}</dd></div>
                   {couponDiscount > 0 && <div className="flex justify-between text-emerald-600"><dt>Desconto (cupom {couponApplied?.code})</dt><dd className="font-semibold">-{fmt(couponDiscount)}</dd></div>}
+                  {cashbackDiscount > 0 && <div className="flex justify-between text-emerald-600"><dt>Cashback usado</dt><dd className="font-semibold">-{fmt(cashbackDiscount)}</dd></div>}
                   <div className="flex justify-between"><dt>{finalAddress ? "Entrega" : "Retirada"}</dt><dd className="font-semibold">{effectiveFee > 0 ? fmt(effectiveFee) : "Grátis"}</dd></div>
                   {nightSurcharge > 0 && <div className="flex justify-between"><dt>Adicional noturno</dt><dd className="font-semibold">{fmt(nightSurcharge)}</dd></div>}
                   {store!.minOrderCents > 0 && <div className="flex justify-between text-[var(--dim)]"><dt>Pedido mínimo</dt><dd>{fmt(store!.minOrderCents)}</dd></div>}
@@ -2099,8 +2143,8 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   cardapio: "Editar Cardápio",
   pausar: "Pausar Itens",
   disparos: "Disparos WhatsApp",
-  cupons: "Cupons",
-  fidelidade: "Fidelidade / Cashback",
+  cupons: "Cupons de Desconto",
+  fidelidade: "Fidelidade/Cashback",
   marketing: "Marketing",
   relatorios: "Relatórios",
   contas: "Contas a Pagar e Receber",
@@ -6053,7 +6097,7 @@ function NovoPedidoTab({ storeId, menu, loading, onBack, onVerPedidos }: { store
           <div className="mt-3 space-y-2">
             <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-source" className={labelCls}>Origem</label><select id="pdv-source" className={inputCls} value={source} onChange={(e) => setSource(e.target.value as typeof source)}><option value="balcao">Balcão</option><option value="mesa">Mesa</option><option value="telefone">Telefone</option><option value="ifood">iFood</option></select></div><div><label htmlFor="pdv-pay" className={labelCls}>Pagamento</label><select id="pdv-pay" className={inputCls} value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>{payOptions.map((o) => <option key={o}>{o}</option>)}</select></div></div>
             {(source === "mesa" || effectiveOrderType === "mesa") && (<div><label htmlFor="pdv-table" className={labelCls}>Mesa</label><select id="pdv-table" className={inputCls} value={tableId} onChange={(e) => setTableId(e.target.value)}><option value="">Selecione…</option>{(tables.data?.tables ?? []).map((tb) => <option key={tb.id} value={tb.id}>{tb.name}</option>)}</select></div>)}
-            <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-coupon" className={labelCls}>Cupom</label><input id="pdv-coupon" {...FIELDS.createManualOrder.couponCode} className={inputCls} value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="Ex.: BEMVINDO10" /></div><div><label htmlFor="pdv-disc" className={labelCls}>Desconto manual (R$)</label><input id="pdv-disc" className={inputCls} value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" inputMode="decimal" /></div></div>
+            <div className="grid grid-cols-2 gap-2">{menu.store.couponsTextEnabled && (<div><label htmlFor="pdv-coupon" className={labelCls}>Cupom</label><input id="pdv-coupon" {...FIELDS.createManualOrder.couponCode} className={inputCls} value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="Ex.: BEMVINDO10" /></div>)}{!menu.store.couponsTextEnabled && <p className="self-end pb-2 text-sm text-[var(--dim)]">Cupons de texto desligados em Cupons de Desconto.</p>}<div><label htmlFor="pdv-disc" className={labelCls}>Desconto manual (R$)</label><input id="pdv-disc" className={inputCls} value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" inputMode="decimal" /></div></div>
             {(parseBRL(discount) ?? 0) > 0 && menu.store.optionalFeatures.discountPasswordEnabled && (
               <div><label htmlFor="pdv-disc-pw" className={labelCls}>Senha para descontos (responsável)</label><input id="pdv-disc-pw" type="password" className={inputCls} value={discountPassword} onChange={(e) => setDiscountPassword(e.target.value)} autoComplete="off" /></div>
             )}
@@ -6748,32 +6792,61 @@ function CuponsTab({ storeId, store }: { storeId: number; store?: Store }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["coupons", storeId], queryFn: () => api.listCoupons({ storeId }) });
   const [code, setCode] = useState(""); const [dtype, setDtype] = useState<"percent" | "fixo" | "entrega_gratis">("percent"); const [dvalue, setDvalue] = useState("10"); const [minOrder, setMinOrder] = useState(""); const [expires, setExpires] = useState(""); const [maxUses, setMaxUses] = useState(""); const [err, setErr] = useState("");
+  const [showForm, setShowForm] = useState(false);
+  const [copied, setCopied] = useState("");
   const inv = () => qc.invalidateQueries({ queryKey: ["coupons", storeId] });
-  const save = useMutation({ mutationFn: async () => { let val = 0; if (dtype === "percent") val = Math.round((Number(dvalue.replace(",", ".")) || 0) * 100); else if (dtype === "fixo") val = parseBRL(dvalue) ?? 0; return api.saveCoupon({ id: null, storeId, code: code.trim(), discountType: dtype, discountValue: val, minOrderCents: parseBRL(minOrder) ?? 0, expiresAt: expires, maxUses: maxUses ? Number(maxUses) : null, active: true }); }, onSuccess: () => { setCode(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar cupom.") });
+  const save = useMutation({ mutationFn: async () => { let val = 0; if (dtype === "percent") val = Math.round((Number(dvalue.replace(",", ".")) || 0) * 100); else if (dtype === "fixo") val = parseBRL(dvalue) ?? 0; return api.saveCoupon({ id: null, storeId, code: code.trim(), discountType: dtype, discountValue: val, minOrderCents: parseBRL(minOrder) ?? 0, expiresAt: expires, maxUses: maxUses ? Number(maxUses) : null, active: true }); }, onSuccess: () => { setCode(""); setShowForm(false); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar cupom.") });
   const del = useMutation({ mutationFn: async (id: number) => api.deleteCoupon({ id }), onSuccess: inv });
   const toggle = useMutation({ mutationFn: async (c: { id: number; code: string; discountType: "percent" | "fixo" | "entrega_gratis"; discountValue: number; minOrderCents: number; expiresAt: string; maxUses: number | null; active: boolean }) => api.saveCoupon({ id: c.id, storeId, code: c.code, discountType: c.discountType, discountValue: c.discountValue, minOrderCents: c.minOrderCents, expiresAt: c.expiresAt, maxUses: c.maxUses, active: !c.active }), onSuccess: inv });
   const [textEnabled, setTextEnabled] = useState(store?.couponsTextEnabled ?? true);
   const [showInactive, setShowInactive] = useState(store?.showInactiveCoupons ?? true);
   const saveOpts = useMutation({ mutationFn: async (a: { textEnabled: boolean; showInactive: boolean }) => api.saveStoreFlags({ storeId, loyaltyMode: store?.loyaltyMode ?? "desativado", couponsTextEnabled: a.textEnabled, showInactiveCoupons: a.showInactive }), onSuccess: () => qc.invalidateQueries({ queryKey: ["stores"] }) });
+  const visible = (q.data?.coupons ?? []).filter((c) => showInactive || c.active);
+  const switchRow = (title: string, desc: string, checked: boolean, onChange: (v: boolean) => void) => (
+    <div className="flex items-center justify-between gap-3 py-3">
+      <span><strong className="block">{title}</strong><span className="block text-sm text-[var(--dim)]">{desc}</span></span>
+      <button type="button" role="switch" aria-checked={checked} aria-label={title} onClick={() => onChange(!checked)} className={`relative h-8 w-14 shrink-0 rounded-full transition-colors ${checked ? "bg-teal-600" : "bg-gray-300"}`}>
+        <span className={`absolute top-1 h-6 w-6 rounded-full bg-white shadow transition-all ${checked ? "left-7" : "left-1"}`} />
+      </button>
+    </div>
+  );
   return (<section className="mt-5">
-  <div className="mb-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-    <h3 className="font-display text-lg font-black">Cupons de Desconto — Opções</h3>
-    <label className="mt-3 flex cursor-pointer items-center justify-between gap-3"><span><strong>Permitir a utilização de cupons de texto</strong><span className="block text-sm text-[var(--dim)]">Será exibido um campo para inserir o cupom no resumo do pedido (PDV e sacola).</span></span><input type="checkbox" aria-label="Permitir cupons de texto" checked={textEnabled} onChange={(e) => { setTextEnabled(e.target.checked); saveOpts.mutate({ textEnabled: e.target.checked, showInactive }); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" /></label>
-    <label className="mt-3 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border)] pt-3"><span><strong>Exibir cupons de desconto inativos</strong><span className="block text-sm text-[var(--dim)]">Exibe cupons inativos na lista abaixo.</span></span><input type="checkbox" aria-label="Exibir cupons inativos" checked={showInactive} onChange={(e) => { setShowInactive(e.target.checked); saveOpts.mutate({ textEnabled, showInactive: e.target.checked }); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" /></label>
+  <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+    <h3 className="font-display text-lg font-black">Opções</h3>
+    <div className="divide-y divide-[var(--border)]">
+      {switchRow("Permitir a utilização de cupons de texto", "Será exibido um campo para inserir o cupom no resumo do pedido", textEnabled, (v) => { setTextEnabled(v); saveOpts.mutate({ textEnabled: v, showInactive }); })}
+      {switchRow("Exibir cupons de desconto inativos", "Exibe Cupons inativos na lista abaixo", showInactive, (v) => { setShowInactive(v); saveOpts.mutate({ textEnabled, showInactive: v }); })}
+    </div>
+    {!textEnabled && <p className="text-sm font-semibold text-amber-700">Cupom de texto desligado: o campo some da sacola do cliente e do PDV, e código digitado não vale. O link de desconto também para de aplicar.</p>}
   </div>
-  <form className="grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); setErr(""); if (code.trim().length < 2) { setErr("Digite um código com pelo menos 2 letras."); return; } save.mutate(); }}>
+  <button type="button" onClick={() => setShowForm((v) => !v)} className="mt-4 w-full rounded-xl bg-green-600 px-4 py-3.5 font-display text-lg font-black text-white">Criar Novo Link / Cupom de Desconto</button>
+  {showForm && (
+  <form className="mt-3 grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4 sm:grid-cols-3" onSubmit={(e) => { e.preventDefault(); setErr(""); if (code.trim().length < 2) { setErr("Digite um código com pelo menos 2 letras."); return; } save.mutate(); }}>
   <div><label htmlFor="cp-code" className={labelCls}>Código do cupom</label><input id="cp-code" {...FIELDS.saveCoupon.code} className={inputCls} value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} placeholder="BEMVINDO10" /></div>
   <div><label htmlFor="cp-type" className={labelCls}>Tipo</label><select id="cp-type" className={inputCls} value={dtype} onChange={(e) => setDtype(e.target.value as typeof dtype)}><option value="percent">Percentual %</option><option value="fixo">Valor fixo R$</option><option value="entrega_gratis">Entrega grátis</option></select></div>
   <div><label htmlFor="cp-value" className={labelCls}>{dtype === "percent" ? "Desconto (%)" : dtype === "fixo" ? "Desconto (R$)" : "Valor"}</label><input id="cp-value" className={inputCls} value={dtype === "entrega_gratis" ? "—" : dvalue} disabled={dtype === "entrega_gratis"} onChange={(e) => setDvalue(e.target.value)} inputMode="decimal" /></div>
   <div><label htmlFor="cp-min" className={labelCls}>Pedido mínimo (R$)</label><input id="cp-min" className={inputCls} value={minOrder} onChange={(e) => setMinOrder(e.target.value)} placeholder="0,00" inputMode="decimal" /></div>
   <div><label htmlFor="cp-exp" className={labelCls}>Validade</label><input id="cp-exp" type="date" className={inputCls} value={expires} onChange={(e) => setExpires(e.target.value)} /></div>
   <div><label htmlFor="cp-max" className={labelCls}>Limite de usos</label><input id="cp-max" type="number" {...FIELDS.saveCoupon.maxUses} className={inputCls} value={maxUses} onChange={(e) => setMaxUses(e.target.value)} placeholder="Sem limite" /></div>
-  <button type="submit" disabled={save.isPending} className={`${btnPrimary} sm:col-span-3`}><Ticket size={16} /> Criar Novo Link / Cupom de Desconto</button>{err && <p role="alert" className="text-sm font-semibold text-red-600 sm:col-span-3">{err}</p>}</form>
-  <div className="mt-4 space-y-2">{(q.data?.coupons ?? []).filter((c) => showInactive || c.active).map((c) => (<article key={c.id} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"><strong className="font-display text-lg">{c.code}</strong><span className="text-sm text-[var(--dim)]">{c.discountType === "percent" ? `${(c.discountValue / 100).toLocaleString("pt-BR")}% de desconto` : c.discountType === "fixo" ? `${fmt(c.discountValue)} de desconto` : "Entrega grátis"} · mínimo {fmt(c.minOrderCents)} · usados {c.usedCount}{c.maxUses ? `/${c.maxUses}` : ""}{c.expiresAt ? ` · até ${c.expiresAt}` : ""}</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Inativo"}</span><span className="ml-auto flex gap-2"><button type="button" onClick={() => toggle.mutate(c)} className={btnGhost}>{c.active ? "Desativar" : "Ativar"}</button><button type="button" aria-label={`Excluir cupom ${c.code}`} onClick={() => del.mutate(c.id)} className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--dim)]"><Trash2 size={16} /></button></span></article>))}{(q.data?.coupons ?? []).filter((c) => showInactive || c.active).length === 0 && <p className="text-[var(--dim)]">Cupons Cadastrados: lista vazia. Nenhum cupom ainda. Crie um e use o código no PDV ao montar o pedido.</p>}</div></section>);
+  <button type="submit" disabled={save.isPending} className={`${btnPrimary} sm:col-span-3`}><Ticket size={16} /> Salvar cupom e gerar link</button>{err && <p role="alert" className="text-sm font-semibold text-red-600 sm:col-span-3">{err}</p>}</form>)}
+  <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
+    <h3 className="text-center font-display text-xl font-black">Cupons Cadastrados</h3>
+    {visible.length === 0 ? (
+      <div className="py-6 text-center text-[var(--dim)]"><ListChecks size={28} className="mx-auto" /><p className="mt-1 font-semibold">Lista vazia</p></div>
+    ) : (
+    <div className="mt-3 space-y-2">{visible.map((c) => { const link = store ? couponFullLink(store.slug, c.code) : ""; const expired = c.expiresAt && c.expiresAt.slice(0, 10) < new Date().toISOString().slice(0, 10); return (<article key={c.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] px-4 py-3">
+      <div className="flex flex-wrap items-center gap-3"><strong className="font-display text-lg">{c.code}</strong><span className="text-sm text-[var(--dim)]">{c.discountType === "percent" ? `${(c.discountValue / 100).toLocaleString("pt-BR")}% de desconto` : c.discountType === "fixo" ? `${fmt(c.discountValue)} de desconto` : "Entrega grátis"} · mínimo {fmt(c.minOrderCents)} · usados {c.usedCount}{c.maxUses ? `/${c.maxUses}` : ""}{c.expiresAt ? ` · até ${c.expiresAt.split("-").reverse().join("/")}` : ""}</span><span className={`rounded-full px-2.5 py-1 text-xs font-bold ${expired ? "bg-red-100 text-red-800" : c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{expired ? "Vencido" : c.active ? "Ativo" : "Inativo"}</span>
+      <span className="ml-auto flex gap-2"><button type="button" onClick={() => toggle.mutate(c)} className={btnGhost}>{c.active ? "Desativar" : "Ativar"}</button><button type="button" aria-label={`Excluir cupom ${c.code}`} onClick={() => del.mutate(c.id)} className="flex h-10 w-10 items-center justify-center rounded-xl border border-[var(--border)] text-[var(--dim)]"><Trash2 size={16} /></button></span></div>
+      {link && <div className="mt-2 flex flex-wrap items-center gap-2 text-sm"><span className="min-w-0 flex-1 truncate font-semibold text-teal-700">{link}</span>
+        <button type="button" className="rounded-lg border border-[var(--border)] bg-white px-3 py-1.5 font-bold" onClick={() => { void copyTextToClipboard(link).then((ok) => setCopied(ok ? c.code : "")); }}>{copied === c.code ? "Link copiado!" : "Copiar link"}</button>
+        <a className="rounded-lg bg-green-600 px-3 py-1.5 font-bold text-white" target="_blank" rel="noreferrer" href={`https://wa.me/?text=${encodeURIComponent(`Use o cupom ${c.code} e peça pelo link: ${link}`)}`}>Enviar no WhatsApp</a></div>}
+    </article>); })}</div>)}
+  </div></section>);
 }
 
 function FidelidadeTab({ storeId, store }: { storeId: number; store: Store }) {
   const [mode, setMode] = useState<"desativado" | "fidelidade" | "cashback">(store.loyaltyMode);
+  const [cashbackPercent, setCashbackPercent] = useState(String(store.cashbackPercent));
   const [modeSaved, setModeSaved] = useState(false);
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["customers", storeId], queryFn: () => api.listCustomers({ storeId }) });
@@ -6782,19 +6855,29 @@ function FidelidadeTab({ storeId, store }: { storeId: number; store: Store }) {
   const save = useMutation({ mutationFn: async () => api.saveCustomer({ id: null, storeId, name: name.trim(), phone: phone.trim() }), onSuccess: () => { setName(""); setPhone(""); inv(); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao cadastrar.") });
   const adj = useMutation({ mutationFn: async (a: { id: number; pointsDelta: number; cashbackDeltaCents: number }) => api.adjustCustomerBalance(a), onSuccess: inv });
   const del = useMutation({ mutationFn: async (id: number) => api.deleteCustomer({ id }), onSuccess: inv });
-  return (<section className="mt-5"><div className={`rounded-2xl p-5 ${store.loyaltyEnabled ? "bg-[var(--ink)] text-[var(--on-ink)]" : "border border-dashed border-[var(--border)]"}`}><h3 className="font-display text-lg font-black flex items-center gap-2"><Gift size={20} /> Fidelidade e cashback — {store.loyaltyEnabled ? `ativo · ${store.cashbackPercent}% por compra` : "desativado"}</h3><p className="mt-1 text-sm opacity-85">Cadastre o cliente com o telefone. Quando um pedido com esse telefone é entregue, o sistema credita os pontos conforme as regras configuradas abaixo e o cashback automaticamente (e estorna se o pedido for cancelado). Ajuste ou resgate saldos abaixo. Ative em Configurações → Funcionalidades Opcionais e defina o % em Configurações → Descontos e Acréscimos.</p></div>
-  <form className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setModeSaved(false); api.saveStoreFlags({ storeId, loyaltyMode: mode, couponsTextEnabled: store.couponsTextEnabled, showInactiveCoupons: store.showInactiveCoupons }).then(() => { setModeSaved(true); qc.invalidateQueries({ queryKey: ["stores"] }); }).catch(() => setErr("Não foi possível salvar o modo.")); }}>
-    <p className="font-display font-black">Modo Fidelidade/Cashback</p>
-    <div className="mt-2 grid gap-2">
-      {([["desativado", "Fidelidade/cashback desativado"], ["fidelidade", "Modo fidelidade ativo (pontos)"], ["cashback", "Modo cashback ativo (%)"]] as const).map(([v, label]) => (
-        <label key={v} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 font-semibold ${mode === v ? "border-[var(--accent)] bg-[var(--accent)]/10" : "border-[var(--border)]"}`}><input type="radio" name="loyalty-mode" checked={mode === v} onChange={() => setMode(v)} className="h-5 w-5 accent-[var(--accent)]" />{label}</label>
+  return (<section className="mt-5">
+  <form className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4" onSubmit={(e) => { e.preventDefault(); setModeSaved(false); api.saveStoreFlags({ storeId, loyaltyMode: mode, couponsTextEnabled: store.couponsTextEnabled, showInactiveCoupons: store.showInactiveCoupons, cashbackPercent: Math.max(0, Math.min(50, Number(cashbackPercent) || 0)) }).then(() => { setModeSaved(true); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", storeId] }); }).catch(() => setErr("Não foi possível salvar.")); }}>
+    <div className="grid gap-2" role="radiogroup" aria-label="Modo Fidelidade/Cashback">
+      {([["desativado", "Fidelidade/cashback desativado"], ["fidelidade", "Modo fidelidade ativo"], ["cashback", "Modo cashback ativo"]] as const).map(([v, label]) => (
+        <label key={v} className={`flex cursor-pointer items-center gap-3 rounded-xl border px-4 py-3 font-display font-bold ${mode === v ? "border-teal-700 bg-teal-700 text-white" : "border-[var(--border)] bg-white"}`}><input type="radio" name="loyalty-mode" checked={mode === v} onChange={() => setMode(v)} className="h-5 w-5 shrink-0 accent-teal-600" />{label}</label>
       ))}
     </div>
-    <button type="submit" className={`${btnPrimary} mt-3 w-full`}>Salvar modo</button>
-    {modeSaved && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">Modo salvo.</p>}
+    {mode === "desativado" && <p className="mt-3 text-sm text-[var(--dim)]">Nada é creditado e o cliente não vê pontos nem cashback na sacola. Saldos antigos ficam guardados e voltam se você reativar.</p>}
+    {mode === "fidelidade" && <p className="mt-3 text-sm text-[var(--dim)]">O cliente ganha <strong>pontos</strong> em cada pedido entregue (regras e recompensas logo abaixo) e troca por desconto na sacola. Cashback não é creditado neste modo.</p>}
+    {mode === "cashback" && (
+      <div className="mt-3">
+        <label htmlFor="fid-cashback-percent" className={labelCls}>Cashback por compra (%)</label>
+        <input id="fid-cashback-percent" type="number" min={0} max={50} className={inputCls + " max-w-40"} value={cashbackPercent} onChange={(e) => setCashbackPercent(e.target.value)} />
+        <p className="mt-1 text-sm text-[var(--dim)]">Cada pedido entregue devolve esse % em saldo para o cliente, que usa como desconto no próximo pedido, direto na sacola. Pontos não são creditados neste modo.</p>
+      </div>
+    )}
+    <button type="submit" className="mt-4 w-full rounded-xl bg-[#1d3557] px-4 py-3.5 font-display text-lg font-black text-white">Salvar</button>
+    {modeSaved && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">Salvo! Já vale para os próximos pedidos.</p>}
   </form>
-  <form className="mt-4 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setErr(""); if (!name.trim()) { setErr("Digite o nome do cliente."); return; } save.mutate(); }}><input aria-label="Nome do novo cliente" {...FIELDS.saveCustomer.name} className={inputCls + " max-w-64"} value={name} onChange={(e) => setName(e.target.value)} placeholder="Nome do cliente" /><input aria-label="Telefone do novo cliente" {...FIELDS.saveCustomer.phone} className={inputCls + " max-w-52"} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Telefone / WhatsApp" /><button type="submit" disabled={save.isPending} className={btnPrimary}><Users size={16} /> Cadastrar cliente</button></form>{err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
-  <div className="mt-4 space-y-2">{(q.data?.customers ?? []).map((c) => (<article key={c.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><div className="flex flex-wrap items-center gap-2"><strong className="font-display">{c.name}</strong><span className="text-sm text-[var(--dim)]">{c.phone} · {c.totalOrders} pedidos · {fmt(c.totalSpentCents)} gastos</span><button type="button" aria-label={`Excluir cliente ${c.name}`} onClick={() => del.mutate(c.id)} className="ml-auto text-[var(--dim)]"><Trash2 size={16} /></button></div><div className="mt-2 flex flex-wrap items-center gap-2 text-sm"><span className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5 font-bold">{c.points} pontos</span><span className="rounded-full bg-emerald-100 px-3 py-1.5 font-bold text-emerald-800">Cashback {fmt(c.cashbackCents)}</span><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: 10, cashbackDeltaCents: 0 })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">+10 pontos</button><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: -100, cashbackDeltaCents: 0 })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">Resgatar 100 pontos</button><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: 0, cashbackDeltaCents: -c.cashbackCents })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">Usar todo o cashback</button></div></article>))}{(q.data?.customers ?? []).length === 0 && <p className="text-[var(--dim)]">Nenhum cliente cadastrado ainda.</p>}</div><LoyaltyPointsAdmin storeId={storeId} store={store} /></section>);
+  {mode === "fidelidade" && <LoyaltyPointsAdmin storeId={storeId} store={store} />}
+  <h3 className="mt-6 font-display text-lg font-black">Clientes cadastrados</h3>
+  <form className="mt-2 flex flex-wrap gap-2" onSubmit={(e) => { e.preventDefault(); setErr(""); if (!name.trim()) { setErr("Digite o nome do cliente."); return; } save.mutate(); }}><input aria-label="Nome do novo cliente" {...FIELDS.saveCustomer.name} className={inputCls + " max-w-64"} value={name} onChange={(e) => setName(e.target.value)} placeholder="Nome do cliente" /><input aria-label="Telefone do novo cliente" {...FIELDS.saveCustomer.phone} className={inputCls + " max-w-52"} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Telefone / WhatsApp" /><button type="submit" disabled={save.isPending} className={btnPrimary}><Users size={16} /> Cadastrar cliente</button></form>{err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+  <div className="mt-4 space-y-2">{(q.data?.customers ?? []).map((c) => (<article key={c.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><div className="flex flex-wrap items-center gap-2"><strong className="font-display">{c.name}</strong><span className="text-sm text-[var(--dim)]">{c.phone} · {c.totalOrders} pedidos · {fmt(c.totalSpentCents)} gastos</span><button type="button" aria-label={`Excluir cliente ${c.name}`} onClick={() => del.mutate(c.id)} className="ml-auto text-[var(--dim)]"><Trash2 size={16} /></button></div><div className="mt-2 flex flex-wrap items-center gap-2 text-sm"><span className="rounded-full bg-[var(--surface-alt)] px-3 py-1.5 font-bold">{c.points} pontos</span><span className="rounded-full bg-emerald-100 px-3 py-1.5 font-bold text-emerald-800">Cashback {fmt(c.cashbackCents)}</span><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: 10, cashbackDeltaCents: 0 })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">+10 pontos</button><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: -100, cashbackDeltaCents: 0 })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">Resgatar 100 pontos</button><button type="button" onClick={() => adj.mutate({ id: c.id, pointsDelta: 0, cashbackDeltaCents: -c.cashbackCents })} className="rounded-full border border-[var(--border)] px-3 py-1.5 font-bold">Usar todo o cashback</button></div></article>))}{(q.data?.customers ?? []).length === 0 && <p className="text-[var(--dim)]">Nenhum cliente cadastrado ainda.</p>}</div></section>);
 }
 
 function DisparosTab({ storeId, store }: { storeId: number; store: Store }) {
