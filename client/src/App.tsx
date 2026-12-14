@@ -5337,6 +5337,74 @@ function CaixaTab({ storeId }: { storeId: number }) {
   <h3 className="mt-6 font-display text-lg font-black">Movimentações recentes</h3><ul className="mt-2 divide-y divide-[var(--border)] rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4">{(q.data?.movements ?? []).map((m) => (<li key={m.id} className="flex justify-between py-2.5 text-sm"><span><strong className="capitalize">{m.type}</strong>{m.description ? ` — ${m.description}` : ""} <span className="text-[var(--dim)]">· {new Date(m.createdAt).toLocaleString("pt-BR")}</span></span><strong className={m.type === "entrada" || m.type === "suprimento" ? "text-emerald-600" : "text-red-600"}>{m.type === "entrada" || m.type === "suprimento" ? "+" : "-"}{fmt(m.amountCents)}</strong></li>))}{(q.data?.movements ?? []).length === 0 && <li className="py-3 text-sm text-[var(--dim)]">Nenhuma movimentação manual registrada.</li>}</ul></section>);
 }
 
+function RelatorioAnual({ storeId }: { storeId: number }) {
+  const [year, setYear] = useState(() => new Date().getFullYear());
+  const q = useQuery({ queryKey: ["annual-report", storeId, year], queryFn: () => api.getAnnualReport({ storeId, year }) });
+  const d = q.data;
+  const exportCsv = () => {
+    if (!d) return;
+    const brl = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
+    const lines = [
+      `Relatório Anual ${d.year} — ${d.storeName}`,
+      "Mês;Faturamento (R$);Pedidos;Ticket médio (R$);Mensalidade paga (R$)",
+      ...d.months.map((m) => `${m.label};${brl(m.totalCents)};${m.orders};${brl(m.avgTicketCents)};${brl(m.mensalidadePagaCents)}`),
+      `Total do ano;${brl(d.totalCents)};${d.totalOrders};${brl(d.avgTicketCents)};${brl(d.totalMensalidadePagaCents)}`,
+    ];
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url; a.download = `relatorio-anual-${d.year}.csv`; a.click();
+    URL.revokeObjectURL(url);
+  };
+  return (
+    <div className="mt-6">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 className="font-display text-lg font-black">Relatório Anual</h3>
+        <span className="text-sm text-[var(--dim)]">para a declaração anual do lojista</span>
+        <span className="ml-auto flex flex-wrap gap-2">
+          <label className="sr-only" htmlFor="relatorio-ano">Ano do relatório</label>
+          <select id="relatorio-ano" className={inputCls + " w-auto"} value={year} onChange={(e) => setYear(Number(e.target.value))}>
+            {(d?.availableYears ?? [year]).map((y) => (<option key={y} value={y}>{y}</option>))}
+          </select>
+          <button type="button" onClick={() => { try { window.print(); } catch { /* aparelho sem janela de impressão */ } }} disabled={!d} className={btnGhost}><Printer size={16} /> Imprimir</button>
+          <button type="button" onClick={exportCsv} disabled={!d} className={btnGhost}>Exportar CSV</button>
+        </span>
+      </div>
+      {q.isPending && <p className="mt-2 text-sm text-[var(--dim)]">Calculando o ano…</p>}
+      {q.isError && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">Não foi possível carregar o relatório anual. Toque em outro ano ou recarregue a tela.</p>}
+      {d && (
+        <div id="relatorio-anual-print" className="mt-2 overflow-x-auto rounded-2xl border border-[var(--border)] bg-[var(--surface)]">
+          <p className="px-4 pt-4 font-display text-base font-black">Relatório Anual {d.year} — {d.storeName}</p>
+          <p className="px-4 pb-2 text-sm text-[var(--dim)]">Faturamento dos pedidos da loja, mês a mês (cancelados e recusados fora). Mensalidade MaiaFood paga por mês de referência.</p>
+          <table className="w-full min-w-[560px] text-sm">
+            <thead><tr className="bg-[var(--surface-alt)] text-left">
+              <th className="px-4 py-2.5">Mês</th><th className="px-4 py-2.5 text-right">Faturamento</th><th className="px-4 py-2.5 text-right">Pedidos</th><th className="px-4 py-2.5 text-right">Ticket médio</th><th className="px-4 py-2.5 text-right">Mensalidade paga</th>
+            </tr></thead>
+            <tbody>
+              {d.months.map((m) => (
+                <tr key={m.month} className="border-t border-[var(--border)]">
+                  <td className="px-4 py-2.5 font-semibold">{m.label}</td>
+                  <td className="px-4 py-2.5 text-right font-bold">{fmt(m.totalCents)}</td>
+                  <td className="px-4 py-2.5 text-right">{m.orders}</td>
+                  <td className="px-4 py-2.5 text-right">{m.orders ? fmt(m.avgTicketCents) : "—"}</td>
+                  <td className="px-4 py-2.5 text-right">{m.mensalidadePagaCents ? fmt(m.mensalidadePagaCents) : "—"}</td>
+                </tr>
+              ))}
+              <tr className="border-t-2 border-[var(--border)] bg-[var(--surface-alt)]">
+                <td className="px-4 py-3 font-black">Total do ano</td>
+                <td className="px-4 py-3 text-right font-black">{fmt(d.totalCents)}</td>
+                <td className="px-4 py-3 text-right font-black">{d.totalOrders}</td>
+                <td className="px-4 py-3 text-right font-black">{d.totalOrders ? fmt(d.avgTicketCents) : "—"}</td>
+                <td className="px-4 py-3 text-right font-black">{fmt(d.totalMensalidadePagaCents)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function RelatoriosTab({ storeId }: { storeId: number }) {
   // TODAS as consultas ficam ANTES de qualquer retorno condicional: com os
   // hooks depois do `if (q.isPending) return`, o React chamava mais hooks na
@@ -5354,6 +5422,7 @@ function RelatoriosTab({ storeId }: { storeId: number }) {
   return (<section className="mt-5"><div className="grid gap-3 sm:grid-cols-4"><div className="rounded-2xl bg-[var(--ink)] p-4 text-[var(--on-ink)]"><p className="font-display text-2xl font-black">{fmt(d.todayCents)}</p><p className="text-sm opacity-80">Hoje · {d.todayCount} pedidos</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{fmt(d.weekCents)}</p><p className="text-sm text-[var(--dim)]">Últimos 7 dias · {d.weekCount} pedidos</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black">{fmt(d.avgTicketCents)}</p><p className="text-sm text-[var(--dim)]">Ticket médio (7 dias)</p></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><p className="font-display text-2xl font-black flex items-center gap-2"><BarChart3 size={20} /> Vendas</p><p className="text-sm text-[var(--dim)]">Calculado dos pedidos reais da loja</p></div></div>
   <h3 className="mt-6 font-display text-lg font-black">Últimos 7 dias</h3><div className="mt-2 space-y-2">{d.last7.map((day) => (<div key={day.label} className="flex items-center gap-3 text-sm"><span className="w-24 shrink-0 font-semibold capitalize">{day.label}</span><span className="h-5 flex-1 overflow-hidden rounded-full bg-[var(--surface-alt)]"><span className="block h-full rounded-full bg-[var(--accent)]" style={{ width: `${Math.round((day.totalCents / maxDay) * 100)}%` }} /></span><span className="w-28 text-right font-bold">{fmt(day.totalCents)} · {day.count}</span></div>))}</div>
   <div className="mt-6 grid gap-4 md:grid-cols-3"><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Por pagamento</h4><ul className="mt-2 space-y-1 text-sm">{d.byPayment.map((r) => (<li key={r.method} className="flex justify-between"><span>{r.method} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.byPayment.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Por origem</h4><ul className="mt-2 space-y-1 text-sm">{d.bySource.map((r) => (<li key={r.source} className="flex justify-between"><span className="capitalize">{r.source} ({r.count})</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.bySource.length === 0 && <li className="text-[var(--dim)]">Sem vendas no período.</li>}</ul></div><div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4"><h4 className="font-display font-black">Itens mais vendidos</h4><ul className="mt-2 space-y-1 text-sm">{d.topItems.map((r) => (<li key={r.name} className="flex justify-between gap-2"><span className="truncate">{r.qty}x {r.name}</span><strong>{fmt(r.totalCents)}</strong></li>))}{d.topItems.length === 0 && <li className="text-[var(--dim)]">Sem itens vendidos ainda.</li>}</ul></div></div>
+  <RelatorioAnual storeId={storeId} />
   <h3 className="mt-6 font-display text-lg font-black">Avaliações dos clientes</h3>
   <div className="mt-2 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
     {reviewsQ.data && reviewsQ.data.ratingCount > 0 ? (

@@ -732,6 +732,31 @@ await check("funcionalidades opcionais: salvar, senhas protegidas e efeitos reai
   return "CPF, senha 3 dígitos, auto-aceite, entrega grátis, senhas cancelamento/desconto, taxa mesa ok";
 });
 
+await check("relatório anual: mês a mês, total do ano e mensalidade paga", async () => {
+  const year = new Date().getFullYear();
+  const month = new Date().getMonth() + 1;
+  const before = await call("getAnnualReport", { storeId, year });
+  if (before.months.length !== 12) throw new Error(`meses=${before.months.length}`);
+  if (before.months.reduce((s, m) => s + m.totalCents, 0) !== before.totalCents) throw new Error("soma dos meses != total do ano");
+  const placed = await call("placeOrder", { storeId, customerName: "Cliente Anual", customerPhone: "43999999999", address: "Rua Teste, 10", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] });
+  const cancelled = await call("placeOrder", { storeId, customerName: "Cliente Anual Cancelado", customerPhone: "43999999999", address: "Rua Teste, 10", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] });
+  await call("updateOrderStatus", { orderId: cancelled.orderId, status: "cancelado", refusalReason: "teste" });
+  const list = await call("listOrders", { storeId, limit: 200 });
+  const placedTotal = list.orders.find((o) => o.id === placed.orderId)?.totalCents ?? 0;
+  if (!placedTotal) throw new Error("pedido do relatório anual não apareceu na listagem");
+  await call("saveInvoice", { adminToken, id: null, storeId, dueDate: `${year}-${String(month).padStart(2, "0")}-10`, amountCents: 12345, status: "pago", pixCode: "" });
+  const after = await call("getAnnualReport", { storeId, year });
+  const mBefore = before.months[month - 1]; const mAfter = after.months[month - 1];
+  if (after.totalCents !== before.totalCents + placedTotal) throw new Error(`total do ano ${before.totalCents} -> ${after.totalCents}, esperado +${placedTotal} (cancelado fora)`);
+  if (mAfter.orders !== mBefore.orders + 1 || mAfter.totalCents !== mBefore.totalCents + placedTotal) throw new Error("mês atual não somou só o pedido válido");
+  if (mAfter.mensalidadePagaCents !== mBefore.mensalidadePagaCents + 12345) throw new Error(`mensalidade paga no mês ${mBefore.mensalidadePagaCents} -> ${mAfter.mensalidadePagaCents}`);
+  if (after.totalMensalidadePagaCents !== before.totalMensalidadePagaCents + 12345) throw new Error("total de mensalidade paga do ano não somou");
+  if (!after.availableYears.includes(year)) throw new Error("ano atual fora do seletor");
+  const empty = await call("getAnnualReport", { storeId, year: year - 5 });
+  if (empty.totalCents !== 0 || empty.months.some((m) => m.orders !== 0)) throw new Error("ano sem vendas devia vir zerado");
+  return `${year}: total=${after.totalCents} pedidos=${after.totalOrders} mensalidadePaga=${after.totalMensalidadePagaCents}`;
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

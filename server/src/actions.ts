@@ -3782,6 +3782,67 @@ export const Actions = {
     },
   }),
 
+  getAnnualReport: defineAction({
+    description: "Relatório anual da loja para a declaração do lojista: total do ano, faturamento e pedidos mês a mês (jan–dez, pedidos cancelados/recusados fora) e mensalidade MaiaFood paga por mês de referência, tudo dos dados reais.",
+    request: z.object({ storeId: z.number().int().positive(), year: z.number().int().min(2000).max(2100) }),
+    response: z.object({
+      storeName: z.string(), year: z.number(), availableYears: z.array(z.number()),
+      months: z.array(z.object({
+        month: z.number(), label: z.string(), totalCents: z.number(), orders: z.number(),
+        avgTicketCents: z.number(), mensalidadePagaCents: z.number(),
+      })),
+      totalCents: z.number(), totalOrders: z.number(), avgTicketCents: z.number(),
+      totalMensalidadePagaCents: z.number(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const allOrders = await db.select().from(schema.orders).where(eq(schema.orders.storeId, args.storeId));
+      const allInvoices = await db.select().from(schema.invoices).where(eq(schema.invoices.storeId, args.storeId));
+      // Faturamento: pedido cancelado/recusado não é venda.
+      const valid = allOrders.filter((o) => o.status !== "cancelado" && o.status !== "recusado");
+      const labels = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+      const months = labels.map((label, i) => ({
+        month: i + 1, label, totalCents: 0, orders: 0, avgTicketCents: 0, mensalidadePagaCents: 0,
+      }));
+      for (const o of valid) {
+        if (o.createdAt.getFullYear() !== args.year) continue;
+        const m = months[o.createdAt.getMonth()]!;
+        m.totalCents += o.totalCents; m.orders++;
+      }
+      // Mensalidade paga entra no mês de referência (competência das vendas
+      // que geraram a fatura); fatura antiga sem referência cai no mês do
+      // pagamento, ou do vencimento se não houver carimbo de pagamento.
+      const invoiceMonth = (inv: typeof allInvoices[number]): { year: number; month: number } | null => {
+        const ref = /^(\d{4})-(\d{2})$/.exec(inv.referenceMonth ?? "");
+        if (ref) return { year: Number(ref[1]), month: Number(ref[2]) };
+        if (inv.paidAt) return { year: inv.paidAt.getFullYear(), month: inv.paidAt.getMonth() + 1 };
+        const due = /^(\d{4})-(\d{2})/.exec(inv.dueDate ?? "");
+        if (due) return { year: Number(due[1]), month: Number(due[2]) };
+        return null;
+      };
+      for (const inv of allInvoices) {
+        if (inv.status !== "pago") continue;
+        const when = invoiceMonth(inv);
+        if (!when || when.year !== args.year || when.month < 1 || when.month > 12) continue;
+        months[when.month - 1]!.mensalidadePagaCents += inv.amountCents;
+      }
+      for (const m of months) m.avgTicketCents = m.orders ? Math.round(m.totalCents / m.orders) : 0;
+      const totalCents = months.reduce((s, m) => s + m.totalCents, 0);
+      const totalOrders = months.reduce((s, m) => s + m.orders, 0);
+      const years = new Set<number>([new Date().getFullYear(), args.year]);
+      for (const o of valid) years.add(o.createdAt.getFullYear());
+      for (const inv of allInvoices) { const w = invoiceMonth(inv); if (w) years.add(w.year); }
+      return {
+        storeName: store.name, year: args.year,
+        availableYears: [...years].sort((a, b) => b - a),
+        months, totalCents, totalOrders,
+        avgTicketCents: totalOrders ? Math.round(totalCents / totalOrders) : 0,
+        totalMensalidadePagaCents: months.reduce((s, m) => s + m.mensalidadePagaCents, 0),
+      };
+    },
+  }),
+
   listCoupons: defineAction({
     description: "Lista os cupons de desconto de uma loja.",
     request: z.object({ storeId: z.number().int().positive() }),

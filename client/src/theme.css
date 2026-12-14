@@ -69,10 +69,13 @@
     visibility: hidden;
   }
   #comanda-print,
-  #comanda-print * {
+  #comanda-print *,
+  #relatorio-anual-print,
+  #relatorio-anual-print * {
     visibility: visible;
   }
-  #comanda-print {
+  #comanda-print,
+  #relatorio-anual-print {
     position: absolute;
     left: 0;
     top: 0;
