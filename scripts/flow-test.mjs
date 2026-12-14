@@ -507,6 +507,12 @@ await check("indique e ganhe: link individual vincula a loja indicada a quem ind
   // dele e a busca de cadastro não vaza e-mail/WhatsApp/CPF do indicador.
   const ownLogin = await call("loginStore", { identifier: `indicada-${stamp}@exemplo.com`, password: "indicada1234" });
   if (ownLogin.stores.length !== 1 || ownLogin.stores[0].id !== d.id) throw new Error(`login do indicado abriu outra loja: ${JSON.stringify(ownLogin.stores)}`);
+  // depois de criar/entrar, a sessão fica salva no aparelho dele: reabrir
+  // pelo link normal volta direto ao painel da loja DELE (não do indicador).
+  const deviceKey = `indicado-${stamp}-device`;
+  const remembered = await call("rememberStoreSession", { deviceKey, storeId: d.id });
+  const resumed = await call("resumeStoreSession", { deviceKey, token: remembered.token });
+  if (resumed.storeId !== d.id) throw new Error(`sessão salva do indicado não voltou para a loja dele: ${JSON.stringify(resumed)}`);
   await callExpectError("loginStore", { identifier: referrer.email, password: "indicada1234" });
   await callExpectError("loginStore", { identifier: referrer.email, password: "" });
   await callExpectError("setStorePassword", { storeId, password: "invadida1234" });

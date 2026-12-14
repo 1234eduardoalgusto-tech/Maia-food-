@@ -286,6 +286,30 @@ export function clearReferralCode() {
 }
 
 /**
+ * Tira o ?r=<código> do endereço sem recarregar. Sem isso, o lojista que
+ * acabou de criar a loja pelo link de indicação continuava preso na página
+ * isolada do convite ao reabrir/recarregar (o endereço ainda trazia o
+ * código, que era regravado no aparelho) e não achava o login da loja dele.
+ * O link de indicação é só para o primeiro acesso: depois de criar/entrar,
+ * o acesso é pelo link normal (maiafood.com.br) com a sessão salva ou com
+ * o e-mail e a senha dele em "Já tenho loja — entrar".
+ */
+export function stripReferralFromAddress() {
+  try {
+    const url = new URL(window.location.href);
+    url.searchParams.delete("r");
+    if (url.hash.includes("?")) {
+      const [hashPath, hashQuery] = url.hash.split("?", 2);
+      const params = new URLSearchParams(hashQuery);
+      params.delete("r");
+      const qs = params.toString();
+      url.hash = qs ? `${hashPath}?${qs}` : (hashPath === "#/" ? "" : hashPath ?? "");
+    }
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  } catch { /* endereço não editável neste ambiente */ }
+}
+
+/**
  * Número pronto para link do WhatsApp (wa.me): o WhatsApp EXIGE o formato
  * internacional completo (código do país + DDD + número). Era aqui que o envio
  * do pedido para a loja quebrava no celular: o checkout montava o link só com
@@ -1428,7 +1452,7 @@ export function App() {
   // Link de indicação aberto agora (/?r=<código>): página isolada do
   // indicado — ele só cria a loja DELE. Nada de sessão salva, login de loja
   // existente, Painel do dono ou cardápio/painel de quem indicou nesta visita.
-  const [referralLanding] = useState(() => Boolean(referralCodeInAddress()));
+  const [referralLanding, setReferralLanding] = useState(() => Boolean(referralCodeInAddress()));
   const [panelAccess, setPanelAccess] = useState<PanelAccess>(OWNER_ACCESS);
   const [restored, setRestored] = useState(false);
   const stores = useQuery({ queryKey: ["stores"], queryFn: () => api.listStores({}) });
@@ -1448,10 +1472,18 @@ export function App() {
       // cardápio em vez de restaurar o painel da sessão.
       const segments = window.location.pathname.split("/").filter(Boolean);
       const onStoreLink = segments.length === 1 && Boolean(findStoreByLinkSlug(stores.data?.stores ?? [], decodeURIComponent(segments[0]!)));
-      window.history.replaceState(null, "", (onStoreLink ? "/" : window.location.pathname) + window.location.search);
+      const params = new URLSearchParams(window.location.search);
+      params.delete("r");
+      const qs = params.toString();
+      window.history.replaceState(null, "", (onStoreLink ? "/" : window.location.pathname) + (qs ? `?${qs}` : ""));
     } catch { /* endereço não editável neste ambiente */ }
   };
   const goPainel = (storeId: number) => {
+    // Criou a loja pelo convite ou entrou pelo login: o link de indicação
+    // cumpriu o papel dele (primeiro acesso). Sai do endereço e do aparelho
+    // para o próximo acesso ser pelo link normal, direto no painel dele.
+    clearReferralCode();
+    setReferralLanding(false);
     clearLinkHash();
     // Acesso principal do dono: limpa qualquer sessão de equipe deste
     // aparelho e salva a sessão durável do dono (todas as lojas dele).
@@ -1472,6 +1504,7 @@ export function App() {
     window.scrollTo({ top: 0 });
   };
   const exitToHome = () => {
+    setReferralLanding(false);
     clearLinkHash();
     // Sair encerra a sessão de quem estiver usando: equipe ou dono.
     if (panelAccess.kind === "equipe") {
@@ -1504,10 +1537,13 @@ export function App() {
       // Link individual de indicação (/?r=<código>): cai na página inicial,
       // onde fica o cadastro da loja nova já com o vínculo de quem indicou —
       // mesmo neste aparelho já tendo uma loja conectada.
-      if (referralCodeFromAddress()) {
+      if (referralCodeInAddress()) {
         if (!cancelled) { setRestored(true); setView({ kind: "home" }); }
         return;
       }
+      // Código de indicação guardado de uma visita antiga, sem link de
+      // convite neste endereço: não pode travar o acesso normal de quem já
+      // criou a loja — a sessão salva abaixo leva direto ao painel dele.
       // 0) Sessão da EQUIPE neste aparelho: gerente/funcionário reabre só na
       //    loja dele, com as permissões de agora (o servidor confere). Se o
       //    dono desativou/trocou a senha, a sessão cai e volta para a entrada.
@@ -1812,6 +1848,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
     mutationFn: async () => api.createStore({ name: name.trim(), email: email.trim(), taxId: taxId.trim(), whatsapp: whatsapp.trim(), segment, city: city.trim(), state, referralCode, password, createdByOwner: Boolean(byOwner), adminToken: byOwner ? readOwnerToken() : "" }),
     onSuccess: (result) => {
       clearReferralCode();
+      stripReferralFromAddress();
       queryClient.invalidateQueries({ queryKey: ["stores"] });
       queryClient.invalidateQueries({ queryKey: ["owner-overview"] });
       onCreated(result.id);
@@ -1833,7 +1870,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
       const sameStore = [...seen.values()].find((st) => foldText(st.name) === foldText(name.trim()) && cityKeyOf(st.city, st.state) === cityKeyOf(city, state));
       if (sameStore) {
         setDuplicate({ id: sameStore.id, name: sameStore.name });
-        setError(`Esta loja já existe: ${sameStore.name}${sameStore.city ? ` (${sameStore.city}${sameStore.state ? `/${sameStore.state}` : ""})` : ""}. Você não precisa criar de novo — entre nela com a sua senha, em "Já tenho loja — entrar" na página inicial (abra maiafood.com.br direto, sem link de indicação). Se é outra loja sua, em outra cidade, informe a cidade dela aqui em cima.`);
+        setError(`Esta loja já existe: ${sameStore.name}${sameStore.city ? ` (${sameStore.city}${sameStore.state ? `/${sameStore.state}` : ""})` : ""}. Você não precisa criar de novo — entre nela com o seu e-mail e a sua senha em "Já tenho loja — entrar", aqui nesta página mesmo ou em maiafood.com.br. Se é outra loja sua, em outra cidade, informe a cidade dela aqui em cima.`);
         return;
       }
       create.mutate();
@@ -1895,13 +1932,13 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
       <SegmentPicker value={segment} onChange={setSegment} label="O que a sua loja vende? (segmento)" />
       {duplicate && (
         <p role="status" className="rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">
-          A loja {duplicate.name} já existe e o painel dela só abre com a senha do dono dela. Se ela é sua, entre em maiafood.com.br → "Já tenho loja — entrar", com seu e-mail/WhatsApp e sua senha.
+          A loja {duplicate.name} já existe e o painel dela só abre com a senha do dono dela. Se ela é sua, entre em "Já tenho loja — entrar" (aqui nesta página ou em maiafood.com.br), com o seu e-mail/WhatsApp e a sua senha.
         </p>
       )}
       <button type="submit" disabled={create.isPending || checking} className={`${btnPrimary} w-full py-3.5 text-base`}>
         {create.isPending || checking ? "Criando sua loja…" : "Criar minha loja — é grátis"}
       </button>
-      <p className="text-center text-xs text-[var(--dim)]">Sem foto da loja, sem complicação. A loja nova já nasce aprovada automaticamente: você monta o cardápio e ela já aparece no marketplace da cidade dela e recebe pedidos, sem esperar aprovação. O plano começa Grátis.</p>
+      <p className="text-center text-xs text-[var(--dim)]">Sem foto da loja, sem complicação. A loja nova já nasce aprovada automaticamente: você monta o cardápio e ela já aparece no marketplace da cidade dela e recebe pedidos, sem esperar aprovação. O plano começa Grátis. Depois de criar, você fica conectado neste aparelho e entra direto no painel pelo link normal, maiafood.com.br — o link de indicação é só para este primeiro acesso. Em outro aparelho, entre em "Já tenho loja — entrar" com o seu e-mail e a sua senha.</p>
     </form>
   );
 }
@@ -1992,7 +2029,14 @@ function HomeView({
           <button type="button" onClick={() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" })} className="mt-3 inline-flex items-center gap-2 rounded-xl bg-[var(--accent)] px-5 py-3 font-display text-base font-black text-[var(--on-accent)]">
             Criar minha loja <ArrowRight size={18} />
           </button>
-          <p className="mt-3 text-xs text-[var(--dim)]">Já é lojista no MaiaFood? Para entrar na sua loja, abra maiafood.com.br direto, sem este link de indicação.</p>
+          <p className="mt-3 text-sm text-[var(--dim)]">Este link de convite é só para o <strong>primeiro acesso</strong>. Depois que criar a sua loja, você fica conectado neste aparelho e entra direto no painel pelo link normal, <strong>maiafood.com.br</strong>. Não precisa usar este link de novo.</p>
+          <div className="mt-5 border-t border-[var(--border)] pt-5">
+            <h3 className="font-display text-xl font-black">Já tenho loja — entrar</h3>
+            <p className="mt-1 text-sm text-[var(--dim)]">Já criou a sua loja (por este link ou antes)? Entre aqui com o <strong>seu e-mail</strong> (ou WhatsApp/CPF-CNPJ) e a <strong>sua senha</strong>, a que você criou no cadastro. Você cai só no painel da <strong>sua</strong> loja — este login não mostra nem abre a loja de quem te indicou.</p>
+            <div className="mt-4 max-w-xl">
+              <EnterStoreForm onEnter={onPainel} />
+            </div>
+          </div>
         </section>
       )}
       {!referralLanding && (
