@@ -61,6 +61,7 @@ Clapperboard,
 ListChecks,
 CalendarDays,
 Eye,
+EyeOff,
 FileText,
 Sparkles,
 Cake,
@@ -1719,8 +1720,43 @@ export function planLabel(key: string): string {
   return PLAN_TIERS.find((t) => t.key === key)?.label ?? "Grátis";
 }
 
-/** Entrar numa loja que já existe: só e-mail, WhatsApp ou CPF/CNPJ cadastrado — sem senha. */
-export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
+/** Campo de senha com olhinho para ver/esconder (entrada resumida). */
+export function PasswordField({ id, value, onChange, placeholder, autoComplete, fieldProps, onEnterKey }: {
+  id: string; value: string; onChange: (v: string) => void; placeholder?: string; autoComplete?: string; onEnterKey?: () => void;
+  fieldProps?: Record<string, string | boolean | number>;
+}) {
+  const [show, setShow] = useState(false);
+  return (
+    <div className="relative">
+      <input id={id} {...fieldProps} type={show ? "text" : "password"} className={`${inputCls} pr-12`} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} autoComplete={autoComplete} onKeyDown={(e) => { if (e.key === "Enter" && onEnterKey) { e.preventDefault(); onEnterKey(); } }} />
+      <button type="button" onClick={() => setShow((v) => !v)} aria-label={show ? "Esconder a senha" : "Ver a senha"} aria-pressed={show} className="absolute right-1 top-1/2 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full text-[var(--dim)]">
+        {show ? <EyeOff size={20} /> : <Eye size={20} />}
+      </button>
+    </div>
+  );
+}
+
+/** Logo/nome do MaiaFood na entrada (marca própria, sem copiar referência). */
+export function MaiaFoodLogo({ large }: { large?: boolean }) {
+  return (
+    <div className="flex flex-col items-center text-center">
+      <span className={`flex items-center justify-center rounded-full bg-[var(--accent)] text-white ${large ? "h-24 w-24" : "h-16 w-16"}`} aria-hidden="true">
+        <UtensilsCrossed size={large ? 48 : 32} strokeWidth={2.4} />
+      </span>
+      <span className={`mt-3 font-display font-black tracking-tight ${large ? "text-4xl" : "text-3xl"}`}>Maia<span className="text-[var(--accent)]">Food</span></span>
+    </div>
+  );
+}
+
+/** Entrada resumida e completa: e-mail do usuário + senha (com olhinho),
+   Entrar, Esqueci a senha, Suporte no WhatsApp, Sou entregador (motoboy
+   entra com o mesmo e-mail/senha dele) e, embaixo e menor, Cadastrar sua loja. */
+export function EnterStoreForm({ onEnter, onMotoboy, onEquipe, onCreateStore }: {
+  onEnter: (id: number) => void;
+  onMotoboy?: () => void;
+  onEquipe?: () => void;
+  onCreateStore?: () => void;
+}) {
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
@@ -1731,9 +1767,30 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
   const [recoveryStore, setRecoveryStore] = useState<{ id: number; name: string } | null>(null);
   const [newPassword, setNewPassword] = useState("");
   const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [entregador, setEntregador] = useState(false);
+  const [supportMsg, setSupportMsg] = useState("");
+  const platform = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
+  const supportWa = (platform.data?.settings.support_whatsapp ?? "").replace(/\D/g, "");
   const search = async () => {
     setError(""); setFound([]);
     const idf = identifier.trim();
+    if (entregador && onMotoboy) {
+      if (idf.length < 3) { setError("Digite o seu e-mail de entregador."); return; }
+      if (!password.trim()) { setError("Digite a sua senha de entregador."); return; }
+      setSearching(true);
+      try {
+        const r = await api.courierLogin({ email: idf, password: password.trim() });
+        try { window.localStorage.setItem(LS_COURIER_KEY, JSON.stringify({ courierId: r.courierId, password: password.trim() })); } catch { /* armazenamento indisponível */ }
+        try {
+          const rem = await api.rememberCourierSession({ deviceKey: getDeviceKey(), courierId: r.courierId, password: password.trim() });
+          saveSessionToken("courier", rem.token);
+        } catch { /* a sessão deste aparelho continua valendo */ }
+        onMotoboy();
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Não foi possível entrar. Confira seu e-mail e senha com a loja.");
+      } finally { setSearching(false); }
+      return;
+    }
     if (idf.length < 3) { setError("Digite o e-mail, o WhatsApp ou o CPF/CNPJ que você usou no cadastro da loja."); return; }
     setSearching(true);
     try {
@@ -1776,30 +1833,49 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
   };
   return (
     <div className="grid gap-3">
+      {onMotoboy && (
+        <label className="flex cursor-pointer items-center justify-end gap-2 text-sm font-semibold">
+          Sou Entregador
+          <input type="checkbox" checked={entregador} onChange={(e) => { setEntregador(e.target.checked); setError(""); setFound([]); }} className="h-5 w-5 accent-[var(--accent)]" />
+        </label>
+      )}
       <div>
-        <label htmlFor="enter-id" className={labelCls}>E-mail, WhatsApp ou CPF/CNPJ da loja</label>
-        <input id="enter-id" {...FIELDS.loginStore.identifier} className={inputCls} value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="Ex.: voce@sualoja.com.br ou (00) 00000-0000" autoComplete="email" />
+        <label htmlFor="enter-id" className={labelCls}>E-mail de Usuário <span className="text-red-600">*</span></label>
+        <input id="enter-id" {...FIELDS.loginStore.identifier} className={inputCls} value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder={entregador ? "Seu e-mail de entregador" : "E-mail, WhatsApp ou CPF/CNPJ da loja"} autoComplete="email" onKeyDown={(e) => { if (e.key === "Enter") void search(); }} />
       </div>
       <div>
-        <label htmlFor="enter-pass" className={labelCls}>Senha da loja</label>
-        <input id="enter-pass" {...FIELDS.loginStore.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="A senha que você criou no cadastro" autoComplete="current-password" />
-        <p className="mt-1 text-xs text-[var(--dim)]">Loja antiga, criada antes da senha? Deixe em branco para entrar e crie sua senha depois, no Perfil.</p>
+        <label htmlFor="enter-pass" className={labelCls}>Senha do Usuário <span className="text-red-600">*</span></label>
+        <PasswordField id="enter-pass" fieldProps={FIELDS.loginStore.password} value={password} onChange={setPassword} onEnterKey={() => void search()} placeholder={entregador ? "A senha do seu cadastro de entregador" : "A senha que você criou no cadastro"} autoComplete="current-password" />
+        {!entregador && <p className="mt-1 text-xs text-[var(--dim)]">Loja antiga, criada antes da senha? Deixe em branco para entrar e crie sua senha depois, no Perfil.</p>}
+        {entregador && <p className="mt-1 text-xs text-[var(--dim)]">A conta que a sua loja criou para você em Configurações &gt; Motoboys. Você cai direto nas suas entregas.</p>}
       </div>
       {error && <p role="alert" className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
       <button type="button" disabled={searching} onClick={() => void search()} className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--accent)] px-4 py-3.5 font-display text-base font-black text-[var(--on-accent)] disabled:opacity-50">
-        {searching ? "Entrando…" : "Entrar na minha loja"}
+        {searching ? "Entrando…" : "Entrar"}
       </button>
       {found.length > 1 && (
         <div className="grid gap-2">
           <p className="text-sm font-semibold">Você tem mais de uma loja com esse dado. Toque na loja que quer abrir — dá para trocar entre todas depois, em Minhas lojas no painel:</p>
-          {found.map((s) => (
-            <button key={s.id} type="button" onClick={() => onEnter(s.id)} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left font-display font-bold">
-              <span>{s.name}{s.cityLabel ? ` — ${s.cityLabel}` : ""}<span className="block text-sm font-semibold text-[var(--dim)]">maiafood.com.br/{s.slug} · {s.totalOrders} pedido{s.totalOrders === 1 ? "" : "s"}</span></span> <ChevronRight size={18} className="shrink-0 text-[var(--dim)]" />
+          {found.map((st) => (
+            <button key={st.id} type="button" onClick={() => onEnter(st.id)} className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-left font-display font-bold">
+              <span>{st.name}{st.cityLabel ? ` — ${st.cityLabel}` : ""}<span className="block text-sm font-semibold text-[var(--dim)]">maiafood.com.br/{st.slug} · {st.totalOrders} pedido{st.totalOrders === 1 ? "" : "s"}</span></span> <ChevronRight size={18} className="shrink-0 text-[var(--dim)]" />
             </button>
           ))}
         </div>
       )}
-      <button type="button" className="text-sm font-semibold text-[var(--accent)] underline underline-offset-2" onClick={() => setShowRecovery(!showRecovery)} aria-expanded={showRecovery}>Esqueci minha senha</button>
+      <div className="flex items-center justify-between gap-3">
+        <button type="button" className="text-sm font-semibold text-[var(--text)] underline underline-offset-2" onClick={() => setShowRecovery(!showRecovery)} aria-expanded={showRecovery}>Esqueci a Senha</button>
+        {supportWa ? (
+          <a href={`https://wa.me/${waIntlPhone(supportWa)}?text=${encodeURIComponent("Olá! Preciso de suporte no MaiaFood.")}`} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-600">
+            <MessageCircle size={18} /> Suporte
+          </a>
+        ) : (
+          <button type="button" className="inline-flex items-center gap-1.5 text-sm font-bold text-emerald-600" onClick={() => setSupportMsg("O WhatsApp de suporte ainda não foi configurado pelo dono do MaiaFood.")}>
+            <MessageCircle size={18} /> Suporte
+          </button>
+        )}
+      </div>
+      {supportMsg && <p role="status" className="text-sm font-semibold text-[var(--dim)]">{supportMsg}</p>}
       {showRecovery && (
         <div className="grid gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-4">
           <p className="text-sm font-semibold">Recuperar senha</p>
@@ -1809,11 +1885,21 @@ export function EnterStoreForm({ onEnter }: { onEnter: (id: number) => void }) {
           {recoveryStore && readSavedStoreId() === recoveryStore.id && (
             <div className="grid gap-2">
               <label htmlFor="rec-new-pass" className={labelCls}>Senha nova</label>
-              <input id="rec-new-pass" {...FIELDS.setStorePassword.password} type="password" className={inputCls} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" />
+              <PasswordField id="rec-new-pass" fieldProps={FIELDS.setStorePassword.password} value={newPassword} onChange={setNewPassword} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" />
               <button type="button" disabled={recoveryBusy} onClick={() => void resetHere()} className={btnPrimary}>Salvar senha nova e entrar</button>
             </div>
           )}
         </div>
+      )}
+      {onCreateStore && (
+        <button type="button" onClick={onCreateStore} className="mx-auto mt-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 px-4 py-2 text-sm font-bold text-white">
+          Cadastrar sua loja
+        </button>
+      )}
+      {onEquipe && (
+        <button type="button" onClick={onEquipe} className="mx-auto inline-flex items-center gap-1.5 text-sm font-semibold text-[var(--dim)] underline underline-offset-2">
+          <Users size={16} /> Sou da equipe — entrar
+        </button>
       )}
     </div>
   );
@@ -2039,41 +2125,19 @@ function HomeView({
         </section>
       )}
       {!referralLanding && (
-      <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
-        <h2 className="font-display text-2xl font-black">Já tenho loja — entrar</h2>
-        <p className="mt-1 max-w-xl text-[var(--dim)]">Já criou sua loja uma vez? Entre com o e-mail, o WhatsApp ou o CPF/CNPJ do cadastro e a sua senha — você volta direto para o painel dela. E depois de entrar uma vez, você fica conectado neste aparelho: pode fechar o aplicativo e abrir quando quiser, que cai direto no painel, sem digitar tudo de novo. Só pede o login outra vez se você tocar em Sair.</p>
-        <div className="mt-4 max-w-xl">
-          <EnterStoreForm onEnter={onPainel} />
+      <section className="mx-auto mt-4 max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8" aria-label="Entrar no MaiaFood">
+        <MaiaFoodLogo large />
+        <p className="mt-3 text-center font-display text-lg font-bold leading-snug">O sistema PDV/delivery<br />da sua loja, sem taxa por pedido.</p>
+        <div className="mt-5">
+          <EnterStoreForm
+            onEnter={onPainel}
+            onMotoboy={onMotoboy}
+            onEquipe={onEquipe}
+            onCreateStore={() => document.getElementById("criar-loja")?.scrollIntoView({ behavior: "smooth" })}
+          />
         </div>
+        <p className="mt-4 text-center text-xs text-[var(--dim)]">Depois de entrar uma vez, você fica conectado neste aparelho e cai direto no painel — só pede login de novo se tocar em Sair.</p>
       </section>
-      )}
-      {!referralLanding && onEquipe && (
-        <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--gold)] text-[var(--ink)]"><Users size={26} /></span>
-            <div className="min-w-0 flex-1">
-              <h2 className="font-display text-xl font-black">Você é da equipe?</h2>
-              <p className="text-sm text-[var(--dim)]">Gerente ou funcionário: entre com o seu e-mail/telefone e a sua senha. Você cai só na sua loja, no que o dono liberou para você.</p>
-            </div>
-          </div>
-          <button type="button" onClick={onEquipe} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--ink)] px-5 py-4 font-display text-lg font-black text-[var(--on-ink)]">
-            <Users size={22} /> Sou da equipe — entrar
-          </button>
-        </section>
-      )}
-      {!referralLanding && onMotoboy && (
-        <section className="mt-4 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
-          <div className="flex flex-wrap items-center gap-3">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-[var(--gold)] text-[var(--ink)]"><Bike size={26} /></span>
-            <div className="min-w-0 flex-1">
-              <h2 className="font-display text-xl font-black">Você é motoboy?</h2>
-              <p className="text-sm text-[var(--dim)]">Entre com o seu e-mail e a sua senha e caia direto no seu painel, só com as suas entregas.</p>
-            </div>
-          </div>
-          <button type="button" onClick={onMotoboy} className="mt-3 flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--ink)] px-5 py-4 font-display text-lg font-black text-[var(--on-ink)]">
-            <Bike size={22} /> Sou motoboy — entrar
-          </button>
-        </section>
       )}
       <section className="mt-4 overflow-hidden rounded-3xl border border-[var(--border)] bg-[var(--surface)]">
         <div className="grid gap-0 md:grid-cols-2">
@@ -4209,7 +4273,7 @@ function StaffLoginView({ onEnter }: { onEnter: (staff: StaffAccess, token: stri
         </div>
         <div>
           <label htmlFor="staff-pass" className={labelCls}>Sua senha</label>
-          <input id="staff-pass" type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="A senha que o dono criou para você" autoComplete="current-password" />
+          <PasswordField id="staff-pass" value={password} onChange={setPassword} placeholder="A senha que o dono criou para você" autoComplete="current-password" />
         </div>
         {error && <p role="alert" className="text-sm font-semibold text-red-600">{error}</p>}
         <button type="submit" disabled={busy} className="w-full rounded-xl bg-[var(--accent)] px-4 py-3.5 font-display text-base font-black text-[var(--on-accent)] disabled:opacity-50">
@@ -11666,8 +11730,8 @@ function CourierView() {
           <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Bike size={26} className="text-[var(--accent)]" /> Sou motoboy — entrar</h1>
           <p className="mt-1 text-sm text-[var(--dim)]">Entre com o seu e-mail e a sua senha — a conta que a sua loja criou para você em Configurações &gt; Motoboys. Você cai direto no seu painel, e aqui só aparecem as entregas despachadas para você. Depois de entrar, você fica conectado neste aparelho: ao abrir de novo, cai direto nas suas entregas, sem pedir a senha de novo — só sai se tocar em Sair.</p>
           <form className="mt-4 grid gap-3" onSubmit={(e) => { void loginAndSave(e); }}>
-            <div><label htmlFor="courier-email" className={labelCls}>Seu e-mail</label><input id="courier-email" {...FIELDS.courierLogin.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: voce@email.com.br" autoComplete="email" /></div>
-            <div><label htmlFor="courier-password" className={labelCls}>Sua senha</label><input id="courier-password" {...FIELDS.courierLogin.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="A senha do seu cadastro" autoComplete="current-password" /></div>
+            <div><label htmlFor="courier-email" className={labelCls}>E-mail de Usuário <span className="text-red-600">*</span></label><input id="courier-email" {...FIELDS.courierLogin.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: voce@email.com.br" autoComplete="email" /></div>
+            <div><label htmlFor="courier-password" className={labelCls}>Senha do Usuário <span className="text-red-600">*</span></label><PasswordField id="courier-password" fieldProps={FIELDS.courierLogin.password} value={password} onChange={setPassword} placeholder="A senha do seu cadastro" autoComplete="current-password" /></div>
             {loginErr && <p role="alert" className="text-sm font-semibold text-red-600">{loginErr}</p>}
             <button type="submit" disabled={entering} className={`${btnPrimary} py-3`}>{entering ? "Entrando…" : "Entrar nas minhas entregas"}</button>
           </form>
