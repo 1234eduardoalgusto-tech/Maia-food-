@@ -6527,25 +6527,39 @@ function CmvTab({ storeId }: { storeId: number }) {
           ? <p className="mt-1 text-sm text-[#6b6252]">Nenhum ingrediente ainda — calcule o primeiro na calculadora acima.</p>
           : <ul className="mt-2 divide-y divide-[var(--border)]">
               {(materials.data?.materials ?? []).map((m) => (
-                <li key={m.id} className="flex items-center justify-between gap-2 py-2.5">
-                  <div className="min-w-0">
-                    <p className="font-bold">{m.name}</p>
-                    <p className="text-sm text-[#6b6252]">
-                      {m.packageCents > 0 && m.packageQuantityMilli > 0
-                        ? `${fmt(m.packageCents)} ÷ ${qtdBR(m.packageQuantityMilli / 1000)} ${unitLabel(m.unit)}`
-                        : `custo ${fmt(m.costCents)} / ${unitLabel(m.unit)}`}
-                      {m.yieldPercent < 100 ? ` · perda ${100 - m.yieldPercent}%` : ""}
-                    </p>
+                <li key={m.id} className="py-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold">{m.name}</p>
+                      <p className="text-sm text-[#6b6252]">
+                        {m.packageCents > 0 && m.packageQuantityMilli > 0
+                          ? `Compra: ${fmt(m.packageCents)} ÷ ${qtdBR(m.packageQuantityMilli / 1000)} ${unitLabel(m.unit)}`
+                          : `Compra: custo ${fmt(m.costCents)} / ${unitLabel(m.unit)}`}
+                        {m.yieldPercent < 100 ? ` · perda ${100 - m.yieldPercent}%` : ""}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-2">
+                      <button type="button" aria-label={`Editar ${m.name}`} onClick={() => editarIngrediente(m)}
+                        className="flex items-center gap-1 rounded-full bg-[#171310] px-3 py-1.5 text-sm font-black text-white">
+                        <Pencil size={14} /> Editar
+                      </button>
+                      <button type="button" aria-label={`Apagar ${m.name}`} onClick={() => apagarIngrediente.mutate(m.id)}
+                        className="rounded-lg bg-[#f1ead9] p-2 text-[#6b6252]"><Trash2 size={16} /></button>
+                    </div>
                   </div>
-                  <div className="flex shrink-0 items-center gap-2">
-                    <strong>{fmtPreciso(m.effectiveCostCents / fator(m.unit))}<span className="text-xs font-semibold text-[#6b6252]">/{baseLabel(m.unit)}</span></strong>
-                    <button type="button" aria-label={`Editar ${m.name}`} onClick={() => editarIngrediente(m)}
-                      className="flex items-center gap-1 rounded-full bg-[#171310] px-3 py-1.5 text-sm font-black text-white">
-                      <Pencil size={14} /> Editar
-                    </button>
-                    <button type="button" aria-label={`Apagar ${m.name}`} onClick={() => apagarIngrediente.mutate(m.id)}
-                      className="rounded-lg bg-[#f1ead9] p-2 text-[#6b6252]"><Trash2 size={16} /></button>
-                  </div>
+                  {/* Valor de cada um em verdinho, embaixo e fácil de entender:
+                      por quilo/litro/unidade (não só o valorzinho por grama). */}
+                  <p className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 rounded-xl bg-emerald-100 px-3 py-2">
+                    <span className="text-xs font-black uppercase tracking-wide text-emerald-900">
+                      Valor de cada {unitLabel(m.unit)}{m.yieldPercent < 100 ? " (já com a perda)" : ""}
+                    </span>
+                    <strong className="font-display text-2xl font-black text-emerald-700">{fmt(m.effectiveCostCents)}</strong>
+                    {fator(m.unit) > 1 && (
+                      <span className="w-full text-sm font-semibold text-emerald-900">
+                        = {fmtPreciso(m.effectiveCostCents / fator(m.unit))} por {baseLabel(m.unit)}
+                      </span>
+                    )}
+                  </p>
                 </li>
               ))}
             </ul>}
@@ -6581,39 +6595,50 @@ function CmvTab({ storeId }: { storeId: number }) {
                           <Pencil size={14} /> Editar
                         </button>
                       </div>
-                      {i.ingredients.length > 0 && (
-                        <p className="text-right">
-                          <span className="block text-xs font-bold text-[#6b6252]">CUSTO FINAL</span>
-                          <strong className="font-display text-xl font-black text-emerald-700">{fmt(custoFinal)}</strong>
-                        </p>
-                      )}
                     </div>
                     {i.ingredients.length === 0
                       ? <p className="mt-1 text-sm font-semibold text-amber-800">Sem ingredientes — escolha este produto na calculadora acima e adicione os ingredientes dele.</p>
                       : <>
-                          <ul className="mt-1.5 space-y-1 text-sm">
+                          <ul className="mt-2 space-y-2 text-sm">
                             {i.ingredients.map((g) => (
-                              <li key={g.rawMaterialId} className="flex items-center justify-between gap-2">
-                                <span>{g.name} · {qtdUsoLabel(g.quantityMilli, g.unit)}</span>
-                                <span className="flex items-center gap-1.5">
-                                  <strong>{fmt(g.costCents)}</strong>
-                                  <button type="button" aria-label={`Editar ${g.name} do ${i.name}`}
-                                    onClick={() => {
-                                      const material = (materials.data?.materials ?? []).find((m) => m.id === g.rawMaterialId);
-                                      if (material) editarIngrediente(material, i.id, g.quantityMilli);
-                                    }}
-                                    className="rounded-md bg-white p-1 text-[#6b6252]"><Pencil size={13} /></button>
-                                  <button type="button" aria-label={`Tirar ${g.name} do ${i.name}`}
-                                    onClick={() => tirarDoProduto.mutate({ itemId: i.id, rawMaterialId: g.rawMaterialId })}
-                                    className="rounded-md bg-white p-1 text-[#6b6252]"><X size={13} /></button>
-                                </span>
+                              <li key={g.rawMaterialId} className="rounded-xl bg-white/70 px-3 py-2">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold">{g.name} · {qtdUsoLabel(g.quantityMilli, g.unit)}</span>
+                                  <span className="flex shrink-0 items-center gap-1.5">
+                                    <button type="button" aria-label={`Editar ${g.name} do ${i.name}`}
+                                      onClick={() => {
+                                        const material = (materials.data?.materials ?? []).find((m) => m.id === g.rawMaterialId);
+                                        if (material) editarIngrediente(material, i.id, g.quantityMilli);
+                                      }}
+                                      className="rounded-md bg-white p-1 text-[#6b6252]"><Pencil size={13} /></button>
+                                    <button type="button" aria-label={`Tirar ${g.name} do ${i.name}`}
+                                      onClick={() => tirarDoProduto.mutate({ itemId: i.id, rawMaterialId: g.rawMaterialId })}
+                                      className="rounded-md bg-white p-1 text-[#6b6252]"><X size={13} /></button>
+                                  </span>
+                                </div>
+                                {/* Valor de cada ingrediente em verdinho, embaixo do nome. */}
+                                <p className="mt-1.5 flex items-baseline justify-between gap-2 rounded-lg bg-emerald-100 px-2.5 py-1.5">
+                                  <span className="text-xs font-black uppercase tracking-wide text-emerald-900">Valor neste produto</span>
+                                  <strong className="font-display text-xl font-black text-emerald-700">{fmt(g.costCents)}</strong>
+                                </p>
                               </li>
                             ))}
                           </ul>
-                          <p className="mt-2 border-t border-[#e7ddc8] pt-2 text-sm">
-                            Preço de venda: <strong>{i.priceCents > 0 ? fmt(i.priceCents) : "sem preço"}</strong>
-                            {i.priceCents > 0 && <> · Sobra: <strong className={i.priceCents - custoFinal >= 0 ? "text-emerald-700" : "text-red-700"}>{fmt(i.priceCents - custoFinal)}</strong></>}
-                          </p>
+                          {/* Custo final do produto em verdinho, embaixo de tudo. */}
+                          <div className="mt-3 rounded-xl bg-emerald-600 px-3.5 py-3 text-white">
+                            <p className="flex items-baseline justify-between gap-2">
+                              <span className="text-sm font-black uppercase tracking-wide">Custo final do produto</span>
+                              <strong className="font-display text-3xl font-black">{fmt(custoFinal)}</strong>
+                            </p>
+                            <p className="mt-1 flex flex-wrap justify-between gap-x-3 border-t border-white/30 pt-1.5 text-sm font-semibold">
+                              <span>Preço de venda: {i.priceCents > 0 ? fmt(i.priceCents) : "sem preço"}</span>
+                              {i.priceCents > 0 && (
+                                <span className={i.priceCents - custoFinal >= 0 ? "" : "font-black text-red-100"}>
+                                  Sobra: {fmt(i.priceCents - custoFinal)}
+                                </span>
+                              )}
+                            </p>
+                          </div>
                         </>}
                   </li>
                 );
