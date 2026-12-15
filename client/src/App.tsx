@@ -6413,17 +6413,18 @@ function CmvTab({ storeId }: { storeId: number }) {
   );
 
   /* ---------- Painel 2: calculo de insumo ---------- */
-  const [f, setF] = useState({ nome: "", valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" });
+  const [f, setF] = useState({ nome: "", valor: "", qtdCompra: "", unidade: "kg", perda: "" });
   const [editingId, setEditingId] = useState<number | null>(null);
   const valorCents = parseBRL(f.valor) ?? 0;
   const compraBase = num(f.qtdCompra) * fator(f.unidade);
-  const usoBase = num(f.uso) * fator(f.unidadeUso);
   const perda = Math.min(99, Math.max(0, num(f.perda)));
   const custoBaseCents = compraBase > 0 && valorCents > 0 ? valorCents / compraBase / (1 - perda / 100) : 0;
-  const custoUsoCents = usoBase > 0 && custoBaseCents > 0 ? Math.round(usoBase * custoBaseCents) : null;
+  // Resultado direto da compra: quanto vale cada quilo/litro/unidade.
+  const custoCadaCents = num(f.qtdCompra) > 0 && valorCents > 0
+    ? Math.round(valorCents / num(f.qtdCompra) / (1 - perda / 100)) : null;
   const limparCalc = () => {
     setEditingId(null);
-    setF({ nome: "", valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" });
+    setF({ nome: "", valor: "", qtdCompra: "", unidade: "kg", perda: "" });
   };
   const adicionar = useMutation({
     mutationFn: async () => api.addCmvIngredient({
@@ -6433,7 +6434,7 @@ function CmvTab({ storeId }: { storeId: number }) {
       packageCents: valorCents,
       packageQuantityMilli: Math.round(num(f.qtdCompra) * 1000),
       itemId: null,
-      quantityMilli: Math.round((usoBase / fator(f.unidade)) * 1000),
+      quantityMilli: 0,
     }),
     onSuccess: () => {
       okMsg(editingId ? `${f.nome.trim()} atualizado.` : `${f.nome.trim()} adicionado à lista.`);
@@ -6450,7 +6451,6 @@ function CmvTab({ storeId }: { storeId: number }) {
     if (!f.nome.trim()) { setErro("Digite o nome do produto / ingrediente."); return; }
     if (valorCents <= 0) { setErro("Coloque quanto você pagou na compra."); return; }
     if (!(num(f.qtdCompra) > 0)) { setErro("Coloque a quantidade que veio na compra."); return; }
-    if (f.uso.trim() && familia(f.unidadeUso) !== familia(f.unidade)) { setErro("A unidade do uso tem que combinar com a da compra (compra em quilo → uso em grama ou quilo)."); return; }
     setErro(""); adicionar.mutate();
   };
   type MaterialCmv = (typeof mats)[number];
@@ -6464,7 +6464,7 @@ function CmvTab({ storeId }: { storeId: number }) {
       nome: m.name,
       valor: ((semPacote ? m.costCents : m.packageCents) / 100).toFixed(2).replace(".", ","),
       qtdCompra: semPacote ? "" : String(m.packageQuantityMilli / 1000).replace(".", ","),
-      unidade: m.unit, uso: "", unidadeUso: m.unit === "kg" ? "g" : m.unit === "L" ? "ml" : m.unit,
+      unidade: m.unit,
       perda: m.yieldPercent < 100 ? String(100 - m.yieldPercent) : "",
     });
     document.getElementById("cmv-calculadora")?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -6587,18 +6587,14 @@ function CmvTab({ storeId }: { storeId: number }) {
             <input aria-label="Quanto você pagou" className={inputCls} value={f.valor} inputMode="decimal" placeholder="Ex.: 150" onChange={(e) => setF({ ...f, valor: e.target.value })} />
             <label className={`${labelCls} mt-3`}>Quantidade que veio na compra</label>
             <input aria-label="Quantidade que veio na compra" className={inputCls} value={f.qtdCompra} inputMode="decimal" placeholder="Ex.: 5" onChange={(e) => setF({ ...f, qtdCompra: e.target.value })} />
-            {chips(f.unidade, (u) => setF({ ...f, unidade: u, unidadeUso: u === "kg" ? "g" : u === "L" ? "ml" : u }))}
-            <h4 className="font-display mt-5 text-lg font-black">3. Quanto você utiliza?</h4>
-            <label className={`${labelCls} mt-2`}>Quantidade utilizada</label>
-            <input aria-label="Quantidade utilizada" className={inputCls} value={f.uso} inputMode="decimal" placeholder="Ex.: 90" onChange={(e) => setF({ ...f, uso: e.target.value })} />
-            {chips(f.unidadeUso, (u) => setF({ ...f, unidadeUso: u }))}
+            {chips(f.unidade, (u) => setF({ ...f, unidade: u }))}
             <label className={`${labelCls} mt-3`}>Perda no preparo (opcional, %)</label>
             <input aria-label="Perda no preparo em porcentagem" className={inputCls} value={f.perda} inputMode="decimal" placeholder="0" onChange={(e) => setF({ ...f, perda: e.target.value })} />
             <p className="mt-1 text-sm text-[#6b6252]">Ex.: perda de peso da carne depois de limpar ou preparar. Deixe zero se não quiser considerar.</p>
-            <h4 className="font-display mt-5 text-lg font-black">4. Resultado automático</h4>
+            <h4 className="font-display mt-5 text-lg font-black">3. Resultado automático</h4>
             <div className="mt-2 rounded-2xl bg-[#171310] p-4 text-white">
-              <p className="text-sm font-semibold text-[#cfc4ae]">Custo do ingrediente utilizado</p>
-              <p className="font-display text-4xl font-black text-emerald-400">{custoUsoCents === null ? "R$ 0,00" : fmt(custoUsoCents)}</p>
+              <p className="text-sm font-semibold text-[#cfc4ae]">Valor de cada {unitLabel(f.unidade)}{perda > 0 ? " (já com a perda)" : ""}</p>
+              <p className="font-display text-4xl font-black text-emerald-400">{custoCadaCents === null ? "R$ 0,00" : fmt(custoCadaCents)}</p>
               <div className="mt-3 space-y-1.5 border-t border-white/15 pt-3 text-sm">
                 <p className="flex justify-between gap-2"><span className="text-[#cfc4ae]">Custo por grama / ml / unidade</span><strong>{custoBaseCents > 0 ? fmtPreciso(custoBaseCents) : "—"}</strong></p>
                 <p className="flex justify-between gap-2"><span className="text-[#cfc4ae]">Custo total da compra</span><strong>{valorCents > 0 ? fmt(valorCents) : "—"}</strong></p>
