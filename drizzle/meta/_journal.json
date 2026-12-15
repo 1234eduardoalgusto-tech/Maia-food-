@@ -295,6 +295,13 @@
       "when": 1797158000000,
       "tag": "0042_cmv_planilha_pacote",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1797159000000,
+      "tag": "0043_cmv_estoque_separados",
+      "breakpoints": true
     }
   ]
 }

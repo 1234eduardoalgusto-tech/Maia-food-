@@ -184,7 +184,11 @@ export const items = sqliteTable("items", {
   optionsJson: text("options_json").notNull().default(""),
 });
 
-// Matéria-Prima (Editar Cardápio): insumos da loja com custo e estoque.
+// Matéria-Prima: insumos da loja. origin separa as duas listas que o
+// Eduardo nao quer misturadas: "estoque" = Meus Insumos do Estoque
+// (quantidade + ficha tecnica) e "cmv" = ingredientes da calculadora
+// de CMV (so preco/custo). Ingrediente do CMV nao aparece no Estoque
+// nem entra na ficha tecnica, e vice-versa.
 // Quantidades em milésimos da unidade (quantityMilli/stockMilli): 1500 = 1,5.
 // yieldPercent = aproveitamento: compra 1 kg, depois de limpar sobram
 // 900 g = 90%. O custo REAL da parte aproveitada é costCents / (yield/100)
@@ -192,6 +196,7 @@ export const items = sqliteTable("items", {
 export const rawMaterials = sqliteTable("raw_materials", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   storeId: integer("store_id").notNull(),
+  origin: text("origin", { enum: ["estoque", "cmv"] }).notNull().default("estoque"),
   name: text("name").notNull(),
   unit: text("unit").notNull().default("un"),
   costCents: integer("cost_cents").notNull().default(0),

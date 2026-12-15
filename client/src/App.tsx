@@ -6208,7 +6208,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   return (
     <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
       <p className="font-display text-lg font-black">Meus insumos — quantidade</p>
-      <p className="text-sm text-[var(--dim)]">Cada loja cria os seus insumos do seu jeito (pão, carne, cheddar, bacon…). Só o nome já cria; quanto tem e mínimo são opcionais. O <strong>preço de cada insumo</strong> você coloca no <strong>CMV</strong> — aqui é só quantidade.</p>
+      <p className="text-sm text-[var(--dim)]">Cada loja cria os seus insumos do seu jeito (pão, carne, cheddar, bacon…). Só o nome já cria; quanto tem e mínimo são opcionais. Aqui é só <strong>quantidade e ficha técnica</strong> — a lista do <strong>CMV</strong> é separada e não aparece aqui.</p>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setErr("Digite o nome do insumo."); return; } save.mutate(); }}>
         <div><label htmlFor="raw-name" className={labelCls}>Nome do produto / ingrediente</label><input id="raw-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pão brioche" /></div>
@@ -6281,7 +6281,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
                     );
                   })}
                 </div>
-                <p className="mt-2 text-sm text-[var(--dim)]">Aqui é só a quantidade que baixa do estoque a cada pedido. O custo desse item você vê no <strong>CMV</strong>.</p>
+                <p className="mt-2 text-sm text-[var(--dim)]">Aqui é só a quantidade que baixa do estoque a cada pedido, com os insumos do Estoque. Ingrediente do <strong>CMV</strong> fica separado e não entra na ficha.</p>
                 <button type="button" disabled={saveRecipe.isPending} className={`${btnPrimary} mt-2`} onClick={() => {
                   // quantidades já salvas e não tocadas entram no salvamento
                   const merged: Record<number, string> = {};
@@ -6309,7 +6309,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
    iFood, meta, ranking, delivery/balcão nem telas extras. */
 function CmvTab({ storeId }: { storeId: number }) {
   const qc = useQueryClient();
-  const materials = useQuery({ queryKey: ["raw-materials", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
+  const materials = useQuery({ queryKey: ["cmv-ingredients", storeId], queryFn: () => api.listRawMaterials({ storeId, origin: "cmv" }) });
   const [f, setF] = useState({ nome: "", valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" });
   const [editingId, setEditingId] = useState<number | null>(null);
   const [msg, setMsg] = useState("");
@@ -6336,8 +6336,7 @@ function CmvTab({ storeId }: { storeId: number }) {
   const fmtPreciso = (cents: number) => `R$ ${(cents / 100).toFixed(4).replace(".", ",")}`;
 
   const invalidar = () => {
-    qc.invalidateQueries({ queryKey: ["raw-materials", storeId] });
-    qc.invalidateQueries({ queryKey: ["menu", storeId] });
+    qc.invalidateQueries({ queryKey: ["cmv-ingredients", storeId] });
   };
   const adicionar = useMutation({
     mutationFn: async () => api.addCmvIngredient({
@@ -6424,6 +6423,7 @@ function CmvTab({ storeId }: { storeId: number }) {
           <h2 className="font-display text-xl font-black">Calculadora de CMV</h2>
           <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-black text-emerald-800">{editingId ? "Editando" : "Ativa"}</span>
         </div>
+        <p className="mt-1 text-sm text-[#6b6252]">Lista só do CMV, separada do Estoque: ingrediente daqui não entra no Estoque nem na ficha técnica.</p>
 
         <h3 className={`${tituloPasso} mt-4`}>1. Identificação do ingrediente</h3>
         <label htmlFor="cmv-nome" className={`${labelCls} mt-2`}>Nome do produto / ingrediente</label>
@@ -6472,7 +6472,7 @@ function CmvTab({ storeId }: { storeId: number }) {
 
       {/* Ingredientes cadastrados */}
       <section className={card}>
-        <h2 className="font-display text-lg font-black">Ingredientes</h2>
+        <h2 className="font-display text-lg font-black">Ingredientes do CMV</h2>
         {(materials.data?.materials ?? []).length === 0
           ? <p className="mt-1 text-sm text-[#6b6252]">Nenhum ingrediente ainda — calcule o primeiro na calculadora acima.</p>
           : <ul className="mt-2 divide-y divide-[var(--border)]">
