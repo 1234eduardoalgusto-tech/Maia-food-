@@ -1728,7 +1728,38 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   // So criar, sem ligar: entra na lista de insumos da loja.
   const pao = await call("addCmvIngredient", { storeId: loja.id, name: "Pão brioche", unit: "un", costCents: 180, itemId: null, quantityMilli: 0 });
   if (!pao.created || pao.linked) throw new Error(`insumo so-criar errado: ${JSON.stringify(pao)}`);
-  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo criado no CMV liga na ficha e recalcula";
+  // Desperdicio/aproveitamento: carne bruto R$ 35/kg, aproveita 90% (1 kg ->
+  // 900 g limpos) => liquido R$ 38,89/kg (R$ 0,0389/g). 150 g no lanche =
+  // 0,15 * 3500/0,90 = R$ 5,83 (sem desperdicio seriam R$ 5,25).
+  const carne = await call("addCmvIngredient", {
+    storeId: loja.id, name: "Carne", unit: "kg", costCents: 3500, yieldPercent: 90,
+    itemId: item.id, quantityMilli: 150,
+  });
+  const itemRow = carne.report.items.find((i) => i.id === item.id);
+  // Item ja tinha Insumo CMV R$ 6,00; com a carne liquida R$ 5,83 = R$ 11,83.
+  if (!itemRow || itemRow.ingredientCostCents !== 1183) throw new Error(`custo liquido com desperdicio errado: ${JSON.stringify(itemRow)}`);
+  const mats2 = await call("listRawMaterials", { storeId: loja.id });
+  const carneMat = mats2.materials.find((m) => m.name === "Carne");
+  if (!carneMat || carneMat.costCents !== 3500 || carneMat.yieldPercent !== 90 || carneMat.effectiveCostCents !== 3889) {
+    throw new Error(`bruto/aproveitamento/liquido errado: ${JSON.stringify(carneMat)}`);
+  }
+  // Ficha tecnica tambem usa o liquido: 150 g de carne = R$ 5,83.
+  const recipe = await call("getItemRecipe", { itemId: item.id, storeId: loja.id });
+  const carneIng = recipe.ingredients.find((i) => i.name === "Carne");
+  if (!carneIng || carneIng.costCents !== 583) throw new Error(`ficha sem custo liquido: ${JSON.stringify(recipe)}`);
+  // Aproveitamento invalido e recusado; sem informar = 100 (sem desperdicio).
+  await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Queijo", unit: "kg", costCents: 4000, yieldPercent: 0, itemId: null, quantityMilli: 0 });
+  await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Queijo", unit: "kg", costCents: 4000, yieldPercent: 101, itemId: null, quantityMilli: 0 });
+  const queijo = await call("saveRawMaterial", { storeId: loja.id, name: "Queijo", unit: "kg", costCents: 4000, stockMilli: null, minStockMilli: 0 });
+  const mats3 = await call("listRawMaterials", { storeId: loja.id });
+  const queijoMat = mats3.materials.find((m) => m.id === queijo.id);
+  if (!queijoMat || queijoMat.yieldPercent !== 100 || queijoMat.effectiveCostCents !== 4000) throw new Error(`padrao 100% errado: ${JSON.stringify(queijoMat)}`);
+  // Editar no Estoque sem mandar aproveitamento mantem o que estava (90).
+  await call("saveRawMaterial", { id: carneMat.id, storeId: loja.id, name: "Carne", unit: "kg", costCents: 3600, stockMilli: null, minStockMilli: 0 });
+  const mats4 = await call("listRawMaterials", { storeId: loja.id });
+  const carneMat2 = mats4.materials.find((m) => m.id === carneMat.id);
+  if (!carneMat2 || carneMat2.yieldPercent !== 90 || carneMat2.effectiveCostCents !== 4000) throw new Error(`editar sem aproveitamento resetou: ${JSON.stringify(carneMat2)}`);
+  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo no CMV liga na ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83";
 });
 
 const failed = results.filter((r) => !r.ok);

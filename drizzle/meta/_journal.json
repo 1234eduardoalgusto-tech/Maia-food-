@@ -281,6 +281,13 @@
       "when": 1797156000000,
       "tag": "0040_cmv_custo_produto",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1797157000000,
+      "tag": "0041_cmv_aproveitamento_insumo",
+      "breakpoints": true
     }
   ]
 }

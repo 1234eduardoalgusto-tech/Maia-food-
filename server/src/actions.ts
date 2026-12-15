@@ -3237,6 +3237,22 @@ const abandonedCartShape = z.object({
   recoveredAt: z.string(), createdAt: z.string(), updatedAt: z.string(),
 });
 
+// Desperdicio/aproveitamento do insumo: o custo BRUTO e o preco de compra
+// por unidade (ex.: 1 kg de carne por R$ 35). Depois de limpar, se sobram
+// 900 g, o aproveitamento e 90% e o custo LIQUIDO (real) da parte usada e
+// bruto / 0,90 = R$ 38,89/kg aproveitado (R$ 0,0389/g, nao R$ 0,035/g).
+// E o custo liquido que entra na ficha tecnica e no CMV.
+export function cleanYieldPercent(v: unknown): number {
+  const n = Math.round(Number(v ?? 100) || 100);
+  return Math.min(100, Math.max(1, n));
+}
+export function rawEffectiveCostCents(raw: { costCents: number; yieldPercent?: number | null }): number {
+  return raw.costCents / (cleanYieldPercent(raw.yieldPercent) / 100);
+}
+export function rawIngredientCostCents(quantityMilli: number, raw: { costCents: number; yieldPercent?: number | null }): number {
+  return Math.round((quantityMilli / 1000) * rawEffectiveCostCents(raw));
+}
+
 // CMV — custo do produto (Gestao): custos fixos do mes da loja rateados
 // por produto vendido + custo dos insumos da ficha tecnica de cada item.
 // CMV % = insumos / preco de venda. Custo completo = insumos + rateio.
@@ -3306,7 +3322,7 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
     const recipe = ings.filter((g) => g.itemId === i.id);
     const hasRecipe = recipe.length > 0;
     const ingredientCostCents = hasRecipe
-      ? recipe.reduce((sum, g) => sum + Math.round((g.quantityMilli / 1000) * (rawById.get(g.rawMaterialId)?.costCents ?? 0)), 0)
+      ? recipe.reduce((sum, g) => { const r = rawById.get(g.rawMaterialId); return sum + (r ? rawIngredientCostCents(g.quantityMilli, r) : 0); }, 0)
       : (i.costCents ?? null);
     const totalCostCents = ingredientCostCents === null ? null : ingredientCostCents + overhead;
     const pct = (v: number | null) => (v === null || i.priceCents <= 0 ? null : Math.round((v / i.priceCents) * 1000) / 10);
@@ -4444,11 +4460,12 @@ export const Actions = {
   }),
 
   listRawMaterials: defineAction({
-    description: "Lista a matéria-prima (insumos) da loja com custo, estoque e em quantos itens cada insumo entra (ficha técnica).",
+    description: "Lista a matéria-prima (insumos) da loja com custo bruto de compra, aproveitamento %, custo líquido (real) da parte aproveitada, estoque e em quantos itens cada insumo entra (ficha técnica).",
     request: z.object({ storeId: z.number().int().positive() }),
     response: z.object({
       materials: z.array(z.object({
         id: z.number(), name: z.string(), unit: z.string(), costCents: z.number(),
+        yieldPercent: z.number(), effectiveCostCents: z.number(),
         stockMilli: z.number().nullable(), minStockMilli: z.number(), usedInItems: z.number(),
       })),
     }),
@@ -4460,6 +4477,8 @@ export const Actions = {
       return {
         materials: rows.map((r) => ({
           id: r.id, name: r.name, unit: r.unit, costCents: r.costCents,
+          yieldPercent: cleanYieldPercent(r.yieldPercent),
+          effectiveCostCents: Math.round(rawEffectiveCostCents(r)),
           stockMilli: r.stockMilli ?? null, minStockMilli: r.minStockMilli ?? 0,
           usedInItems: new Set(ings.filter((i) => i.rawMaterialId === r.id).map((i) => i.itemId)).size,
         })),
@@ -4468,13 +4487,14 @@ export const Actions = {
   }),
 
   saveRawMaterial: defineAction({
-    description: "Cria ou edita um insumo de matéria-prima: nome, unidade, custo por unidade, estoque (vazio = sem controle) e estoque mínimo.",
+    description: "Cria ou edita um insumo de matéria-prima: nome, unidade, custo bruto de compra por unidade, aproveitamento % (compra 1 kg e aproveita 900 g = 90; vazio mantem o atual), estoque (vazio = sem controle) e estoque mínimo. O custo líquido usado na ficha/CMV é bruto dividido pelo aproveitamento.",
     request: z.object({
       id: z.number().int().positive().nullable().default(null),
       storeId: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
       unit: z.string().trim().min(1).max(10).default("un"),
       costCents: z.number().int().min(0).max(100_000_00).default(0),
+      yieldPercent: z.number().int().min(1).max(100).nullable().default(null),
       stockMilli: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
       minStockMilli: z.number().int().min(0).max(1_000_000_000).default(0),
     }),
@@ -4486,11 +4506,13 @@ export const Actions = {
       if (args.id) {
         const [old] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.id));
         if (!old || old.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
-        await db.update(schema.rawMaterials).set(fields).where(eq(schema.rawMaterials.id, args.id));
+        await db.update(schema.rawMaterials)
+          .set({ ...fields, yieldPercent: args.yieldPercent === null ? cleanYieldPercent(old.yieldPercent) : cleanYieldPercent(args.yieldPercent) })
+          .where(eq(schema.rawMaterials.id, args.id));
         ctx.invalidateQueries();
         return { id: args.id };
       }
-      const [row] = await db.insert(schema.rawMaterials).values({ storeId: args.storeId, ...fields }).returning();
+      const [row] = await db.insert(schema.rawMaterials).values({ storeId: args.storeId, ...fields, yieldPercent: cleanYieldPercent(args.yieldPercent) }).returning();
       if (!row) throw new Error("Não foi possível criar o insumo.");
       ctx.invalidateQueries();
       return { id: row.id };
@@ -4528,7 +4550,7 @@ export const Actions = {
       const ingredients = ings.flatMap((ing) => {
         const raw = raws.find((r) => r.id === ing.rawMaterialId);
         if (!raw) return [];
-        return [{ rawMaterialId: raw.id, name: raw.name, unit: raw.unit, quantityMilli: ing.quantityMilli, costCents: Math.round((ing.quantityMilli / 1000) * raw.costCents) }];
+        return [{ rawMaterialId: raw.id, name: raw.name, unit: raw.unit, quantityMilli: ing.quantityMilli, costCents: rawIngredientCostCents(ing.quantityMilli, raw) }];
       });
       return { ingredients, totalCostCents: ingredients.reduce((s, i) => s + i.costCents, 0) };
     },
@@ -4556,7 +4578,7 @@ export const Actions = {
         if (!raw) throw new Error("Um insumo da ficha técnica não existe nesta loja.");
         if (seen.has(ing.rawMaterialId)) throw new Error(`O insumo ${raw.name} está repetido na ficha técnica.`);
         seen.add(ing.rawMaterialId);
-        totalCostCents += Math.round((ing.quantityMilli / 1000) * raw.costCents);
+        totalCostCents += rawIngredientCostCents(ing.quantityMilli, raw);
       }
       await db.delete(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, args.itemId));
       for (const ing of args.ingredients) {
@@ -4596,12 +4618,13 @@ export const Actions = {
   }),
 
   addCmvIngredient: defineAction({
-    description: "Cria um insumo direto na tela do CMV (nome, unidade e custo por unidade — cada lojista cria os seus: cheddar, bacon, pao...) e, se um produto e a quantidade por produto forem informados, ja liga o insumo na ficha tecnica desse item e recalcula o CMV. Insumo com o mesmo nome e reaproveitado (atualiza custo/unidade, sem duplicar).",
+    description: "Cria um insumo direto na tela do CMV (nome, unidade, custo bruto de compra por unidade e aproveitamento % do desperdicio — compra 1 kg e aproveita 900 g = 90, custo liquido = bruto/aproveitamento; cada lojista cria os seus: cheddar, bacon, pao...) e, se um produto e a quantidade por produto forem informados, ja liga o insumo na ficha tecnica desse item e recalcula o CMV com o custo liquido. Insumo com o mesmo nome e reaproveitado (atualiza custo/unidade/aproveitamento, sem duplicar).",
     request: z.object({
       storeId: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
       unit: z.string().trim().min(1).max(10).default("un"),
       costCents: z.number().int().min(0).max(100_000_00),
+      yieldPercent: z.number().int().min(1).max(100).default(100),
       itemId: z.number().int().positive().nullable().default(null),
       quantityMilli: z.number().int().min(0).max(1_000_000_000).default(0),
     }),
@@ -4625,12 +4648,12 @@ export const Actions = {
       let rawId: number;
       if (existing) {
         await db.update(schema.rawMaterials)
-          .set({ name: args.name, unit: args.unit, costCents: args.costCents })
+          .set({ name: args.name, unit: args.unit, costCents: args.costCents, yieldPercent: cleanYieldPercent(args.yieldPercent) })
           .where(eq(schema.rawMaterials.id, existing.id));
         rawId = existing.id;
       } else {
         const [row] = await db.insert(schema.rawMaterials)
-          .values({ storeId: args.storeId, name: args.name, unit: args.unit, costCents: args.costCents, stockMilli: null, minStockMilli: 0 })
+          .values({ storeId: args.storeId, name: args.name, unit: args.unit, costCents: args.costCents, yieldPercent: cleanYieldPercent(args.yieldPercent), stockMilli: null, minStockMilli: 0 })
           .returning();
         if (!row) throw new Error("Não foi possível criar o insumo.");
         rawId = row.id;
@@ -4646,7 +4669,7 @@ export const Actions = {
         // Recalcula o custo do item a partir da ficha inteira (lucratividade).
         const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, item.id));
         const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
-        const total = ings.reduce((sum, g) => sum + Math.round((g.quantityMilli / 1000) * (raws.find((r) => r.id === g.rawMaterialId)?.costCents ?? 0)), 0);
+        const total = ings.reduce((sum, g) => { const r = raws.find((x) => x.id === g.rawMaterialId); return sum + (r ? rawIngredientCostCents(g.quantityMilli, r) : 0); }, 0);
         await db.update(schema.items).set({ costCents: total }).where(eq(schema.items.id, item.id));
         linked = true;
       }
@@ -8333,7 +8356,7 @@ export const Actions = {
       itemAudit: z.array(z.object({ id: z.number(), action: z.string(), detail: z.string(), createdAt: z.string() })),
       paymentAudit: z.array(z.object({ id: z.number(), action: z.string(), detail: z.string(), createdAt: z.string() })),
       rawMaterialsReport: z.object({
-        materials: z.array(z.object({ id: z.number(), name: z.string(), unit: z.string(), costCents: z.number(), stockMilli: z.number().nullable(), minStockMilli: z.number(), lowStock: z.boolean(), stockValueCents: z.number(), usedInItems: z.number(), consumedMilli: z.number(), consumedCostCents: z.number() })),
+        materials: z.array(z.object({ id: z.number(), name: z.string(), unit: z.string(), costCents: z.number(), yieldPercent: z.number(), effectiveCostCents: z.number(), stockMilli: z.number().nullable(), minStockMilli: z.number(), lowStock: z.boolean(), stockValueCents: z.number(), usedInItems: z.number(), consumedMilli: z.number(), consumedCostCents: z.number() })),
         stockValueCents: z.number(), consumedCostCents: z.number(),
       }),
     }),
@@ -8469,11 +8492,12 @@ export const Actions = {
         const consumedMilli = ings.reduce((s, i) => s + i.quantityMilli * (qtyByItem.get(i.itemId) ?? 0), 0);
         return {
           id: m.id, name: m.name, unit: m.unit, costCents: m.costCents,
+          yieldPercent: cleanYieldPercent(m.yieldPercent), effectiveCostCents: Math.round(rawEffectiveCostCents(m)),
           stockMilli: m.stockMilli ?? null, minStockMilli: m.minStockMilli ?? 0,
           lowStock: m.stockMilli !== null && m.stockMilli !== undefined && m.stockMilli <= (m.minStockMilli ?? 0),
           stockValueCents: m.stockMilli ? Math.round((m.stockMilli / 1000) * m.costCents) : 0,
           usedInItems: new Set(ings.map((i) => i.itemId)).size,
-          consumedMilli, consumedCostCents: Math.round((consumedMilli / 1000) * m.costCents),
+          consumedMilli, consumedCostCents: rawIngredientCostCents(consumedMilli, m), // consumo pelo custo liquido (com desperdicio)
         };
       }).sort((a, b) => b.consumedCostCents - a.consumedCostCents);
       return {

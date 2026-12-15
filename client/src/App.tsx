@@ -6160,6 +6160,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   const [name, setName] = useState("");
   const [unit, setUnit] = useState("un");
   const [cost, setCost] = useState("");
+  const [yieldPct, setYieldPct] = useState("100");
   const [stock, setStock] = useState("");
   const [minStock, setMinStock] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -6175,10 +6176,11 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
     mutationFn: async () => api.saveRawMaterial({
       id: editingId, storeId, name: name.trim(), unit: unit.trim() || "un",
       costCents: parseBRL(cost) ?? 0,
+      yieldPercent: Math.min(100, Math.max(1, Math.round(Number(yieldPct.replace(",", ".")) || 100))),
       stockMilli: stock.trim() === "" ? null : parseQty(stock),
       minStockMilli: parseQty(minStock) ?? 0,
     }),
-    onSuccess: () => { setName(""); setCost(""); setStock(""); setMinStock(""); setEditingId(null); setErr(""); invalidate(); },
+    onSuccess: () => { setName(""); setCost(""); setYieldPct("100"); setStock(""); setMinStock(""); setEditingId(null); setErr(""); invalidate(); },
     onError: onErr,
   });
   const remove = useMutation({
@@ -6203,7 +6205,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   });
   const materials = list.data?.materials ?? [];
   const allItems = menu.categories.flatMap((c) => c.items).filter((i) => !i.deleted);
-  const recipeCost = materials.reduce((sum, m) => sum + Math.round(((parseQty(recipeQty[m.id] ?? "") ?? 0) / 1000) * m.costCents), 0);
+  const recipeCost = materials.reduce((sum, m) => sum + Math.round(((parseQty(recipeQty[m.id] ?? "") ?? 0) / 1000) * (m.effectiveCostCents ?? m.costCents)), 0); // custo liquido (com desperdicio)
   return (
     <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
       <p className="font-display text-lg font-black">Meus insumos</p>
@@ -6218,10 +6220,12 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
           </select>
         </div>
         <div><label htmlFor="raw-min" className={labelCls}>Avisar quando chegar em (opcional)</label><input id="raw-min" className={inputCls} value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="Ex.: 20" inputMode="decimal" /></div>
-        <div><label htmlFor="raw-cost" className={labelCls}>Custo por unidade R$ (opcional)</label><input id="raw-cost" className={inputCls} value={cost} onChange={(e) => setCost(e.target.value)} placeholder="Ex.: 4,50 — p/ calcular custo do lanche" inputMode="decimal" /></div>
+        <div><label htmlFor="raw-cost" className={labelCls}>Custo bruto de compra por unidade R$ (opcional)</label><input id="raw-cost" className={inputCls} value={cost} onChange={(e) => setCost(e.target.value)} placeholder="Ex.: 35,00 o kg — p/ calcular custo do lanche" inputMode="decimal" /></div>
+        <div><label htmlFor="raw-yield" className={labelCls}>Aproveitamento % (desperdício)</label><input id="raw-yield" className={inputCls} value={yieldPct} onChange={(e) => setYieldPct(e.target.value)} placeholder="Ex.: 90 — comprou 1 kg, sobraram 900 g" inputMode="decimal" />
+          <p className="mt-1 text-xs text-[var(--dim)]">Custo líquido (real) = bruto ÷ aproveitamento. Sem desperdício, deixe 100.</p></div>
         <div className="flex items-end gap-2">
           <button type="submit" disabled={save.isPending} className={`${btnPrimary} flex-1 justify-center py-3 text-base`}><Plus size={18} /> {editingId ? "Salvar insumo" : "Criar insumo"}</button>
-          {editingId && <button type="button" className={btnGhost} onClick={() => { setEditingId(null); setName(""); setCost(""); setStock(""); setMinStock(""); }}>Cancelar</button>}
+          {editingId && <button type="button" className={btnGhost} onClick={() => { setEditingId(null); setName(""); setCost(""); setYieldPct("100"); setStock(""); setMinStock(""); }}>Cancelar</button>}
         </div>
       </form>
       {list.isLoading ? <p className="mt-3 text-sm text-[var(--dim)]">Carregando insumos…</p> : materials.length === 0 ? (
@@ -6235,13 +6239,13 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{m.name}{low ? " ⚠️" : ""}</p>
                   <p className="text-sm text-[var(--dim)]">
-                    {fmt(m.costCents)}/{m.unit}
+                    bruto {fmt(m.costCents)}/{m.unit}{m.yieldPercent < 100 ? ` · aproveita ${m.yieldPercent}% · líquido ${fmt(m.effectiveCostCents)}/${m.unit}` : ""}
                     {m.stockMilli !== null ? ` · estoque ${(m.stockMilli / 1000).toString().replace(".", ",")} ${m.unit}` : " · sem controle de estoque"}
                     {m.minStockMilli > 0 ? ` · mínimo ${(m.minStockMilli / 1000).toString().replace(".", ",")}` : ""}
                     {` · entra em ${m.usedInItems} ${m.usedInItems === 1 ? "item" : "itens"}`}
                   </p>
                 </div>
-                <button type="button" aria-label={`Editar insumo ${m.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]" onClick={() => { setEditingId(m.id); setName(m.name); setUnit(m.unit); setCost((m.costCents / 100).toFixed(2).replace(".", ",")); setStock(m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ",")); setMinStock(m.minStockMilli ? String(m.minStockMilli / 1000).replace(".", ",") : ""); }}>
+                <button type="button" aria-label={`Editar insumo ${m.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]" onClick={() => { setEditingId(m.id); setName(m.name); setUnit(m.unit); setCost((m.costCents / 100).toFixed(2).replace(".", ",")); setYieldPct(String(m.yieldPercent ?? 100)); setStock(m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ",")); setMinStock(m.minStockMilli ? String(m.minStockMilli / 1000).replace(".", ",") : ""); }}>
                   <Pencil size={16} />
                 </button>
                 <button type="button" aria-label={`Excluir insumo ${m.name}`} disabled={remove.isPending} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)] disabled:opacity-50" onClick={() => remove.mutate(m.id)}>
@@ -6314,7 +6318,7 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
   const [busca, setBusca] = useState("");
   const [msg, setMsg] = useState("");
   const [erro, setErro] = useState("");
-  const [insumo, setInsumo] = useState({ nome: "", unidade: "un", custo: "", itemId: "", quantidade: "" });
+  const [insumo, setInsumo] = useState({ nome: "", unidade: "un", custo: "", aproveitamento: "100", itemId: "", quantidade: "" });
   const [insumoMsg, setInsumoMsg] = useState("");
   const [insumoErro, setInsumoErro] = useState("");
   const materials = useQuery({ queryKey: ["raw-materials", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
@@ -6351,6 +6355,7 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
       name: insumo.nome.trim(),
       unit: insumo.unidade,
       costCents: parseBRL(insumo.custo) ?? 0,
+      yieldPercent: Math.min(100, Math.max(1, Math.round(Number(insumo.aproveitamento.replace(",", ".")) || 100))),
       itemId: insumo.itemId ? Number(insumo.itemId) : null,
       quantityMilli: Math.round((Number(insumo.quantidade.replace(",", ".")) || 0) * 1000),
     }),
@@ -6363,13 +6368,15 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
       setInsumoMsg(r.linked && itemNome
         ? `${insumo.nome.trim()} ${r.created ? "criado" : "atualizado"} e ligado no ${itemNome} — o CMV dele já recalculou aqui embaixo.`
         : `${insumo.nome.trim()} ${r.created ? "criado" : "atualizado"}! Para entrar no cálculo, escolha um produto e a quantidade.`);
-      setInsumo({ nome: "", unidade: insumo.unidade, custo: "", itemId: insumo.itemId, quantidade: "" });
+      setInsumo({ nome: "", unidade: insumo.unidade, custo: "", aproveitamento: "100", itemId: insumo.itemId, quantidade: "" });
     },
     onError: (e) => { setInsumoMsg(""); setInsumoErro(e instanceof Error ? e.message : "Não foi possível criar o insumo. Tente de novo."); },
   });
   const submitInsumo = () => {
     if (!insumo.nome.trim()) { setInsumoErro("Digite o nome do insumo (ex.: Cheddar)."); return; }
-    if (parseBRL(insumo.custo) === null) { setInsumoErro("Coloque o custo desse insumo (ex.: 2,50)."); return; }
+    if (parseBRL(insumo.custo) === null) { setInsumoErro("Coloque o custo bruto de compra desse insumo (ex.: 35,00 o kg)."); return; }
+    const aprov = Number(insumo.aproveitamento.replace(",", "."));
+    if (!(aprov >= 1 && aprov <= 100)) { setInsumoErro("Aproveitamento vai de 1 a 100%: compra 1 kg e sobram 900 g depois de limpar = 90%. Sem desperdício, deixe 100."); return; }
     if (insumo.itemId && !(Number(insumo.quantidade.replace(",", ".")) > 0)) { setInsumoErro("Diga quanto desse insumo entra em 1 produto (ex.: 1 ou 0,05)."); return; }
     if (!insumo.itemId && Number(insumo.quantidade.replace(",", ".")) > 0) { setInsumoErro("Escolha o produto onde esse insumo entra."); return; }
     addInsumo.mutate();
@@ -6409,7 +6416,11 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
           {field("outros", "Outros custos", "Internet, etc.")}
         </div>
         <h3 className="mt-6 font-display text-base font-black">2) Meus insumos — crie os seus</h3>
-        <p className="mt-1 text-sm text-[#5c6b62]">Cada loja cria os insumos dela: <strong>cheddar, bacon, pão, barbecue, molho…</strong> do seu jeito. Coloque o nome, o custo e quanto entra em 1 produto — ele já entra na ficha técnica e no cálculo do CMV aqui embaixo.</p>
+        <p className="mt-1 text-sm text-[#5c6b62]">Cada loja cria os insumos dela: <strong>cheddar, bacon, pão, barbecue, molho…</strong> do seu jeito. Coloque o nome, o <strong>custo bruto</strong> (preço que você paga na compra) e quanto entra em 1 produto — ele já entra na ficha técnica e no cálculo do CMV aqui embaixo.</p>
+        <div className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm text-amber-950">
+          <p><strong>Cuidado com o desperdício:</strong> comprou <strong>1 kg de carne por R$ 35,00</strong> (custo bruto) e, depois de limpar, sobraram <strong>900 g</strong>? O aproveitamento é <strong>90%</strong> e o <strong>custo líquido</strong> da carne que você realmente usa é R$ 35,00 ÷ 0,90 = <strong>R$ 38,89/kg</strong> — ou seja, <strong>R$ 0,0389 por grama</strong>, e não R$ 0,035. É esse custo líquido que entra no CMV.</p>
+          <p className="mt-1.5">Exemplo ilustrativo de um lanche (valores de exemplo — coloque os da sua loja): carne 150 g = R$ 5,25 · queijo 40 g = R$ 1,60 · bacon 30 g = R$ 0,75 · cebola 20 g = R$ 0,28.</p>
+        </div>
         <div className="mt-3 grid grid-cols-2 gap-3">
           <div>
             <label htmlFor="cmv-insumo-nome" className={labelCls}>Nome do insumo *</label>
@@ -6417,8 +6428,8 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
               onChange={(e) => { setInsumo({ ...insumo, nome: e.target.value }); setInsumoMsg(""); }} />
           </div>
           <div>
-            <label htmlFor="cmv-insumo-custo" className={labelCls}>Custo por unidade (R$) *</label>
-            <input id="cmv-insumo-custo" aria-label="Custo do insumo por unidade" className={inputCls} value={insumo.custo} inputMode="decimal" placeholder="Ex.: 2,50"
+            <label htmlFor="cmv-insumo-custo" className={labelCls}>Custo bruto de compra por unidade (R$) *</label>
+            <input id="cmv-insumo-custo" aria-label="Custo do insumo por unidade" className={inputCls} value={insumo.custo} inputMode="decimal" placeholder="Ex.: 35,00 o kg"
               onChange={(e) => { setInsumo({ ...insumo, custo: e.target.value }); setInsumoMsg(""); }} />
           </div>
           <div>
@@ -6427,6 +6438,12 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
               onChange={(e) => setInsumo({ ...insumo, unidade: e.target.value })}>
               {[["un", "unidade (un)"], ["kg", "quilo (kg)"], ["g", "grama (g)"], ["L", "litro (L)"], ["ml", "ml"], ["pct", "pacote (pct)"]].map(([u, rotulo]) => (<option key={u} value={u}>{rotulo}</option>))}
             </select>
+          </div>
+          <div>
+            <label htmlFor="cmv-insumo-aproveitamento" className={labelCls}>Aproveitamento (%)</label>
+            <input id="cmv-insumo-aproveitamento" aria-label="Aproveitamento do insumo em porcentagem" className={inputCls} value={insumo.aproveitamento} inputMode="decimal" placeholder="Ex.: 90"
+              onChange={(e) => { setInsumo({ ...insumo, aproveitamento: e.target.value }); setInsumoMsg(""); }} />
+            <p className="mt-1 text-xs text-[#5c6b62]">Quanto sobra depois de limpar/preparar: comprou 1 kg e sobraram 900 g = 90. Sem desperdício, deixe 100.</p>
           </div>
           <div>
             <label htmlFor="cmv-insumo-item" className={labelCls}>Entra em qual produto?</label>
@@ -6448,9 +6465,22 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
             </button>
           </div>
         </div>
-        {(parseBRL(insumo.custo) ?? 0) > 0 && Number(insumo.quantidade.replace(",", ".")) > 0 && (
-          <p className="mt-3 rounded-xl bg-[#f7f7f4] px-3 py-2.5 text-sm">Esse insumo custa <strong>{fmt(Math.round((Number(insumo.quantidade.replace(",", ".")) || 0) * (parseBRL(insumo.custo) ?? 0)))}</strong> em cada produto.</p>
-        )}
+        {(parseBRL(insumo.custo) ?? 0) > 0 && (() => {
+          const bruto = parseBRL(insumo.custo) ?? 0;
+          const aprov = Math.min(100, Math.max(1, Number(insumo.aproveitamento.replace(",", ".")) || 100));
+          const liquido = bruto / (aprov / 100);
+          const qtd = Number(insumo.quantidade.replace(",", ".")) || 0;
+          const porGrama = insumo.unidade === "kg" ? ` (${(liquido / 100000).toFixed(4).replace(".", ",")} por grama)` : insumo.unidade === "L" ? ` (${(liquido / 100000).toFixed(4).replace(".", ",")} por ml)` : "";
+          return (
+            <p className="mt-3 rounded-xl bg-[#f7f7f4] px-3 py-2.5 text-sm">
+              Custo <strong>bruto</strong> (compra): <strong>{fmt(bruto)}/{insumo.unidade}</strong>
+              {aprov < 100
+                ? <> · aproveitando <strong>{String(aprov).replace(".", ",")}%</strong>, o custo <strong>líquido</strong> (real, da parte usada) é <strong>{fmt(Math.round(liquido))}/{insumo.unidade}</strong>{porGrama}.</>
+                : <> · sem desperdício, o custo líquido é o mesmo.</>}
+              {qtd > 0 && <> Em cada produto esse insumo custa <strong>{fmt(Math.round(qtd * liquido))}</strong>.</>}
+            </p>
+          );
+        })()}
         {insumoErro && <p role="alert" className="mt-3 text-sm font-semibold text-red-600">{insumoErro}</p>}
         {insumoMsg && <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{insumoMsg}</p>}
         {(materials.data?.materials.length ?? 0) > 0 ? (
@@ -6459,10 +6489,10 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
               <li key={m.id} className="flex flex-wrap items-center gap-2 py-2.5">
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-semibold">{m.name}</p>
-                  <p className="text-sm text-[#5c6b62]">{fmt(m.costCents)}/{m.unit} · entra em {m.usedInItems} {m.usedInItems === 1 ? "produto" : "produtos"}</p>
+                  <p className="text-sm text-[#5c6b62]">bruto {fmt(m.costCents)}/{m.unit}{m.yieldPercent < 100 ? ` · aproveita ${m.yieldPercent}% · líquido ${fmt(m.effectiveCostCents)}/${m.unit}` : ""} · entra em {m.usedInItems} {m.usedInItems === 1 ? "produto" : "produtos"}</p>
                 </div>
                 <button type="button" className="rounded-lg border border-[#e7e7e0] px-3 py-2 text-sm font-bold"
-                  onClick={() => { setInsumo({ nome: m.name, unidade: m.unit, custo: (m.costCents / 100).toFixed(2).replace(".", ","), itemId: insumo.itemId, quantidade: insumo.quantidade }); setInsumoMsg(""); }}>
+                  onClick={() => { setInsumo({ nome: m.name, unidade: m.unit, custo: (m.costCents / 100).toFixed(2).replace(".", ","), aproveitamento: String(m.yieldPercent ?? 100), itemId: insumo.itemId, quantidade: insumo.quantidade }); setInsumoMsg(""); }}>
                   Editar / ligar em produto
                 </button>
               </li>

@@ -186,12 +186,16 @@ export const items = sqliteTable("items", {
 
 // Matéria-Prima (Editar Cardápio): insumos da loja com custo e estoque.
 // Quantidades em milésimos da unidade (quantityMilli/stockMilli): 1500 = 1,5.
+// yieldPercent = aproveitamento: compra 1 kg, depois de limpar sobram
+// 900 g = 90%. O custo REAL da parte aproveitada é costCents / (yield/100)
+// (ver rawEffectiveCostCents em actions.ts). 100 = sem desperdício.
 export const rawMaterials = sqliteTable("raw_materials", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   storeId: integer("store_id").notNull(),
   name: text("name").notNull(),
   unit: text("unit").notNull().default("un"),
   costCents: integer("cost_cents").notNull().default(0),
+  yieldPercent: integer("yield_percent").notNull().default(100),
   stockMilli: integer("stock_milli"),
   minStockMilli: integer("min_stock_milli").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
