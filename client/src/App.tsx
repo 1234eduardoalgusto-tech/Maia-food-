@@ -3195,8 +3195,12 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
   ];
   const norm = (t: string) => t.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   const q = norm(busca.trim());
-  const visibleGroups = groups.map((g) => ({ ...g, buttons: g.buttons.filter((b) => canAccessScreen(access, b.key) && (!q || norm(b.label).includes(q) || norm(g.title).includes(q))) })).filter((g) => g.buttons.length > 0);
-  const totalVisible = visibleGroups.reduce((s, g) => s + g.buttons.length, 0);
+  // Grade única, sem títulos de grupo (Eduardo, 2026-12-15): todos os
+  // botões juntos na mesma janela, na mesma ordem e cores de antes.
+  // O título do grupo continua só por dentro, para a busca achar
+  // "gestão"/"marketing" mesmo sem o nome na tela.
+  const visibleButtons = groups.flatMap((g) => g.buttons.filter((b) => canAccessScreen(access, b.key) && (!q || norm(b.label).includes(q) || norm(g.title).includes(q))));
+  const totalVisible = visibleButtons.length;
 
   const shareText = storeShareText(store.name, store.slug);
   const doCopyLink = async () => {
@@ -3378,22 +3382,15 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
         <button type="submit" aria-label="Buscar" className="flex w-12 items-center justify-center rounded-xl bg-[#2c3e50] text-white"><Search size={21} /></button>
       </form>
 
-      {/* Grade colorida — cada grupo no seu cantinho, igual ao print */}
+      {/* Grade colorida única — todos os botões juntos, sem títulos */}
       {totalVisible === 0 && <p className="rounded-2xl border border-dashed border-[#d8d8d2] p-5 text-center text-[#5c6b62]">Nenhuma funcionalidade encontrada para “{busca}”. Limpe a busca para ver tudo de novo.</p>}
-      <div className="grid grid-cols-2 items-start gap-3 lg:block lg:space-y-2.5 lg:rounded-xl lg:border lg:border-[#e7e7e0] lg:bg-white lg:px-4 lg:py-3">
-        {visibleGroups.map((group) => (
-          <div key={group.title + group.desktopTitle} className="rounded-2xl border border-[#e7e7e0] bg-white p-2.5 lg:flex lg:items-center lg:gap-3 lg:rounded-none lg:border-0 lg:p-0">
-            <h3 className="px-1 pb-2 font-display text-lg font-black leading-tight text-[#14201b] lg:w-36 lg:shrink-0 lg:pb-0 lg:text-sm"><span className="lg:hidden">{group.title}</span><span className="hidden lg:inline">{group.desktopTitle}</span></h3>
-            <div className="flex flex-col gap-2 lg:flex-row lg:flex-wrap lg:gap-1.5">
-              {group.buttons.map((b) => (
-                <button key={b.key + b.label} type="button" onClick={() => onNavigate(b.key)} style={{ backgroundColor: b.bg, color: b.text ?? "#ffffff" }} className={`relative min-h-[64px] w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left shadow-sm lg:min-h-9 lg:w-auto lg:rounded-md lg:px-3 lg:py-1.5 ${b.desktopOnly ? "hidden lg:flex" : "flex"}`}>
-                  <span className="shrink-0 lg:scale-75">{b.icon}</span>
-                  <span className="min-w-0 flex-1 text-center font-display text-[15px] font-bold leading-tight lg:flex-none lg:text-sm">{b.label}</span>
-                  {b.badge && <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-[#d92323] px-1.5 text-xs font-black text-white ring-2 ring-white">{b.badge}</span>}
-                </button>
-              ))}
-            </div>
-          </div>
+      <div className="grid grid-cols-2 items-stretch gap-2 rounded-2xl border border-[#e7e7e0] bg-white p-2.5 lg:flex lg:flex-wrap lg:gap-1.5 lg:rounded-xl lg:px-4 lg:py-3">
+        {visibleButtons.map((b) => (
+          <button key={b.key + b.label} type="button" onClick={() => onNavigate(b.key)} style={{ backgroundColor: b.bg, color: b.text ?? "#ffffff" }} className={`relative min-h-[64px] w-full items-center gap-2 rounded-xl px-2.5 py-2.5 text-left shadow-sm lg:min-h-9 lg:w-auto lg:rounded-md lg:px-3 lg:py-1.5 ${b.desktopOnly ? "hidden lg:flex" : "flex"}`}>
+            <span className="shrink-0 lg:scale-75">{b.icon}</span>
+            <span className="min-w-0 flex-1 text-center font-display text-[15px] font-bold leading-tight lg:flex-none lg:text-sm">{b.label}</span>
+            {b.badge && <span className="absolute -right-1 -top-1 flex h-6 min-w-6 items-center justify-center rounded-full bg-[#d92323] px-1.5 text-xs font-black text-white ring-2 ring-white">{b.badge}</span>}
+          </button>
         ))}
       </div>
 
