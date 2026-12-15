@@ -288,6 +288,13 @@
       "when": 1797157000000,
       "tag": "0041_cmv_aproveitamento_insumo",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1797158000000,
+      "tag": "0042_cmv_planilha_pacote",
+      "breakpoints": true
     }
   ]
 }

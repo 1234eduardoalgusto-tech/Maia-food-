@@ -1759,7 +1759,45 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   const mats4 = await call("listRawMaterials", { storeId: loja.id });
   const carneMat2 = mats4.materials.find((m) => m.id === carneMat.id);
   if (!carneMat2 || carneMat2.yieldPercent !== 90 || carneMat2.effectiveCostCents !== 4000) throw new Error(`editar sem aproveitamento resetou: ${JSON.stringify(carneMat2)}`);
-  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo no CMV liga na ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83";
+  // Planilha do pacote: cheddar R$ 72,00 com 120 fatias = R$ 0,60/fatia;
+  // usando 2 fatias no produto, custo final da linha = R$ 1,20 e o pacote
+  // rende 60 produtos.
+  const cheddarPkg = await call("addCmvIngredient", {
+    storeId: loja.id, name: "Cheddar", unit: "fatia", costCents: 60,
+    packageCents: 7200, packageQuantityMilli: 120000,
+    itemId: semCusto.id, quantityMilli: 2000,
+  });
+  const semPkgRow = cheddarPkg.report.items.find((i) => i.id === semCusto.id);
+  const cheddarLine = semPkgRow?.ingredients.find((g) => g.name === "Cheddar");
+  if (!semPkgRow || semPkgRow.ingredientCostCents !== 120 || !cheddarLine
+    || cheddarLine.packageCents !== 7200 || cheddarLine.packageQuantityMilli !== 120000
+    || cheddarLine.unitCostCents !== 60 || cheddarLine.costCents !== 120
+    || cheddarLine.servingsPerPackage !== 60) {
+    throw new Error(`planilha cheddar 120 fatias errada: ${JSON.stringify(semPkgRow)}`);
+  }
+  // Carne pelo pacote: R$ 35,00 o pacote de 1 kg, 90 g por hamburguer,
+  // aproveitamento 90% => 0,09 * 3500/0,90 = R$ 3,50; rende 10 hamburgueres
+  // (900 g aproveitados / 90 g).
+  const carnePkg = await call("addCmvIngredient", {
+    storeId: loja.id, name: "Carne", unit: "kg", costCents: 3500, yieldPercent: 90,
+    packageCents: 3500, packageQuantityMilli: 1000,
+    itemId: item.id, quantityMilli: 90,
+  });
+  const itemPkgRow = carnePkg.report.items.find((i) => i.id === item.id);
+  const carneLine = itemPkgRow?.ingredients.find((g) => g.name === "Carne");
+  if (!itemPkgRow || itemPkgRow.ingredientCostCents !== 950 || !carneLine
+    || carneLine.costCents !== 350 || carneLine.servingsPerPackage !== 10) {
+    throw new Error(`planilha carne 90g errada: ${JSON.stringify(itemPkgRow)}`);
+  }
+  const mats5 = await call("listRawMaterials", { storeId: loja.id });
+  const cheddarMat = mats5.materials.find((m) => m.name === "Cheddar");
+  if (!cheddarMat || cheddarMat.packageCents !== 7200 || cheddarMat.packageQuantityMilli !== 120000 || cheddarMat.unitCostCents !== 60) {
+    throw new Error(`pacote nao persistiu na lista: ${JSON.stringify(cheddarMat)}`);
+  }
+  // Pacote incompleto (valor sem quantidade, ou quantidade sem valor) recusa.
+  await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Bacon", unit: "kg", costCents: 0, packageCents: 4000, packageQuantityMilli: 0, itemId: null, quantityMilli: 0 });
+  await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Bacon", unit: "kg", costCents: 0, packageCents: 0, packageQuantityMilli: 1000, itemId: null, quantityMilli: 0 });
+  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo no CMV liga na ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10";
 });
 
 const failed = results.filter((r) => !r.ok);

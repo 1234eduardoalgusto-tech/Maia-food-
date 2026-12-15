@@ -196,6 +196,12 @@ export const rawMaterials = sqliteTable("raw_materials", {
   unit: text("unit").notNull().default("un"),
   costCents: integer("cost_cents").notNull().default(0),
   yieldPercent: integer("yield_percent").notNull().default(100),
+  // Planilha do pacote (CMV): valor pago no pacote e quanto ele traz
+  // (milésimos da unidade: cheddar 120 fatias = 120000; carne 1 kg = 1000).
+  // Custo por unidade = packageCents / (packageQuantityMilli/1000), exato,
+  // sem o lojista precisar dividir na mão. 0 = insumo antigo, usa costCents.
+  packageCents: integer("package_cents").notNull().default(0),
+  packageQuantityMilli: integer("package_quantity_milli").notNull().default(0),
   stockMilli: integer("stock_milli"),
   minStockMilli: integer("min_stock_milli").notNull().default(0),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),

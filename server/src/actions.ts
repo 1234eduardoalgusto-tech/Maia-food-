@@ -3246,10 +3246,19 @@ export function cleanYieldPercent(v: unknown): number {
   const n = Math.round(Number(v ?? 100) || 100);
   return Math.min(100, Math.max(1, n));
 }
-export function rawEffectiveCostCents(raw: { costCents: number; yieldPercent?: number | null }): number {
-  return raw.costCents / (cleanYieldPercent(raw.yieldPercent) / 100);
+export type RawCost = { costCents: number; yieldPercent?: number | null; packageCents?: number | null; packageQuantityMilli?: number | null };
+// Custo bruto por unidade: se o lojista cadastrou o PACOTE (valor + quanto
+// vem, ex.: cheddar R$ 72,00 com 120 fatias), o sistema divide: 72/120 =
+// R$ 0,60/fatia. Sem pacote, vale o custo por unidade digitado (costCents).
+export function rawUnitCostCents(raw: RawCost): number {
+  const qty = Number(raw.packageQuantityMilli) || 0;
+  const cents = Number(raw.packageCents) || 0;
+  return qty > 0 && cents > 0 ? cents / (qty / 1000) : raw.costCents;
 }
-export function rawIngredientCostCents(quantityMilli: number, raw: { costCents: number; yieldPercent?: number | null }): number {
+export function rawEffectiveCostCents(raw: RawCost): number {
+  return rawUnitCostCents(raw) / (cleanYieldPercent(raw.yieldPercent) / 100);
+}
+export function rawIngredientCostCents(quantityMilli: number, raw: RawCost): number {
   return Math.round((quantityMilli / 1000) * rawEffectiveCostCents(raw));
 }
 
@@ -3309,6 +3318,13 @@ const cmvItemShape = z.object({
   cmvPercent: z.number().nullable(), totalPercent: z.number().nullable(),
   profitCents: z.number().nullable(), suggestedPriceCents: z.number().nullable(),
   suggestedIfoodPriceCents: z.number().nullable(), ifoodProfitCents: z.number().nullable(),
+  // Planilha do produto: linha de cada insumo (pacote, custo por unidade,
+  // quanto entra em 1 produto e custo final da linha) para comparar.
+  ingredients: z.array(z.object({
+    name: z.string(), unit: z.string(), quantityMilli: z.number(),
+    packageCents: z.number(), packageQuantityMilli: z.number(), yieldPercent: z.number(),
+    unitCostCents: z.number(), costCents: z.number(), servingsPerPackage: z.number().nullable(),
+  })),
 });
 async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineAction>[0]["handler"]>[0]["db"]>, storeId: number, settings: CmvSettings) {
   const overhead = cmvOverheadPerUnitCents(settings);
@@ -3326,7 +3342,22 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
       : (i.costCents ?? null);
     const totalCostCents = ingredientCostCents === null ? null : ingredientCostCents + overhead;
     const pct = (v: number | null) => (v === null || i.priceCents <= 0 ? null : Math.round((v / i.priceCents) * 1000) / 10);
+    const ingredients = recipe.flatMap((g) => {
+      const r = rawById.get(g.rawMaterialId);
+      if (!r) return [];
+      const pkgQty = Number(r.packageQuantityMilli) || 0;
+      return [{
+        name: r.name, unit: r.unit, quantityMilli: g.quantityMilli,
+        packageCents: Number(r.packageCents) || 0, packageQuantityMilli: pkgQty,
+        yieldPercent: cleanYieldPercent(r.yieldPercent),
+        unitCostCents: Math.round(rawEffectiveCostCents(r) * 100) / 100,
+        costCents: rawIngredientCostCents(g.quantityMilli, r),
+        servingsPerPackage: pkgQty > 0 && g.quantityMilli > 0
+          ? Math.floor((pkgQty * (cleanYieldPercent(r.yieldPercent) / 100)) / g.quantityMilli) : null,
+      }];
+    });
     return {
+      ingredients,
       id: i.id, name: i.name, categoryName: catName.get(i.categoryId) ?? "", available: i.available,
       priceCents: i.priceCents, ingredientCostCents, hasRecipe, overheadCents: overhead,
       totalCostCents, cmvPercent: pct(ingredientCostCents), totalPercent: pct(totalCostCents),
@@ -4466,6 +4497,7 @@ export const Actions = {
       materials: z.array(z.object({
         id: z.number(), name: z.string(), unit: z.string(), costCents: z.number(),
         yieldPercent: z.number(), effectiveCostCents: z.number(),
+        packageCents: z.number(), packageQuantityMilli: z.number(), unitCostCents: z.number(),
         stockMilli: z.number().nullable(), minStockMilli: z.number(), usedInItems: z.number(),
       })),
     }),
@@ -4479,6 +4511,9 @@ export const Actions = {
           id: r.id, name: r.name, unit: r.unit, costCents: r.costCents,
           yieldPercent: cleanYieldPercent(r.yieldPercent),
           effectiveCostCents: Math.round(rawEffectiveCostCents(r)),
+          packageCents: Number(r.packageCents) || 0,
+          packageQuantityMilli: Number(r.packageQuantityMilli) || 0,
+          unitCostCents: Math.round(rawUnitCostCents(r) * 100) / 100,
           stockMilli: r.stockMilli ?? null, minStockMilli: r.minStockMilli ?? 0,
           usedInItems: new Set(ings.filter((i) => i.rawMaterialId === r.id).map((i) => i.itemId)).size,
         })),
@@ -4495,6 +4530,8 @@ export const Actions = {
       unit: z.string().trim().min(1).max(10).default("un"),
       costCents: z.number().int().min(0).max(100_000_00).default(0),
       yieldPercent: z.number().int().min(1).max(100).nullable().default(null),
+      packageCents: z.number().int().min(0).max(100_000_00).nullable().default(null),
+      packageQuantityMilli: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
       stockMilli: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
       minStockMilli: z.number().int().min(0).max(1_000_000_000).default(0),
     }),
@@ -4502,17 +4539,27 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      if ((args.packageCents ?? 0) > 0 !== (args.packageQuantityMilli ?? 0) > 0) {
+        throw new Error("Pacote precisa do valor e de quanto ele traz (ex.: R$ 72,00 com 120 fatias).");
+      }
       const fields = { name: args.name, unit: args.unit, costCents: args.costCents, stockMilli: args.stockMilli, minStockMilli: args.minStockMilli };
       if (args.id) {
         const [old] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.id));
         if (!old || old.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
+        // Sem informar o pacote: mantem o pacote salvo, a menos que o custo
+        // por unidade tenha sido editado na mao (ai o custo manual vence).
+        const pkg = args.packageCents !== null
+          ? { packageCents: args.packageCents, packageQuantityMilli: args.packageQuantityMilli ?? 0 }
+          : args.costCents === old.costCents
+            ? { packageCents: Number(old.packageCents) || 0, packageQuantityMilli: Number(old.packageQuantityMilli) || 0 }
+            : { packageCents: 0, packageQuantityMilli: 0 };
         await db.update(schema.rawMaterials)
-          .set({ ...fields, yieldPercent: args.yieldPercent === null ? cleanYieldPercent(old.yieldPercent) : cleanYieldPercent(args.yieldPercent) })
+          .set({ ...fields, ...pkg, yieldPercent: args.yieldPercent === null ? cleanYieldPercent(old.yieldPercent) : cleanYieldPercent(args.yieldPercent) })
           .where(eq(schema.rawMaterials.id, args.id));
         ctx.invalidateQueries();
         return { id: args.id };
       }
-      const [row] = await db.insert(schema.rawMaterials).values({ storeId: args.storeId, ...fields, yieldPercent: cleanYieldPercent(args.yieldPercent) }).returning();
+      const [row] = await db.insert(schema.rawMaterials).values({ storeId: args.storeId, ...fields, packageCents: args.packageCents ?? 0, packageQuantityMilli: args.packageQuantityMilli ?? 0, yieldPercent: cleanYieldPercent(args.yieldPercent) }).returning();
       if (!row) throw new Error("Não foi possível criar o insumo.");
       ctx.invalidateQueries();
       return { id: row.id };
@@ -4618,13 +4665,15 @@ export const Actions = {
   }),
 
   addCmvIngredient: defineAction({
-    description: "Cria um insumo direto na tela do CMV (nome, unidade, custo bruto de compra por unidade e aproveitamento % do desperdicio — compra 1 kg e aproveita 900 g = 90, custo liquido = bruto/aproveitamento; cada lojista cria os seus: cheddar, bacon, pao...) e, se um produto e a quantidade por produto forem informados, ja liga o insumo na ficha tecnica desse item e recalcula o CMV com o custo liquido. Insumo com o mesmo nome e reaproveitado (atualiza custo/unidade/aproveitamento, sem duplicar).",
+    description: "Planilha do CMV: cria um insumo pelo PACOTE (nome, valor do pacote e quanto ele traz — cheddar 120 fatias, carne 1 kg — o sistema divide e acha o custo por unidade; quantidade por hamburguer/produto, ex.: 90 g, da o custo final da linha) ou pelo custo bruto de compra por unidade e aproveitamento % do desperdicio — compra 1 kg e aproveita 900 g = 90, custo liquido = bruto/aproveitamento; cada lojista cria os seus: cheddar, bacon, pao...) e, se um produto e a quantidade por produto forem informados, ja liga o insumo na ficha tecnica desse item e recalcula o CMV com o custo liquido. Insumo com o mesmo nome e reaproveitado (atualiza custo/unidade/aproveitamento, sem duplicar).",
     request: z.object({
       storeId: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
       unit: z.string().trim().min(1).max(10).default("un"),
       costCents: z.number().int().min(0).max(100_000_00),
       yieldPercent: z.number().int().min(1).max(100).default(100),
+      packageCents: z.number().int().min(0).max(100_000_00).default(0),
+      packageQuantityMilli: z.number().int().min(0).max(1_000_000_000).default(0),
       itemId: z.number().int().positive().nullable().default(null),
       quantityMilli: z.number().int().min(0).max(1_000_000_000).default(0),
     }),
@@ -4635,6 +4684,9 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
+      if (args.packageCents > 0 !== args.packageQuantityMilli > 0) {
+        throw new Error("Pacote precisa do valor e de quanto ele traz (ex.: cheddar R$ 72,00 com 120 fatias; carne R$ 35,00 o pacote de 1 kg).");
+      }
       if (args.itemId && args.quantityMilli <= 0) throw new Error("Diga quanto desse insumo entra em 1 produto.");
       if (!args.itemId && args.quantityMilli > 0) throw new Error("Escolha o produto onde esse insumo entra.");
       let item: typeof schema.items.$inferSelect | undefined;
@@ -4645,15 +4697,20 @@ export const Actions = {
       const norm = (s: string) => s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
       const existing = (await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId)))
         .find((r) => norm(r.name) === norm(args.name));
+      // Com pacote, o custo por unidade e derivado (valor / quantidade do
+      // pacote); costCents fica sincronizado p/ telas antigas/estoque.
+      const pkg = { packageCents: args.packageCents, packageQuantityMilli: args.packageQuantityMilli };
+      const unitCostCents = args.packageQuantityMilli > 0
+        ? Math.round(args.packageCents / (args.packageQuantityMilli / 1000)) : args.costCents;
       let rawId: number;
       if (existing) {
         await db.update(schema.rawMaterials)
-          .set({ name: args.name, unit: args.unit, costCents: args.costCents, yieldPercent: cleanYieldPercent(args.yieldPercent) })
+          .set({ name: args.name, unit: args.unit, costCents: unitCostCents, ...pkg, yieldPercent: cleanYieldPercent(args.yieldPercent) })
           .where(eq(schema.rawMaterials.id, existing.id));
         rawId = existing.id;
       } else {
         const [row] = await db.insert(schema.rawMaterials)
-          .values({ storeId: args.storeId, name: args.name, unit: args.unit, costCents: args.costCents, yieldPercent: cleanYieldPercent(args.yieldPercent), stockMilli: null, minStockMilli: 0 })
+          .values({ storeId: args.storeId, name: args.name, unit: args.unit, costCents: unitCostCents, ...pkg, yieldPercent: cleanYieldPercent(args.yieldPercent), stockMilli: null, minStockMilli: 0 })
           .returning();
         if (!row) throw new Error("Não foi possível criar o insumo.");
         rawId = row.id;
