@@ -913,6 +913,13 @@ await check("editar cardápio: grupo liga/desliga, lixeira, estoque, matéria-pr
   if (adj2.stock !== 3) throw new Error(`estoque devia ser 3, foi ${adj2.stock}`);
   // matéria-prima + ficha técnica recalcula custo e baixa estoque no pedido
   const raw = await call("saveRawMaterial", { storeId, name: "Insumo Teste", unit: "un", costCents: 300, stockMilli: 10000, minStockMilli: 2000 });
+  // CMV/Estoque > Meus Insumos: so o nome ja entra (quantidade/minimo
+  // vazios, como o Eduardo fez com Alface) e toque repetido nao duplica.
+  const alface = await call("saveRawMaterial", { id: null, storeId, name: "Alface", unit: "un", costCents: 0, yieldPercent: 100, stockMilli: null, minStockMilli: 0 });
+  const alface2 = await call("saveRawMaterial", { id: null, storeId, name: "alface", unit: "un", costCents: 0, yieldPercent: 100, stockMilli: null, minStockMilli: 0 });
+  if (alface2.id !== alface.id) throw new Error("Alface repetido devia reaproveitar o mesmo insumo, sem duplicar");
+  const matsAlface = await call("listRawMaterials", { storeId });
+  if (matsAlface.materials.filter((m) => m.name.toLowerCase() === "alface").length !== 1) throw new Error("Alface devia estar 1x na lista de insumos");
   const recipe = await call("saveItemRecipe", { itemId: item.id, storeId, ingredients: [{ rawMaterialId: raw.id, quantityMilli: 2000 }] });
   if (recipe.totalCostCents !== 600) throw new Error(`custo da ficha devia ser 600, foi ${recipe.totalCostCents}`);
   const got = await call("getItemRecipe", { itemId: item.id, storeId });

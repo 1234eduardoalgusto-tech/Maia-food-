@@ -4799,31 +4799,52 @@ export const Actions = {
         throw new Error("Pacote precisa do valor e de quanto ele traz (ex.: R$ 72,00 com 120 fatias).");
       }
       const fields = { name: args.name, unit: args.unit, costCents: args.costCents, stockMilli: args.stockMilli, minStockMilli: args.minStockMilli, category: args.category, supplier: args.supplier };
-      if (args.id) {
-        const [old] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.id));
+      // Criar com nome que ja existe na loja (toque repetido, tentar de
+      // novo achando que nao entrou): reaproveita o mesmo insumo em vez
+      // de duplicar na lista — igual a calculadora do CMV.
+      let editId = args.id;
+      if (!editId) {
+        const norm = (s: string) => s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+        const all = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
+        editId = all.find((r) => norm(r.name) === norm(args.name))?.id ?? null;
+      }
+      if (editId) {
+        const [old] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, editId));
         if (!old || old.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
+        // Tela de quantidade nao manda categoria/fornecedor/custo do CMV:
+        // vazio preserva o que ja estava salvo, nao apaga.
+        if (!args.id) fields.name = old.name; // reaproveitado pelo nome: mantem como estava
+        if (!fields.category) fields.category = old.category ?? "";
+        if (!fields.supplier) fields.supplier = old.supplier ?? "";
+        if (fields.costCents === 0 && (old.costCents > 0 || (Number(old.packageCents) || 0) > 0)) fields.costCents = old.costCents;
         // Sem informar o pacote: mantem o pacote salvo, a menos que o custo
         // por unidade tenha sido editado na mao (ai o custo manual vence).
         const pkg = args.packageCents !== null
           ? { packageCents: args.packageCents, packageQuantityMilli: args.packageQuantityMilli ?? 0 }
-          : args.costCents === old.costCents
+          : fields.costCents === old.costCents
             ? { packageCents: Number(old.packageCents) || 0, packageQuantityMilli: Number(old.packageQuantityMilli) || 0 }
             : { packageCents: 0, packageQuantityMilli: 0 };
-        const newRaw = { costCents: args.costCents, yieldPercent: args.yieldPercent === null ? cleanYieldPercent(old.yieldPercent) : cleanYieldPercent(args.yieldPercent), ...pkg, supplier: args.supplier };
+        const newRaw = { costCents: fields.costCents, yieldPercent: args.yieldPercent === null ? cleanYieldPercent(old.yieldPercent) : cleanYieldPercent(args.yieldPercent), ...pkg, supplier: fields.supplier };
         const priceChanged = Math.abs(rawUnitCostCents(old) - rawUnitCostCents(newRaw)) > 0.005;
         await db.update(schema.rawMaterials)
           .set({ ...fields, ...pkg, yieldPercent: newRaw.yieldPercent, origin: "estoque" as const, ...(priceChanged ? { priceUpdatedAt: new Date() } : {}) })
-          .where(eq(schema.rawMaterials.id, args.id));
+          .where(eq(schema.rawMaterials.id, editId));
         if (priceChanged) {
-          await recordRawCostHistory(db, args.storeId, args.id, args.name, old, newRaw);
-          await refreshItemCostsForRaw(db, args.storeId, args.id);
+          // Historico/recalculo sao secundarios: se falharem, o insumo ja
+          // salvo nao pode parecer que "nao entrou" para o lojista.
+          try {
+            await recordRawCostHistory(db, args.storeId, editId, args.name, old, newRaw);
+            await refreshItemCostsForRaw(db, args.storeId, editId);
+          } catch { /* insumo salvo; historico fica para a proxima alteracao */ }
         }
         ctx.invalidateQueries();
-        return { id: args.id };
+        return { id: editId };
       }
       const [row] = await db.insert(schema.rawMaterials).values({ storeId: args.storeId, origin: "estoque", ...fields, packageCents: args.packageCents ?? 0, packageQuantityMilli: args.packageQuantityMilli ?? 0, yieldPercent: cleanYieldPercent(args.yieldPercent), priceUpdatedAt: new Date() }).returning();
       if (!row) throw new Error("Não foi possível criar o insumo.");
-      await recordRawCostHistory(db, args.storeId, row.id, args.name, null, { costCents: args.costCents, packageCents: args.packageCents ?? 0, packageQuantityMilli: args.packageQuantityMilli ?? 0, supplier: args.supplier });
+      try {
+        await recordRawCostHistory(db, args.storeId, row.id, args.name, null, { costCents: args.costCents, packageCents: args.packageCents ?? 0, packageQuantityMilli: args.packageQuantityMilli ?? 0, supplier: args.supplier });
+      } catch { /* insumo criado; historico e secundario */ }
       ctx.invalidateQueries();
       return { id: row.id };
     },

@@ -6155,6 +6155,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   const queryClient = useQueryClient();
   const list = useQuery({ queryKey: ["raw-materials", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
   const [err, setErr] = useState("");
+  const [ok, setOk] = useState("");
   const [name, setName] = useState("");
   const [unit, setUnit] = useState("un");
   const [cost, setCost] = useState("");
@@ -6164,8 +6165,12 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   const [editingId, setEditingId] = useState<number | null>(null);
   const [recipeItemId, setRecipeItemId] = useState<number | null>(null);
   const [recipeQty, setRecipeQty] = useState<Record<number, string>>({});
-  const invalidate = () => { queryClient.invalidateQueries({ queryKey: ["raw-materials", storeId] }); onChanged(); };
-  const onErr = (e: unknown) => setErr(e instanceof Error ? e.message : "Algo deu errado.");
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ["raw-materials", storeId] });
+    queryClient.invalidateQueries({ queryKey: ["cmv-ingredients", storeId] });
+    onChanged();
+  };
+  const onErr = (e: unknown) => { setOk(""); setErr(e instanceof Error ? e.message : "Algo deu errado. Tente de novo."); };
   const parseQty = (raw: string) => {
     const n = Number(raw.replace(",", "."));
     return raw.trim() === "" || Number.isNaN(n) || n < 0 ? null : Math.round(n * 1000);
@@ -6178,9 +6183,22 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
       stockMilli: stock.trim() === "" ? null : parseQty(stock),
       minStockMilli: parseQty(minStock) ?? 0,
     }),
-    onSuccess: () => { setName(""); setCost(""); setYieldPct("100"); setStock(""); setMinStock(""); setEditingId(null); setErr(""); invalidate(); },
+    onSuccess: () => {
+      const salvo = name.trim();
+      setName(""); setCost(""); setYieldPct("100"); setStock(""); setMinStock(""); setUnit("un"); setEditingId(null); setErr("");
+      setOk(`✅ ${salvo} entrou na lista de insumos aqui embaixo.`);
+      invalidate();
+    },
     onError: onErr,
   });
+  // Toque no botao e Enter no teclado passam pelo mesmo caminho: so o
+  // nome ja cria (quantidade/minimo opcionais), sem depender do submit.
+  const salvarInsumo = () => {
+    if (save.isPending) return;
+    if (!name.trim()) { setOk(""); setErr("Digite o nome do insumo (ex.: Alface)."); return; }
+    setErr(""); setOk("");
+    save.mutate();
+  };
   const remove = useMutation({
     mutationFn: async (id: number) => api.deleteRawMaterial({ id, storeId }),
     onSuccess: invalidate,
@@ -6207,8 +6225,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
     <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
       <p className="font-display text-lg font-black">Meus insumos — quantidade</p>
       <p className="text-sm text-[var(--dim)]">Cada loja cria os seus insumos do seu jeito (pão, carne, cheddar, bacon…). Só o nome já cria; quanto tem e mínimo são opcionais. Os mesmos insumos do <strong>CMV</strong>: preço, ficha técnica e quantidade num cadastro só.</p>
-      {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
-      <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setErr("Digite o nome do insumo."); return; } save.mutate(); }}>
+      <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); salvarInsumo(); }}>
         <div><label htmlFor="raw-name" className={labelCls}>Nome do produto / ingrediente</label><input id="raw-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pão brioche" /></div>
         <div><label htmlFor="raw-stock" className={labelCls}>Quanto tem agora? (opcional)</label><input id="raw-stock" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Ex.: 100 — vazio = sem controle" inputMode="decimal" /></div>
         <div><label htmlFor="raw-unit" className={labelCls}>Unidade</label>
@@ -6218,10 +6235,14 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
         </div>
         <div><label htmlFor="raw-min" className={labelCls}>Avisar quando chegar em (opcional)</label><input id="raw-min" className={inputCls} value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="Ex.: 20" inputMode="decimal" /></div>
         <div className="flex items-end gap-2">
-          <button type="submit" disabled={save.isPending} className={`${btnPrimary} flex-1 justify-center py-3 text-base`}><Plus size={18} /> {editingId ? "Salvar insumo" : "Criar insumo"}</button>
-          {editingId && <button type="button" className={btnGhost} onClick={() => { setEditingId(null); setName(""); setCost(""); setYieldPct("100"); setStock(""); setMinStock(""); }}>Cancelar</button>}
+          <button type="button" disabled={save.isPending} onClick={salvarInsumo} className={`${btnPrimary} flex-1 justify-center py-3 text-base`}><Plus size={18} /> {save.isPending ? "Adicionando…" : editingId ? "Salvar insumo" : "Adicionar insumo"}</button>
+          {editingId && <button type="button" className={btnGhost} onClick={() => { setEditingId(null); setName(""); setCost(""); setYieldPct("100"); setStock(""); setMinStock(""); setErr(""); setOk(""); }}>Cancelar</button>}
         </div>
       </form>
+      {/* Aviso colado no botao: no celular o topo do card fica fora da tela,
+          entao erro/sucesso aqui embaixo e o que o lojista realmente ve. */}
+      {err && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2.5 text-sm font-bold text-red-800">{err}</p>}
+      {ok && <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-bold text-emerald-800">{ok}</p>}
       {list.isLoading ? <p className="mt-3 text-sm text-[var(--dim)]">Carregando insumos…</p> : materials.length === 0 ? (
         <p className="mt-3 rounded-xl bg-[var(--surface-alt)] p-3 text-sm text-[var(--dim)]">Nenhum insumo ainda. Crie o primeiro aqui em cima — só o nome já basta, do seu jeito.</p>
       ) : (
