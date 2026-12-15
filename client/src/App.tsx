@@ -1449,7 +1449,15 @@ export function App() {
       window.history.replaceState(null, "", window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash);
     } catch { /* sem URL editável neste ambiente */ }
   }, []);
-  const [view, setView] = useState<View>({ kind: "home" });
+  // Painel do dono sem botão na entrada (pedido do Eduardo): acesso discreto
+  // só pelo endereço maiafood.com.br/#/dono, que ele guarda nos favoritos.
+  const [view, setView] = useState<View>(() => {
+    try {
+      const hash = window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0]?.trim().toLowerCase();
+      if (hash === "dono") return { kind: "dono" };
+    } catch { /* endereço não legível neste ambiente */ }
+    return { kind: "home" };
+  });
   // Link de indicação aberto agora (/?r=<código>): página isolada do
   // indicado — ele só cria a loja DELE. Nada de sessão salva, login de loja
   // existente, Painel do dono ou cardápio/painel de quem indicou nesta visita.
@@ -1524,6 +1532,12 @@ export function App() {
   // fechar o aplicativo NÃO desloga; a sessão só acaba no botão Sair.
   useEffect(() => {
     if (restored) return;
+    // Endereço discreto do dono (#/dono): fica no Painel do dono, sem a
+    // restauração de sessão puxar para o painel da loja salva.
+    try {
+      const hash = window.location.hash.replace(/^#\/?/, "").split(/[/?#]/)[0]?.trim().toLowerCase();
+      if (hash === "dono") { setRestored(true); setView({ kind: "dono" }); return; }
+    } catch { /* endereço não legível neste ambiente */ }
     if (!stores.data) return;
     const storeList = stores.data.stores;
     let cancelled = false;
@@ -1624,46 +1638,24 @@ export function App() {
 
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
-      {view.kind === "painel" || view.kind === "loja" || view.kind === "atendimento" ? (
-        /* Topo limpo dentro do painel da loja E no link do cliente: cliente vê
-           só cardápio, entrega e acompanhamento — sem Início/Rede social e,
-           principalmente, sem Painel do dono. */
+      {view.kind !== "home" && (
+        /* Sem topo na entrada (pedido do Eduardo): nada de Início, Rede
+           social ou Painel do dono na tela inicial — só o cartão de login.
+           Nas outras telas, topo limpo só com a marca; equipe, motoboy,
+           rede social e dono ganham um Voltar discreto para a entrada. */
         <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
-          <div className="mx-auto flex max-w-5xl items-center px-4 py-2.5">
+          <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-2.5">
             <span className="font-display text-lg font-black tracking-tight text-[var(--text)]">Maia<span className="text-[var(--accent)]">Food</span></span>
+            {(view.kind === "social" || view.kind === "motoboy" || view.kind === "equipe" || view.kind === "dono") && (
+              <button type="button" onClick={() => { try { window.history.replaceState(null, "", window.location.pathname + window.location.search); } catch { /* endereço não editável */ } setView({ kind: "home" }); window.scrollTo({ top: 0 }); }} className="text-sm font-semibold text-[var(--dim)] underline underline-offset-2">
+                ← Voltar para entrar
+              </button>
+            )}
           </div>
         </header>
-      ) : (
-      <header className="sticky top-0 z-40 border-b border-[var(--border)] bg-[var(--bg)]/95 pt-safe backdrop-blur">
-        <nav className="mx-auto flex max-w-5xl flex-wrap items-center gap-2 px-4 py-2" aria-label="Navegação principal">
-          <button
-            type="button"
-            onClick={() => setView({ kind: "home" })}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 font-display text-sm font-bold ${view.kind === "home" ? "bg-[var(--ink)] text-[var(--on-ink)]" : "text-[var(--dim)]"}`}
-          >
-            <Home size={16} /> Início
-          </button>
-          <button
-            type="button"
-            onClick={() => setView({ kind: "social" })}
-            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-2 font-display text-sm font-bold ${view.kind === "social" ? "bg-[var(--ink)] text-[var(--on-ink)]" : "text-[var(--dim)]"}`}
-          >
-            <Megaphone size={16} /> Rede social
-          </button>
-          {view.kind === "home" && !referralLanding && (
-          <button
-            type="button"
-            onClick={() => setView({ kind: "dono" })}
-            className="inline-flex items-center gap-1.5 rounded-full px-3 py-2 font-display text-sm font-bold text-[var(--dim)]"
-          >
-            <LayoutDashboard size={16} /> Painel do dono
-          </button>
-          )}
-        </nav>
-      </header>
       )}
 
-      <main className="mx-auto max-w-5xl px-4 pb-10">
+      <main className={`mx-auto max-w-5xl px-4 pb-10 ${view.kind === "home" ? "pt-safe" : ""}`}>
         {mpNotice && (
           <p role="status" className="mt-4 rounded-2xl border-2 border-emerald-300 bg-emerald-50 px-4 py-3 font-semibold text-emerald-900">
             {mpNotice}
