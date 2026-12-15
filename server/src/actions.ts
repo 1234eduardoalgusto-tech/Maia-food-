@@ -407,6 +407,18 @@ async function createProviderPixCharge(args: {
     const amountStr = amount.toFixed(2);
     const expiration = args.expiresAt ?? new Date(`${args.dueDate}T23:59:59-03:00`);
     if (!args.expiresAt && !Number.isNaN(expiration.getTime())) expiration.setDate(expiration.getDate() + 60);
+    // Pix no Mercado Pago exige validade entre 30 minutos e 30 dias a
+    // partir da emissão (doc Pix): pedir 15 min devolve HTTP 400. O
+    // pedido continua expirando em 15 min no MaiaFood; o QR vai com
+    // pelo menos 31 min (se pagar depois do cancelamento, o pedido
+    // revive porque o dinheiro já caiu). Formato com fuso -03:00,
+    // como no exemplo da referência da API de Orders.
+    const minExpiration = new Date(Date.now() + 31 * 60 * 1000);
+    const effectiveExpiration = Number.isNaN(expiration.getTime()) || expiration < minExpiration ? minExpiration : expiration;
+    const expirationStr = new Date(effectiveExpiration.getTime() - 3 * 60 * 60 * 1000).toISOString().replace("Z", "-03:00");
+    // first_name é só o primeiro nome (last_name o resto); nome completo
+    // com espaços/caracteres pode ser recusado no padrão do campo.
+    const nameParts = (args.payerName || "Cliente").trim().split(/\s+/).filter(Boolean);
     const res = await fetch("https://api.mercadopago.com/v1/orders", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "x-idempotency-key": args.externalReference },
@@ -415,19 +427,30 @@ async function createProviderPixCharge(args: {
         processing_mode: "automatic",
         external_reference: args.externalReference.slice(0, 64),
         total_amount: amountStr,
-        description: args.description,
-        payer: { email: args.payerEmail || "lojista@maiafood.com.br", first_name: args.payerName || "Loja" },
+        description: args.description.replace(/[^\p{L}\p{N} .,_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "Pedido MaiaFood",
+        payer: {
+          email: args.payerEmail || "cliente@maiafood.com.br",
+          first_name: nameParts[0] || "Cliente",
+          ...(nameParts.length > 1 ? { last_name: nameParts.slice(1).join(" ") } : {}),
+        },
         transactions: {
           payments: [{
             amount: amountStr,
-            ...(Number.isNaN(expiration.getTime()) ? {} : { date_of_expiration: expiration.toISOString() }),
+            date_of_expiration: expirationStr,
             payment_method: { id: "pix", type: "bank_transfer" },
           }],
         },
       }),
     });
     const body: any = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(`Mercado Pago respondeu HTTP ${res.status} ao gerar o PIX.`);
+    if (!res.ok) {
+      // Detalhe do erro (código/mensagem do MP, sem segredo) no log do
+      // servidor e resumido na mensagem — HTTP 400 sozinho não diz nada.
+      const detail = [body?.code, body?.message, body?.error, ...(Array.isArray(body?.errors) ? body.errors.map((e: any) => e?.code || e?.message || e?.description) : []), ...(Array.isArray(body?.cause) ? body.cause.map((c: any) => c?.code || c?.description) : [])]
+        .filter(Boolean).join(" · ").slice(0, 300);
+      console.error(`[pix] Mercado Pago HTTP ${res.status} ref=${args.externalReference} detalhe=${detail || JSON.stringify(body).slice(0, 300)}`);
+      throw new Error(`Mercado Pago respondeu HTTP ${res.status} ao gerar o PIX${detail ? ` (${detail})` : ""}.`);
+    }
     const pix = extractMercadoPagoOrderPix(body);
     if (!body?.id || !pix.qrCode) throw new Error("Mercado Pago não devolveu o código PIX da cobrança.");
     return { chargeId: String(body.id), pixCode: pix.qrCode, pixQrCode: pix.qrCodeBase64 ? `data:image/png;base64,${pix.qrCodeBase64}` : pix.qrCode };
@@ -2614,7 +2637,10 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
         externalReference: `maiafood-pedido-${store.id}-${order.id}`,
         dueDate: pixExpiresAt.toISOString().slice(0, 10),
         payerName: input.customerName,
-        payerEmail: store.email || `pedido${order.id}@maiafood.com.br`,
+        // NUNCA o e-mail da loja: pagador = vendedor é recusado pelo
+        // Mercado Pago (HTTP 400). Cliente não informa e-mail no
+        // checkout, então vai um endereço do pedido no domínio.
+        payerEmail: `pedido${order.id}@maiafood.com.br`,
         payerTaxId: cpfDigits,
         accessToken: token,
         expiresAt: pixExpiresAt,
