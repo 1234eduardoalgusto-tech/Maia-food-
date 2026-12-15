@@ -1708,41 +1708,62 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   await call("saveCmv", { storeId: loja.id, settings: saved.settings });
   const sem = saved.items.find((i) => i.id === semCusto.id);
   if (!sem || sem.ingredientCostCents !== null || saved.itemsWithoutCost !== 1) throw new Error(`item sem ficha devia ficar sem custo: ${JSON.stringify(sem)}`);
-  // Persistiu: getCmv devolve os mesmos custos salvos.
+  // Persistiu, sem campo travado: os valores antigos (agua/luz/gas/...)
+  // viraram itens editaveis da lista, mesmo valor, campo antigo zerado.
   const got = await call("getCmv", { storeId: loja.id });
-  if (got.settings.luzCents !== 45000 || got.settings.produtosMes !== 1000 || got.overheadPerUnitCents !== 600) {
-    throw new Error(`CMV nao persistiu: ${JSON.stringify(got.settings)}`);
+  const itemLuz = got.settings.custosExtras.find((c) => c.nome === "Luz / energia");
+  if (got.settings.luzCents !== 0 || !itemLuz || itemLuz.valorCents !== 45000
+    || got.settings.custosExtras.length !== 6 || got.settings.produtosMes !== 1000
+    || got.fixedTotalCents !== 600000 || got.overheadPerUnitCents !== 600) {
+    throw new Error(`CMV nao persistiu/nao converteu p/ lista: ${JSON.stringify(got.settings)}`);
   }
-  // Custos fixos igual referencia: desligar uma despesa (toggle) tira do
-  // rateio sem perder o valor; despesa extra adicionada no grupo entra.
+  // Valor antigo salvo nos campos travados (loja de antes da limpeza) e
+  // preservado como item da lista: agua desligada continua fora da soma,
+  // observacao da luz vai junto, total nao muda nem dobra.
   const savedToggle = await call("saveCmv", { storeId: loja.id, settings: { ...saved.settings,
+    luzCents: 45000, gasCents: 30000, aguaCents: 12000, aluguelCents: 150000,
+    funcionariosCents: 300000, outrosCents: 63000,
     custosDesativados: ["agua"], observacoes: { luz: "conta da loja" },
     custosExtras: [{ grupo: "Administrativo", nome: "Contador", valorCents: 12000, observacao: "", ativo: true },
       { grupo: "Utilidades", nome: "Internet", valorCents: 99900, observacao: "", ativo: false }] } });
   // 600000 - agua 12000 + contador 12000 = 600000; internet desligada fora.
-  if (savedToggle.fixedTotalCents !== 600000 || savedToggle.settings.custosDesativados[0] !== "agua"
-    || savedToggle.settings.observacoes.luz !== "conta da loja" || savedToggle.settings.custosExtras.length !== 2) {
-    throw new Error(`toggle/extra de custo fixo errado: ${JSON.stringify(savedToggle.settings)}`);
+  const aguaItem = savedToggle.settings.custosExtras.find((c) => c.nome === "Água");
+  const luzItem = savedToggle.settings.custosExtras.find((c) => c.nome === "Luz / energia");
+  if (savedToggle.fixedTotalCents !== 600000 || savedToggle.settings.aguaCents !== 0
+    || !aguaItem || aguaItem.valorCents !== 12000 || aguaItem.ativo !== false
+    || !luzItem || luzItem.observacao !== "conta da loja"
+    || savedToggle.settings.custosExtras.length !== 8) {
+    throw new Error(`conversao de custo fixo antigo p/ lista errada: ${JSON.stringify(savedToggle.settings)}`);
   }
-  // Custos fixos personalizados do lojista (tela Custos fixos): adicionar
-  // com nome/valor proprios entra na soma e no rateio; editar o valor e
-  // apagar um da lista recalcula; persiste no getCmv.
+  // Lista do lojista (tela Custos fixos, sem campo de cima): adicionar com
+  // nome/valor proprios entra na soma e no rateio; editar nome/valor de um
+  // item (inclusive os convertidos) e apagar outro recalcula; persiste.
   const savedExtras = await call("saveCmv", { storeId: loja.id, settings: { ...saved.settings,
-    custosExtras: [{ grupo: "Outros", nome: "Internet", valorCents: 15000, observacao: "", ativo: true },
+    custosExtras: [...saved.settings.custosExtras,
+      { grupo: "Outros", nome: "Internet", valorCents: 15000, observacao: "", ativo: true },
       { grupo: "Outros", nome: "Contador", valorCents: 12000, observacao: "", ativo: true }] } });
   // 600000 + internet 15000 + contador 12000 = 627000; rateio 627/produto.
   if (savedExtras.fixedTotalCents !== 627000 || savedExtras.overheadPerUnitCents !== 627
-    || savedExtras.settings.custosExtras.length !== 2) {
-    throw new Error(`custo fixo personalizado nao somou: ${JSON.stringify(savedExtras.settings)}`);
+    || savedExtras.settings.custosExtras.length !== 8) {
+    throw new Error(`custo fixo da lista nao somou: ${JSON.stringify(savedExtras.settings)}`);
   }
   const savedExtrasEdit = await call("saveCmv", { storeId: loja.id, settings: { ...savedExtras.settings,
-    custosExtras: [{ grupo: "Outros", nome: "Internet fibra", valorCents: 18000, observacao: "", ativo: true }] } });
+    custosExtras: savedExtras.settings.custosExtras
+      .filter((c) => c.nome !== "Contador")
+      .map((c) => (c.nome === "Internet" ? { ...c, nome: "Internet fibra", valorCents: 18000 } : c)) } });
   // Editou nome/valor da internet (150->180) e apagou o contador: 618000.
   const gotExtras = await call("getCmv", { storeId: loja.id });
+  const fibra = gotExtras.settings.custosExtras.find((c) => c.nome === "Internet fibra");
   if (savedExtrasEdit.fixedTotalCents !== 618000 || savedExtrasEdit.overheadPerUnitCents !== 618
-    || gotExtras.settings.custosExtras.length !== 1 || gotExtras.settings.custosExtras[0].nome !== "Internet fibra"
-    || gotExtras.settings.custosExtras[0].valorCents !== 18000 || gotExtras.fixedTotalCents !== 618000) {
-    throw new Error(`editar/apagar custo fixo personalizado errado: ${JSON.stringify(gotExtras.settings)}`);
+    || gotExtras.settings.custosExtras.length !== 7 || !fibra || fibra.valorCents !== 18000
+    || gotExtras.fixedTotalCents !== 618000) {
+    throw new Error(`editar/apagar custo fixo da lista errado: ${JSON.stringify(gotExtras.settings)}`);
+  }
+  // Apagar item convertido (ex.: Luz) tira da soma: 618000 - 45000 = 573000.
+  const semLuz = await call("saveCmv", { storeId: loja.id, settings: { ...gotExtras.settings,
+    custosExtras: gotExtras.settings.custosExtras.filter((c) => c.nome !== "Luz / energia") } });
+  if (semLuz.fixedTotalCents !== 573000 || semLuz.settings.custosExtras.some((c) => c.nome === "Luz / energia")) {
+    throw new Error(`apagar custo convertido errado: ${JSON.stringify(semLuz.settings)}`);
   }
   await call("saveCmv", { storeId: loja.id, settings: saved.settings });
   // Modulo integrado: ingrediente criado na calculadora entra na ficha

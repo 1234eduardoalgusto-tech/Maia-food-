@@ -3331,9 +3331,9 @@ export type CmvSettings = {
   embalagemCents: number; impostoPercent: number; pagamentoPercent: number;
   cmvMetaPercent: number; estoqueInicialCents: number; comprasMesCents: number;
   estoqueFinalCents: number; faturamentoMesCents: number;
-  // Tela de custos fixos igual referencia: cada despesa pode ser desligada
-  // (toggle) sem perder o valor, tem observacao, e o lojista adiciona
-  // despesas extras nos grupos (Imovel, Utilidades, Pessoal, Administrativo).
+  // Custos fixos: so a lista que o lojista monta (nome/valor, editar,
+  // apagar, desligar sem apagar). Os campos antigos acima (luz/agua/...)
+  // so existem para converter valor ja salvo em item da lista; ficam zerados.
   custosDesativados: string[]; observacoes: Record<string, string>;
   custosExtras: { grupo: string; nome: string; valorCents: number; observacao: string; ativo: boolean }[];
 };
@@ -3357,14 +3357,39 @@ const cmvShape = z.object({
   custosExtras: z.array(z.object({
     grupo: z.string().max(40), nome: z.string().max(80), valorCents: z.number(),
     observacao: z.string().max(200).default(""), ativo: z.boolean().default(true),
-  })).max(60).default([]),
+  })).max(80).default([]),
 });
 function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
   const cents = (v: unknown) => Math.min(100_000_00, Math.max(0, Math.round(Number(v) || 0)));
+  // Custos fixos sem campo travado (Eduardo): nao tem mais campo fixo de
+  // agua/luz/gas/aluguel/funcionarios/outros na tela — tudo e item da lista
+  // que o lojista adiciona, edita (nome/valor) e apaga. Valor antigo salvo
+  // nesses campos vira item editavel da lista (mesmo valor, desligado se
+  // estava desativado, com a observacao), e o campo antigo zera para nao
+  // somar duas vezes. Total e rateio nao mudam na conversao.
+  const desativados = new Set(Array.isArray(s.custosDesativados) ? s.custosDesativados : []);
+  const observacoesAntigas = s.observacoes && typeof s.observacoes === "object" ? s.observacoes : {};
+  const camposAntigos: { chave: string; nome: string; grupo: string; valorCents: number }[] = [
+    { chave: "agua", nome: "Água", grupo: "Utilidades", valorCents: cents(s.aguaCents) },
+    { chave: "luz", nome: "Luz / energia", grupo: "Utilidades", valorCents: cents(s.luzCents) },
+    { chave: "gas", nome: "Gás", grupo: "Utilidades", valorCents: cents(s.gasCents) },
+    { chave: "aluguel", nome: "Aluguel", grupo: "Imóvel", valorCents: cents(s.aluguelCents) },
+    { chave: "funcionarios", nome: "Funcionários", grupo: "Pessoal", valorCents: cents(s.funcionariosCents) },
+    { chave: "outros", nome: "Outros", grupo: "Outros", valorCents: cents(s.outrosCents) },
+  ];
+  const convertidos = camposAntigos.filter((c) => c.valorCents > 0).map((c) => ({
+    grupo: c.grupo, nome: c.nome, valorCents: c.valorCents,
+    observacao: String(observacoesAntigas[c.chave] ?? "").slice(0, 200),
+    ativo: !desativados.has(c.chave),
+  }));
+  const daLista = Array.isArray(s.custosExtras) ? s.custosExtras.map((c) => ({
+    grupo: String(c?.grupo ?? "").slice(0, 40), nome: String(c?.nome ?? "").slice(0, 80),
+    valorCents: cents(c?.valorCents), observacao: String(c?.observacao ?? "").slice(0, 200),
+    ativo: c?.ativo !== false,
+  })).filter((c) => c.nome.trim()) : [];
   return {
-    luzCents: cents(s.luzCents), gasCents: cents(s.gasCents), aguaCents: cents(s.aguaCents),
-    aluguelCents: cents(s.aluguelCents), funcionariosCents: cents(s.funcionariosCents),
-    outrosCents: cents(s.outrosCents),
+    luzCents: 0, gasCents: 0, aguaCents: 0,
+    aluguelCents: 0, funcionariosCents: 0, outrosCents: 0,
     produtosMes: Math.min(1_000_000, Math.max(0, Math.round(Number(s.produtosMes) || 0))),
     margemPercent: Math.min(90, Math.max(0, Math.round(Number(s.margemPercent) || 0))),
     ifoodPercent: Math.min(90, Math.max(0, Math.round(Number(s.ifoodPercent ?? 30) || 0))),
@@ -3374,14 +3399,10 @@ function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
     cmvMetaPercent: Math.min(90, Math.max(1, Math.round(Number(s.cmvMetaPercent ?? 32) || 32))),
     estoqueInicialCents: cents(s.estoqueInicialCents), comprasMesCents: cents(s.comprasMesCents),
     estoqueFinalCents: cents(s.estoqueFinalCents), faturamentoMesCents: cents(s.faturamentoMesCents),
-    custosDesativados: Array.isArray(s.custosDesativados) ? s.custosDesativados.filter((k) => typeof k === "string").slice(0, 20) : [],
-    observacoes: s.observacoes && typeof s.observacoes === "object"
-      ? Object.fromEntries(Object.entries(s.observacoes).slice(0, 20).map(([k, v]) => [String(k).slice(0, 40), String(v ?? "").slice(0, 200)])) : {},
-    custosExtras: Array.isArray(s.custosExtras) ? s.custosExtras.slice(0, 60).map((c) => ({
-      grupo: String(c?.grupo ?? "").slice(0, 40), nome: String(c?.nome ?? "").slice(0, 80),
-      valorCents: cents(c?.valorCents), observacao: String(c?.observacao ?? "").slice(0, 200),
-      ativo: c?.ativo !== false,
-    })).filter((c) => c.nome.trim()) : [],
+    // Ja convertidos para a lista acima (ativo/observacao de cada item).
+    custosDesativados: [],
+    observacoes: {},
+    custosExtras: [...convertidos, ...daLista].slice(0, 80),
   };
 }
 function parseCmv(raw: string): CmvSettings {
@@ -4914,7 +4935,7 @@ export const Actions = {
   }),
 
   getCmv: defineAction({
-    description: "CMV da loja: custos fixos do mes salvos (luz, gas/energia, agua, aluguel, funcionarios, outros + custos fixos personalizados que o lojista adiciona com nome/valor proprios em custosExtras), rateio por produto e, por item do cardapio, custo dos insumos da ficha tecnica, CMV %, custo completo com rateio, sobra e preco sugerido pela margem desejada.",
+    description: "CMV da loja: custos fixos do mes salvos na lista que o lojista monta (custosExtras: nome/valor proprios, sem campo travado de agua/luz/etc; valor antigo desses campos ja vem convertido em item editavel da lista), rateio por produto e, por item do cardapio, custo dos insumos da ficha tecnica, CMV %, custo completo com rateio, sobra e preco sugerido pela margem desejada.",
     request: z.object({ storeId: z.number().int().positive() }),
     response: cmvReportShape,
     async handler(ctx, args) {
@@ -4925,7 +4946,7 @@ export const Actions = {
   }),
 
   saveCmv: defineAction({
-    description: "Salva os custos fixos do mes do CMV (luz, gas/energia, agua, aluguel, funcionarios, outros + custos fixos personalizados do lojista em custosExtras: adicionar com nome/valor, editar e apagar pela lista; ativo entra na soma e no rateio), quantos produtos a loja vende no mes para o rateio e a margem desejada do preco sugerido; devolve o relatorio recalculado.",
+    description: "Salva os custos fixos do mes do CMV (so a lista do lojista em custosExtras: adicionar com nome/valor, editar nome/valor e apagar pela lista, sem campo travado; ativo entra na soma e no rateio; valor enviado nos campos antigos luz/agua/etc vira item editavel da lista), quantos produtos a loja vende no mes para o rateio e a margem desejada do preco sugerido; devolve o relatorio recalculado.",
     request: z.object({ storeId: z.number().int().positive(), settings: cmvShape }),
     response: cmvReportShape,
     async handler(ctx, args) {
