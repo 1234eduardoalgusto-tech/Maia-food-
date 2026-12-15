@@ -1713,6 +1713,18 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   if (got.settings.luzCents !== 45000 || got.settings.produtosMes !== 1000 || got.overheadPerUnitCents !== 600) {
     throw new Error(`CMV nao persistiu: ${JSON.stringify(got.settings)}`);
   }
+  // Custos fixos igual referencia: desligar uma despesa (toggle) tira do
+  // rateio sem perder o valor; despesa extra adicionada no grupo entra.
+  const savedToggle = await call("saveCmv", { storeId: loja.id, settings: { ...saved.settings,
+    custosDesativados: ["agua"], observacoes: { luz: "conta da loja" },
+    custosExtras: [{ grupo: "Administrativo", nome: "Contador", valorCents: 12000, observacao: "", ativo: true },
+      { grupo: "Utilidades", nome: "Internet", valorCents: 99900, observacao: "", ativo: false }] } });
+  // 600000 - agua 12000 + contador 12000 = 600000; internet desligada fora.
+  if (savedToggle.fixedTotalCents !== 600000 || savedToggle.settings.custosDesativados[0] !== "agua"
+    || savedToggle.settings.observacoes.luz !== "conta da loja" || savedToggle.settings.custosExtras.length !== 2) {
+    throw new Error(`toggle/extra de custo fixo errado: ${JSON.stringify(savedToggle.settings)}`);
+  }
+  await call("saveCmv", { storeId: loja.id, settings: saved.settings });
   // Criar insumo direto na tela do CMV: nome + custo + quantidade no produto
   // ja liga na ficha tecnica e recalcula (item sem ficha ganha custo).
   const cheddar = await call("addCmvIngredient", {

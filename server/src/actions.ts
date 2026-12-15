@@ -3275,12 +3275,18 @@ export type CmvSettings = {
   embalagemCents: number; impostoPercent: number; pagamentoPercent: number;
   cmvMetaPercent: number; estoqueInicialCents: number; comprasMesCents: number;
   estoqueFinalCents: number; faturamentoMesCents: number;
+  // Tela de custos fixos igual referencia: cada despesa pode ser desligada
+  // (toggle) sem perder o valor, tem observacao, e o lojista adiciona
+  // despesas extras nos grupos (Imovel, Utilidades, Pessoal, Administrativo).
+  custosDesativados: string[]; observacoes: Record<string, string>;
+  custosExtras: { grupo: string; nome: string; valorCents: number; observacao: string; ativo: boolean }[];
 };
 export const CMV_DEFAULT: CmvSettings = {
   luzCents: 0, gasCents: 0, aguaCents: 0, aluguelCents: 0,
   funcionariosCents: 0, outrosCents: 0, produtosMes: 0, margemPercent: 30, ifoodPercent: 30,
   embalagemCents: 0, impostoPercent: 0, pagamentoPercent: 0, cmvMetaPercent: 32,
   estoqueInicialCents: 0, comprasMesCents: 0, estoqueFinalCents: 0, faturamentoMesCents: 0,
+  custosDesativados: [], observacoes: {}, custosExtras: [],
 };
 const cmvShape = z.object({
   luzCents: z.number(), gasCents: z.number(), aguaCents: z.number(),
@@ -3290,6 +3296,12 @@ const cmvShape = z.object({
   pagamentoPercent: z.number().default(0), cmvMetaPercent: z.number().default(32),
   estoqueInicialCents: z.number().default(0), comprasMesCents: z.number().default(0),
   estoqueFinalCents: z.number().default(0), faturamentoMesCents: z.number().default(0),
+  custosDesativados: z.array(z.string().max(40)).max(20).default([]),
+  observacoes: z.record(z.string().max(40), z.string().max(200)).default({}),
+  custosExtras: z.array(z.object({
+    grupo: z.string().max(40), nome: z.string().max(80), valorCents: z.number(),
+    observacao: z.string().max(200).default(""), ativo: z.boolean().default(true),
+  })).max(60).default([]),
 });
 function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
   const cents = (v: unknown) => Math.min(100_000_00, Math.max(0, Math.round(Number(v) || 0)));
@@ -3306,6 +3318,14 @@ function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
     cmvMetaPercent: Math.min(90, Math.max(1, Math.round(Number(s.cmvMetaPercent ?? 32) || 32))),
     estoqueInicialCents: cents(s.estoqueInicialCents), comprasMesCents: cents(s.comprasMesCents),
     estoqueFinalCents: cents(s.estoqueFinalCents), faturamentoMesCents: cents(s.faturamentoMesCents),
+    custosDesativados: Array.isArray(s.custosDesativados) ? s.custosDesativados.filter((k) => typeof k === "string").slice(0, 20) : [],
+    observacoes: s.observacoes && typeof s.observacoes === "object"
+      ? Object.fromEntries(Object.entries(s.observacoes).slice(0, 20).map(([k, v]) => [String(k).slice(0, 40), String(v ?? "").slice(0, 200)])) : {},
+    custosExtras: Array.isArray(s.custosExtras) ? s.custosExtras.slice(0, 60).map((c) => ({
+      grupo: String(c?.grupo ?? "").slice(0, 40), nome: String(c?.nome ?? "").slice(0, 80),
+      valorCents: cents(c?.valorCents), observacao: String(c?.observacao ?? "").slice(0, 200),
+      ativo: c?.ativo !== false,
+    })).filter((c) => c.nome.trim()) : [],
   };
 }
 function parseCmv(raw: string): CmvSettings {
@@ -3313,7 +3333,11 @@ function parseCmv(raw: string): CmvSettings {
   catch { return { ...CMV_DEFAULT }; }
 }
 export function cmvFixedTotalCents(s: CmvSettings): number {
-  return s.luzCents + s.gasCents + s.aguaCents + s.aluguelCents + s.funcionariosCents + s.outrosCents;
+  const base: [string, number][] = [["luz", s.luzCents], ["gas", s.gasCents], ["agua", s.aguaCents],
+    ["aluguel", s.aluguelCents], ["funcionarios", s.funcionariosCents], ["outros", s.outrosCents]];
+  const off = new Set(s.custosDesativados ?? []);
+  return base.reduce((sum, [k, v]) => sum + (off.has(k) ? 0 : v), 0)
+    + (s.custosExtras ?? []).reduce((sum, c) => sum + (c.ativo ? c.valorCents : 0), 0);
 }
 export function cmvOverheadPerUnitCents(s: CmvSettings): number {
   return s.produtosMes > 0 ? Math.round(cmvFixedTotalCents(s) / s.produtosMes) : 0;
