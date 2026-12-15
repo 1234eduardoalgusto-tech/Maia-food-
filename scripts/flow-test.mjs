@@ -404,7 +404,7 @@ await check("segmento: cadastro sem segmento nasce Outro e segmento inválido é
   const d = await call("createStore", {
     name: "Loja Teste Sem Segmento",
     email: `teste-sem-segmento-${stamp}@exemplo.com`,
-    taxId: "98765432100",
+    taxId: `9${String(Date.now() % 10000000000).padStart(10, "0")}`,
     whatsapp: `43988${String(Date.now() % 1000000).padStart(6, "0")}`,
     password: "teste1234",
     createdByOwner: false,
@@ -1661,6 +1661,40 @@ await check("acompanhamento cliente 6h: entregue/cancelado some da tela do clien
   const ids = new Set(list.orders.map((o) => o.id));
   if (!ids.has(delivered) || !ids.has(cancelled)) throw new Error("pedido expirado p/ cliente sumiu do painel do lojista");
   return `entregue #${delivered} e cancelado #${cancelled} fora do cliente apos 6h, ainda no painel; em andamento #${active} continua`;
+});
+
+await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, CMV % e preco sugerido", async () => {
+  const loja = await call("createStore", {
+    name: "Loja CMV Teste", email: `cmv-${stamp}@exemplo.com`, taxId: `9${String(Date.now() % 10000000000).padStart(10, "0")}`,
+    whatsapp: `43988${String(Date.now() % 1000000).padStart(6, "0")}`,
+    password: "senha-teste-123", segment: "Lanches / Hamburgueria", createdByOwner: false,
+  });
+  const cat = await call("saveCategory", { storeId: loja.id, name: "Lanches" });
+  const item = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Lanche CMV", priceCents: 2000 });
+  const semCusto = await call("saveItem", { storeId: loja.id, categoryId: cat.id, name: "Item Sem Ficha", priceCents: 1000 });
+  const raw = await call("saveRawMaterial", { storeId: loja.id, name: "Insumo CMV", unit: "un", costCents: 300, stockMilli: null, minStockMilli: 0 });
+  await call("saveItemRecipe", { itemId: item.id, storeId: loja.id, ingredients: [{ rawMaterialId: raw.id, quantityMilli: 2000 }] });
+  // Fixos R$ 6.000/mes / 1.000 produtos = R$ 6,00 de rateio por produto.
+  const saved = await call("saveCmv", { storeId: loja.id, settings: {
+    luzCents: 45000, gasCents: 30000, aguaCents: 12000, aluguelCents: 150000,
+    funcionariosCents: 300000, outrosCents: 63000, produtosMes: 1000, margemPercent: 30,
+  } });
+  if (saved.fixedTotalCents !== 600000 || saved.overheadPerUnitCents !== 600) throw new Error(`rateio errado: ${JSON.stringify(saved)}`);
+  const row = saved.items.find((i) => i.id === item.id);
+  // Insumos R$ 6 (CMV 30% de R$ 20) + rateio R$ 6 = custo completo R$ 12, sobra R$ 8.
+  if (!row || row.ingredientCostCents !== 600 || row.cmvPercent !== 30 || row.totalCostCents !== 1200 || row.profitCents !== 800) {
+    throw new Error(`CMV do item errado: ${JSON.stringify(row)}`);
+  }
+  // Preco sugerido p/ sobrar 30%: 1200 / 0,70 = 1714,28 -> 1715.
+  if (row.suggestedPriceCents !== 1715) throw new Error(`preco sugerido errado: ${row.suggestedPriceCents}`);
+  const sem = saved.items.find((i) => i.id === semCusto.id);
+  if (!sem || sem.ingredientCostCents !== null || saved.itemsWithoutCost !== 1) throw new Error(`item sem ficha devia ficar sem custo: ${JSON.stringify(sem)}`);
+  // Persistiu: getCmv devolve os mesmos custos salvos.
+  const got = await call("getCmv", { storeId: loja.id });
+  if (got.settings.luzCents !== 45000 || got.settings.produtosMes !== 1000 || got.overheadPerUnitCents !== 600) {
+    throw new Error(`CMV nao persistiu: ${JSON.stringify(got.settings)}`);
+  }
+  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15";
 });
 
 const failed = results.filter((r) => !r.ok);

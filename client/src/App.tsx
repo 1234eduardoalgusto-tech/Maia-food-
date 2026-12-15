@@ -2994,7 +2994,7 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
 
 /* -------------------------------- Store panel ------------------------------ */
 
-type PanelScreen = "inicio" | "minhaslojas" | "equipe" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "estoque" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
+type PanelScreen = "inicio" | "minhaslojas" | "equipe" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "estoque" | "cmv" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
 
 export const PANEL_TITLES: Record<PanelScreen, string> = {
   inicio: "Início",
@@ -3007,6 +3007,7 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   cardapio: "Editar Cardápio",
   pausar: "Pausar Itens",
   estoque: "Estoque",
+  cmv: "CMV — Custo do produto",
   disparos: "Disparos WhatsApp",
   cupons: "Cupons de Desconto",
   fidelidade: "Fidelidade/Cashback",
@@ -3046,6 +3047,7 @@ export function canAccessScreen(access: PanelAccess, screen: PanelScreen): boole
     case "cardapio": return has("cardapio");
     case "pausar": return has("cardapio") || has("estoque");
     case "estoque": return has("estoque");
+    case "cmv": return has("financeiro"); // custo/margem: so dono ou quem ele liberar no financeiro
     case "disparos": case "cupons": case "fidelidade": case "marketing": case "social": case "parceiros": case "meulink": return has("marketing");
     case "relatorios": case "consultor": return has("relatorios");
     case "contas": case "indicacoes": return has("financeiro");
@@ -3171,6 +3173,7 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
       { key: "cardapio", label: "Editar Cardápio", icon: <Pencil size={22} />, bg: "#333333" },
       { key: "pausar", label: "Pausar Itens", icon: <PauseCircle size={22} />, bg: "#333333" },
       { key: "estoque", label: "Estoque", icon: <Package size={22} />, bg: "#7e22ce", badge: lowStockCount > 0 ? String(lowStockCount) : undefined },
+      { key: "cmv", label: "CMV", icon: <Calculator size={22} />, bg: "#b45309" },
       { key: "config", label: "Configurações", icon: <Settings size={22} />, bg: "#3b9eff" },
       { key: "minhaslojas", label: "Minhas lojas", icon: <MapPin size={22} />, bg: "#0e7490" },
       { key: "equipe", label: "Equipe", icon: <Users size={22} />, bg: "#0f766e" },
@@ -4581,6 +4584,7 @@ function PainelView({
       {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
       {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} onNavigate={go} />}
       {screen === "estoque" && <EstoqueTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
+      {screen === "cmv" && store && <CmvTab key={store.id} storeId={storeId} onNavigate={go} />}
       {screen === "disparos" && store && <DisparosTab storeId={storeId} store={store} />}
       {screen === "cupons" && store && <CuponsTab key={store.id} storeId={storeId} store={store} />}
       {screen === "fidelidade" && store && <FidelidadeTab key={store.id} storeId={storeId} store={store} />}
@@ -6300,6 +6304,151 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
 /** Tela própria de Estoque (botão na grade Gestão, celular e PC): foco nos
  * insumos que cada lojista cria (matéria-prima), com alertas no topo.
  * Estoque de item pronto é opcional/secundário. */
+
+/* CMV — custo do produto (Gestão): o lojista preenche os custos fixos do
+   mês (luz, gás/energia, água, aluguel, funcionários, outros) e quantos
+   produtos vende no mês; o sistema rateia esse custo por produto e soma
+   com os insumos da ficha técnica de cada item: CMV %, custo completo,
+   sobra e preço sugerido pela margem desejada. */
+function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: PanelScreen) => void }) {
+  const qc = useQueryClient();
+  const cmv = useQuery({ queryKey: ["cmv", storeId], queryFn: () => api.getCmv({ storeId }) });
+  const [form, setForm] = useState<Record<string, string> | null>(null);
+  const [busca, setBusca] = useState("");
+  const [msg, setMsg] = useState("");
+  const [erro, setErro] = useState("");
+  const data = cmv.data;
+  const money = (cents: number) => (cents / 100).toFixed(2).replace(".", ",");
+  useEffect(() => {
+    if (!data || form) return;
+    const s = data.settings;
+    setForm({
+      luz: s.luzCents ? money(s.luzCents) : "", gas: s.gasCents ? money(s.gasCents) : "",
+      agua: s.aguaCents ? money(s.aguaCents) : "", aluguel: s.aluguelCents ? money(s.aluguelCents) : "",
+      funcionarios: s.funcionariosCents ? money(s.funcionariosCents) : "", outros: s.outrosCents ? money(s.outrosCents) : "",
+      produtosMes: s.produtosMes ? String(s.produtosMes) : "", margem: String(s.margemPercent || 30),
+    });
+  }, [data, form]);
+  const save = useMutation({
+    mutationFn: async () => {
+      const f = form ?? {};
+      return api.saveCmv({ storeId, settings: {
+        luzCents: parseBRL(f.luz ?? "") ?? 0, gasCents: parseBRL(f.gas ?? "") ?? 0,
+        aguaCents: parseBRL(f.agua ?? "") ?? 0, aluguelCents: parseBRL(f.aluguel ?? "") ?? 0,
+        funcionariosCents: parseBRL(f.funcionarios ?? "") ?? 0, outrosCents: parseBRL(f.outros ?? "") ?? 0,
+        produtosMes: Math.max(0, Math.round(Number((f.produtosMes ?? "").replace(/\D/g, "")) || 0)),
+        margemPercent: Math.min(90, Math.max(0, Math.round(Number((f.margem ?? "30").replace(",", ".")) || 0))),
+      } });
+    },
+    onSuccess: (r) => { qc.setQueryData(["cmv", storeId], r); setErro(""); setMsg("Custos salvos! O CMV de cada produto já está calculado aqui embaixo."); },
+    onError: (e) => { setMsg(""); setErro(e instanceof Error ? e.message : "Não foi possível salvar. Tente de novo."); },
+  });
+  if (cmv.isPending || !form) return <p className="mt-5 text-[var(--dim)]">Carregando o CMV…</p>;
+  if (!data) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o CMV.</p>;
+  // Prévia ao vivo com o que está digitado (antes mesmo de salvar).
+  const fixed = ["luz", "gas", "agua", "aluguel", "funcionarios", "outros"].reduce((s, k) => s + (parseBRL(form[k] ?? "") ?? 0), 0);
+  const produtosMes = Math.max(0, Math.round(Number((form.produtosMes ?? "").replace(/\D/g, "")) || 0));
+  const margem = Math.min(90, Math.max(0, Math.round(Number((form.margem ?? "30").replace(",", ".")) || 0)));
+  const rateio = produtosMes > 0 ? Math.round(fixed / produtosMes) : 0;
+  const field = (key: string, label: string, placeholder: string) => (
+    <div>
+      <label htmlFor={`cmv-${key}`} className={labelCls}>{label}</label>
+      <input id={`cmv-${key}`} aria-label={label} className={inputCls} value={form[key] ?? ""} inputMode="decimal" placeholder={placeholder}
+        onChange={(e) => { setForm({ ...form, [key]: e.target.value }); setMsg(""); }} />
+    </div>
+  );
+  const q = busca.trim().toLowerCase();
+  const items = data.items.filter((i) => !q || i.name.toLowerCase().includes(q) || i.categoryName.toLowerCase().includes(q));
+  const cmvCor = (p: number | null) => p === null ? "bg-[#f3f3f0] text-[#5c6b62]" : p <= 30 ? "bg-emerald-100 text-emerald-800" : p <= 40 ? "bg-amber-100 text-amber-900" : "bg-red-100 text-red-800";
+  return (
+    <section className="mt-5 space-y-4">
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h3 className="font-display text-lg font-black">Quanto custa de verdade cada produto?</h3>
+        <p className="mt-1 text-sm text-[#5c6b62]">O <strong>CMV</strong> junta os <strong>insumos da ficha técnica</strong> de cada item com a sua parte da <strong>luz, gás/energia, água, aluguel e funcionários</strong>. Preencha os custos do mês e quantos produtos você vende no mês — o sistema divide (rateia) e mostra o custo completo, o CMV % e o preço sugerido.</p>
+      </div>
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h3 className="font-display text-base font-black">1) Custos fixos do mês (R$)</h3>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          {field("luz", "Luz / energia", "Ex.: 450,00")}
+          {field("gas", "Gás", "Ex.: 300,00")}
+          {field("agua", "Água", "Ex.: 120,00")}
+          {field("aluguel", "Aluguel", "Ex.: 1.500,00")}
+          {field("funcionarios", "Funcionários", "Ex.: 3.000,00")}
+          {field("outros", "Outros custos", "Internet, etc.")}
+        </div>
+        <h3 className="mt-5 font-display text-base font-black">2) Rateio e margem</h3>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="cmv-produtos" className={labelCls}>Produtos vendidos no mês</label>
+            <input id="cmv-produtos" aria-label="Produtos vendidos no mês" className={inputCls} value={form.produtosMes ?? ""} inputMode="numeric" placeholder="Ex.: 900"
+              onChange={(e) => { setForm({ ...form, produtosMes: e.target.value }); setMsg(""); }} />
+            <p className="mt-1 text-xs text-[#5c6b62]">Lanches, pizzas, pratos… tudo que sai no mês. E esse número que divide os custos fixos.</p>
+          </div>
+          <div>
+            <label htmlFor="cmv-margem" className={labelCls}>Margem que você quer (%)</label>
+            <input id="cmv-margem" aria-label="Margem desejada em porcentagem" className={inputCls} value={form.margem ?? ""} inputMode="decimal" placeholder="Ex.: 30"
+              onChange={(e) => { setForm({ ...form, margem: e.target.value }); setMsg(""); }} />
+            <p className="mt-1 text-xs text-[#5c6b62]">Quanto você quer que sobre de cada preço, já pagando insumos e custos fixos.</p>
+          </div>
+        </div>
+        <div className="mt-4 grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-xl bg-[#f7f7f4] px-2 py-3"><p className="text-xs font-bold text-[#5c6b62]">Custos fixos/mês</p><p className="font-display text-base font-black">{fmt(fixed)}</p></div>
+          <div className="rounded-xl bg-[#f7f7f4] px-2 py-3"><p className="text-xs font-bold text-[#5c6b62]">Rateio por produto</p><p className="font-display text-base font-black">{produtosMes > 0 ? fmt(rateio) : "—"}</p></div>
+          <div className="rounded-xl bg-[#f7f7f4] px-2 py-3"><p className="text-xs font-bold text-[#5c6b62]">Margem desejada</p><p className="font-display text-base font-black">{margem}%</p></div>
+        </div>
+        {fixed > 0 && produtosMes === 0 && <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">Falta dizer quantos produtos você vende no mês para o rateio entrar em cada produto.</p>}
+        {erro && <p role="alert" className="mt-3 text-sm font-semibold text-red-600">{erro}</p>}
+        {msg && <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2.5 text-sm font-semibold text-emerald-900">{msg}</p>}
+        <button type="button" disabled={save.isPending} onClick={() => save.mutate()} className="mt-4 w-full rounded-xl bg-emerald-700 px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-60">
+          {save.isPending ? "Salvando…" : "Salvar custos e calcular CMV"}
+        </button>
+      </div>
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h3 className="font-display text-base font-black">3) CMV de cada produto</h3>
+        <p className="mt-1 text-sm text-[#5c6b62]">CMV até <strong>30%</strong> está saudável na maioria das lojas; de 30% a 40% pede atenção; acima de 40% o preço ou o custo precisa de ajuste. O preço sugerido já paga insumos + rateio e deixa a sua margem.</p>
+        {data.itemsWithoutCost > 0 && (
+          <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">
+            {data.itemsWithoutCost} {data.itemsWithoutCost === 1 ? "item está" : "itens estão"} sem custo de insumos — monte a ficha técnica dele em <button type="button" onClick={() => onNavigate("estoque")} className="font-black underline underline-offset-2">Estoque → Meus Insumos</button> e ligue no item em Editar Cardápio.
+          </p>
+        )}
+        <input aria-label="Buscar produto no CMV" className={`${inputCls} mt-3`} value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar produto…" />
+        <div className="mt-3 space-y-2.5">
+          {items.length === 0 && <p className="text-sm text-[#5c6b62]">Nenhum produto encontrado. Cadastre itens em Editar Cardápio.</p>}
+          {items.map((i) => {
+            const total = i.ingredientCostCents === null ? null : i.ingredientCostCents + rateio;
+            const cmvPct = i.ingredientCostCents === null || i.priceCents <= 0 ? null : Math.round((i.ingredientCostCents / i.priceCents) * 1000) / 10;
+            const sugerido = total === null || total <= 0 ? null : Math.ceil(total / (1 - margem / 100));
+            return (
+              <article key={i.id} className="rounded-xl border border-[#e7e7e0] p-3.5">
+                <div className="flex items-start gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-display font-black">{i.name}{!i.available && <span className="ml-2 rounded bg-[#f3f3f0] px-1.5 py-0.5 text-xs font-bold text-[#5c6b62]">pausado</span>}</p>
+                    <p className="text-xs text-[#5c6b62]">{i.categoryName} · preço de venda {fmt(i.priceCents)}</p>
+                  </div>
+                  <span className={`shrink-0 rounded-full px-2.5 py-1 font-display text-sm font-black ${cmvCor(cmvPct)}`}>CMV {cmvPct === null ? "—" : `${String(cmvPct).replace(".", ",")}%`}</span>
+                </div>
+                {i.ingredientCostCents === null ? (
+                  <p className="mt-2 text-sm font-semibold text-amber-800">Sem custo de insumos ainda — monte a ficha técnica para o CMV aparecer.</p>
+                ) : (
+                  <dl className="mt-2.5 grid grid-cols-2 gap-x-3 gap-y-1 text-sm sm:grid-cols-4">
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Insumos</dt><dd className="font-bold">{fmt(i.ingredientCostCents)}</dd></div>
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Rateio fixo</dt><dd className="font-bold">{fmt(rateio)}</dd></div>
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Custo completo</dt><dd className="font-bold">{total === null ? "—" : fmt(total)}</dd></div>
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Sobra hoje</dt><dd className={`font-bold ${total !== null && i.priceCents - total < 0 ? "text-red-700" : "text-emerald-700"}`}>{total === null ? "—" : fmt(i.priceCents - total)}</dd></div>
+                  </dl>
+                )}
+                {sugerido !== null && (
+                  <p className="mt-2.5 rounded-lg bg-[#f7f7f4] px-3 py-2 text-sm">Preço sugerido para sobrar {margem}%: <strong className="font-display">{fmt(sugerido)}</strong>{sugerido > i.priceCents ? <span className="font-semibold text-red-700"> — hoje está {fmt(sugerido - i.priceCents)} abaixo</span> : <span className="font-semibold text-emerald-700"> — seu preço já cobre</span>}</p>
+                )}
+              </article>
+            );
+          })}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 function EstoqueTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
   const queryClient = useQueryClient();
   const [parte, setParte] = useState<"itens" | "materia">("materia");

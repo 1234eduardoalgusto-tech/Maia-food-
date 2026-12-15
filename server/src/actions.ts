@@ -3237,6 +3237,89 @@ const abandonedCartShape = z.object({
   recoveredAt: z.string(), createdAt: z.string(), updatedAt: z.string(),
 });
 
+// CMV — custo do produto (Gestao): custos fixos do mes da loja rateados
+// por produto vendido + custo dos insumos da ficha tecnica de cada item.
+// CMV % = insumos / preco de venda. Custo completo = insumos + rateio.
+// Preco sugerido = custo completo / (1 - margem desejada).
+export type CmvSettings = {
+  luzCents: number; gasCents: number; aguaCents: number;
+  aluguelCents: number; funcionariosCents: number; outrosCents: number;
+  produtosMes: number; margemPercent: number;
+};
+export const CMV_DEFAULT: CmvSettings = {
+  luzCents: 0, gasCents: 0, aguaCents: 0, aluguelCents: 0,
+  funcionariosCents: 0, outrosCents: 0, produtosMes: 0, margemPercent: 30,
+};
+const cmvShape = z.object({
+  luzCents: z.number(), gasCents: z.number(), aguaCents: z.number(),
+  aluguelCents: z.number(), funcionariosCents: z.number(), outrosCents: z.number(),
+  produtosMes: z.number(), margemPercent: z.number(),
+});
+function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
+  const cents = (v: unknown) => Math.min(100_000_00, Math.max(0, Math.round(Number(v) || 0)));
+  return {
+    luzCents: cents(s.luzCents), gasCents: cents(s.gasCents), aguaCents: cents(s.aguaCents),
+    aluguelCents: cents(s.aluguelCents), funcionariosCents: cents(s.funcionariosCents),
+    outrosCents: cents(s.outrosCents),
+    produtosMes: Math.min(1_000_000, Math.max(0, Math.round(Number(s.produtosMes) || 0))),
+    margemPercent: Math.min(90, Math.max(0, Math.round(Number(s.margemPercent) || 0))),
+  };
+}
+function parseCmv(raw: string): CmvSettings {
+  try { return cleanCmv({ ...CMV_DEFAULT, ...(JSON.parse(raw || "{}") as Partial<CmvSettings>) }); }
+  catch { return { ...CMV_DEFAULT }; }
+}
+export function cmvFixedTotalCents(s: CmvSettings): number {
+  return s.luzCents + s.gasCents + s.aguaCents + s.aluguelCents + s.funcionariosCents + s.outrosCents;
+}
+export function cmvOverheadPerUnitCents(s: CmvSettings): number {
+  return s.produtosMes > 0 ? Math.round(cmvFixedTotalCents(s) / s.produtosMes) : 0;
+}
+export function cmvSuggestedPriceCents(totalCostCents: number, margemPercent: number): number {
+  const m = Math.min(90, Math.max(0, margemPercent));
+  return totalCostCents > 0 ? Math.ceil(totalCostCents / (1 - m / 100)) : 0;
+}
+const cmvItemShape = z.object({
+  id: z.number(), name: z.string(), categoryName: z.string(), available: z.boolean(),
+  priceCents: z.number(), ingredientCostCents: z.number().nullable(), hasRecipe: z.boolean(),
+  overheadCents: z.number(), totalCostCents: z.number().nullable(),
+  cmvPercent: z.number().nullable(), totalPercent: z.number().nullable(),
+  profitCents: z.number().nullable(), suggestedPriceCents: z.number().nullable(),
+});
+async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineAction>[0]["handler"]>[0]["db"]>, storeId: number, settings: CmvSettings) {
+  const overhead = cmvOverheadPerUnitCents(settings);
+  const cats = await db.select().from(schema.categories).where(eq(schema.categories.storeId, storeId));
+  const catName = new Map(cats.map((c) => [c.id, c.name]));
+  const rows = await db.select().from(schema.items).where(eq(schema.items.storeId, storeId)).orderBy(asc(schema.items.sortOrder), asc(schema.items.name));
+  const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.storeId, storeId));
+  const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, storeId));
+  const rawById = new Map(raws.map((r) => [r.id, r]));
+  const items = rows.filter((i) => !i.deleted).map((i) => {
+    const recipe = ings.filter((g) => g.itemId === i.id);
+    const hasRecipe = recipe.length > 0;
+    const ingredientCostCents = hasRecipe
+      ? recipe.reduce((sum, g) => sum + Math.round((g.quantityMilli / 1000) * (rawById.get(g.rawMaterialId)?.costCents ?? 0)), 0)
+      : (i.costCents ?? null);
+    const totalCostCents = ingredientCostCents === null ? null : ingredientCostCents + overhead;
+    const pct = (v: number | null) => (v === null || i.priceCents <= 0 ? null : Math.round((v / i.priceCents) * 1000) / 10);
+    return {
+      id: i.id, name: i.name, categoryName: catName.get(i.categoryId) ?? "", available: i.available,
+      priceCents: i.priceCents, ingredientCostCents, hasRecipe, overheadCents: overhead,
+      totalCostCents, cmvPercent: pct(ingredientCostCents), totalPercent: pct(totalCostCents),
+      profitCents: totalCostCents === null ? null : i.priceCents - totalCostCents,
+      suggestedPriceCents: totalCostCents === null ? null : cmvSuggestedPriceCents(totalCostCents, settings.margemPercent),
+    };
+  });
+  return {
+    settings, fixedTotalCents: cmvFixedTotalCents(settings), overheadPerUnitCents: overhead,
+    items, itemsWithoutCost: items.filter((i) => i.ingredientCostCents === null).length,
+  };
+}
+const cmvReportShape = z.object({
+  settings: cmvShape, fixedTotalCents: z.number(), overheadPerUnitCents: z.number(),
+  items: z.array(cmvItemShape), itemsWithoutCost: z.number(),
+});
+
 export const Actions = {
 
   ownerLogin: defineAction({
@@ -4474,6 +4557,31 @@ export const Actions = {
       }
       ctx.invalidateQueries();
       return { ok: true, totalCostCents };
+    },
+  }),
+
+  getCmv: defineAction({
+    description: "CMV da loja: custos fixos do mes salvos (luz, gas/energia, agua, aluguel, funcionarios, outros), rateio por produto e, por item do cardapio, custo dos insumos da ficha tecnica, CMV %, custo completo com rateio, sobra e preco sugerido pela margem desejada.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: cmvReportShape,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      return cmvReport(db, args.storeId, parseCmv(store.cmvJson ?? ""));
+    },
+  }),
+
+  saveCmv: defineAction({
+    description: "Salva os custos fixos do mes do CMV (luz, gas/energia, agua, aluguel, funcionarios, outros), quantos produtos a loja vende no mes para o rateio e a margem desejada do preco sugerido; devolve o relatorio recalculado.",
+    request: z.object({ storeId: z.number().int().positive(), settings: cmvShape }),
+    response: cmvReportShape,
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const clean = cleanCmv(args.settings);
+      await db.update(schema.stores).set({ cmvJson: JSON.stringify(clean) }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return cmvReport(db, args.storeId, clean);
     },
   }),
 

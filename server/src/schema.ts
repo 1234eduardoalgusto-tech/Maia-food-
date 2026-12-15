@@ -104,6 +104,10 @@ export const stores = sqliteTable("stores", {
   // carrinho abandonado, Instagram, Google, automação, bônus, redes sociais
   // e histórico de sorteios. Ver MARKETING_DEFAULT em actions.ts.
   marketingJson: text("marketing_json").notNull().default(""),
+  // CMV (Gestao): custos fixos do mes (luz, gas, agua, aluguel,
+  // funcionarios, outros), produtos vendidos no mes e margem desejada,
+  // em JSON por loja. Ver CMV_DEFAULT em actions.ts.
+  cmvJson: text("cmv_json").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
