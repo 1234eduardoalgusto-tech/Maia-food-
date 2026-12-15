@@ -2400,7 +2400,7 @@ function storeCityRow(row: typeof schema.storeCities.$inferSelect, store?: { cit
 /**
  * Cidade da loja = cidade de entrega PADRÃO, automática: informada uma vez
  * na criação da loja (cidade/UF), ela já entra aqui sem o lojista recadastrar
- * em Multi Cidades. Loja antiga (criada antes disso) ganha a padrão na
+ * em tela nenhuma. Loja antiga (criada antes disso) ganha a padrão na
  * primeira leitura/pedido. Outras cidades são opcionais. Se a padrão estava
  * pausada/excluída, volta ativa — checkout nunca trava por falta dela.
  */
@@ -2423,18 +2423,19 @@ export async function ensureDefaultDeliveryCity(db: Db, store: { id: number; cit
   return row ?? null;
 }
 /**
- * Multi Cidades no pedido: a cidade da loja é a entrega padrão automática
- * (sem recadastro). Função ligada + delivery: cliente pode trocar para outra
- * cidade cadastrada (opcional); sem escolha, vale a padrão. Sem id (ex.:
- * Atendimento IA), cidade citada no endereço vence; senão, a padrão.
- * Só recusa se a loja nem cidade/UF tem cadastrada.
+ * Cidade de entrega no pedido: a cidade da loja é a entrega padrão automática
+ * (sem recadastro, sem tela de Multi Cidades — segunda loja em Minhas lojas).
+ * Delivery sem escolha vale a padrão; cidade extra antiga continua aceita.
+ * Sem id (ex.: Atendimento IA), cidade citada no endereço vence; senão, a
+ * padrão. Cidade nunca trava o pedido: loja antiga sem cidade/UF completa
+ * segue como pedido normal (o painel avisa para informar em Gerais).
  */
 export async function resolveDeliveryCity(db: Db, store: typeof schema.stores.$inferSelect, orderType: string, cityId: number | null | undefined, address: string) {
-  if (orderType !== "delivery" || !(store.multiCityEnabled ?? false)) return null;
+  if (orderType !== "delivery") return null;
   const home = await ensureDefaultDeliveryCity(db, store);
   const cities = (await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, store.id)))
     .filter((c) => (c.active ?? true) && !(c.deleted ?? false));
-  if (cities.length === 0) throw new Error(`A ${store.name} ainda não informou a cidade onde fica. Fale com a loja pelo WhatsApp para fechar o pedido.`);
+  if (cities.length === 0) return null;
   if (cityId) {
     const found = cities.find((c) => c.id === cityId);
     if (!found) throw new Error("Escolha uma cidade de entrega da lista da loja para enviar o pedido.");
@@ -2444,7 +2445,7 @@ export async function resolveDeliveryCity(db: Db, store: typeof schema.stores.$i
   const cited = cities.filter((c) => addr.includes(foldKey(c.name)));
   if (cited.length === 1) return cited[0]!;
   if (home) return cities.find((c) => c.id === home.id) ?? home;
-  throw new Error(`Escolha a cidade de entrega ao enviar o pedido: ${cities.map((c) => cityLabelOf({ city: c.name, state: c.state })).join(", ")}.`);
+  return null;
 }
 
 export type OnlineOrderInput = {
@@ -3427,7 +3428,7 @@ export const Actions = {
   }),
 
   getStoreCities: defineAction({
-    description: "Multi Cidades da loja: a cidade onde a loja fica (informada na criação) já é a cidade de entrega padrão automática, sem recadastro; outras cidades cadastradas são opcionais. Devolve também as excluídas (lixeira, para restaurar).",
+    description: "Cidades de entrega da loja: a cidade onde a loja fica (informada na criação) já é a cidade de entrega padrão automática, sem recadastro; outras cidades cadastradas são opcionais. Devolve também as excluídas (lixeira, para restaurar).",
     request: z.object({ storeId: z.number().int().positive() }),
     response: z.object({ enabled: z.boolean(), cities: z.array(storeCityShape), deletedCities: z.array(storeCityShape) }),
     async handler(ctx, args) {
@@ -4574,7 +4575,7 @@ export const Actions = {
   }),
 
   createStore: defineAction({
-    description: "Cadastra uma nova loja no Maia Food de forma simples: nome da loja, cidade/UF onde ela fica (obrigatório na abertura — já vira a cidade de entrega padrão automática, sem recadastro em Multi Cidades), e-mail, CPF ou CNPJ, WhatsApp/telefone e, opcionalmente, o segmento. A loja nasce aprovada automaticamente e cai direto no painel dela. Multicidade: o mesmo dono pode criar várias lojas com o mesmo e-mail/CPF/CNPJ/WhatsApp e a mesma senha — agrupadas em Minhas lojas.",
+    description: "Cadastra uma nova loja no Maia Food de forma simples: nome da loja, cidade/UF onde ela fica (obrigatório na abertura — já vira a cidade de entrega padrão automática, sem recadastro), e-mail, CPF ou CNPJ, WhatsApp/telefone e, opcionalmente, o segmento. A loja nasce aprovada automaticamente e cai direto no painel dela. Multicidade: o mesmo dono pode criar várias lojas com o mesmo e-mail/CPF/CNPJ/WhatsApp e a mesma senha — agrupadas em Minhas lojas.",
     request: z.object({
       name: z.string().trim().min(1).max(80),
       email: z.string().trim().email("Digite um e-mail válido.").max(120),
@@ -4670,7 +4671,7 @@ export const Actions = {
         })
         .returning();
       if (!row) throw new Error("Não foi possível cadastrar a loja.");
-      // Cidade informada na abertura já é a entrega padrão (Multi Cidades).
+      // Cidade informada na abertura já é a entrega padrão automática.
       await ensureDefaultDeliveryCity(db, row);
       // Mensalidade grátis pendente para este e-mail/telefone/CPF-CNPJ
       // (concedida pelo dono antes do cadastro): amarra nesta loja agora.

@@ -1442,7 +1442,7 @@ await check("agente impressora: pareamento, fila automatica sem duplicar, erro/r
 
 
 
-await check("multicidade: dono com varias lojas, marketplace por cidade e Multi Cidades no pedido", async () => {
+await check("minhas lojas: dono com varias lojas, marketplace por cidade e cidade padrao automatica no pedido", async () => {
   const wa = `43912${String(Date.now() % 1000000).padStart(6, "0")}`;
   const base = { name: "Burger Multi Teste", email: `multi-${stamp}@exemplo.com`, taxId: "10120230344", whatsapp: wa, password: "multi1234", segment: "Lanches / Hamburgueria", createdByOwner: false };
   const a = await call("createStore", { ...base, city: "Rolândia", state: "pr" });
@@ -1475,15 +1475,15 @@ await check("multicidade: dono com varias lojas, marketplace por cidade e Multi 
   const autoB = await call("getStoreCities", { storeId: b.id });
   if (!autoB.cities.some((c) => c.isDefault && c.label === "São Paulo/SP")) throw new Error(`padrao 2a loja: ${JSON.stringify(autoB.cities)}`);
   if (!/padrão automática/i.test(await callExpectError("deleteStoreCity", { id: padrao.id, storeId: a.id }))) throw new Error("excluir padrao nao recusou");
-  // Multi Cidades (tela): ativar, editar taxa da padrão, outra opcional, duplicada, excluir/restaurar/apagar
-  await call("setMultiCityEnabled", { storeId: a.id, enabled: true });
+  // Sem tela de Multi Cidades: padrao automatica vale sem ativar nada (enabled=false)
+  if (auto.enabled) throw new Error("loja nova nao devia nascer com toggle ligado");
   const c1 = await call("saveStoreCity", { id: padrao.id, storeId: a.id, name: "Rolândia", state: "PR", deliveryFeeCents: 700, minOrderCents: 2000, deliveryTimeMin: 40 });
   const c2 = await call("saveStoreCity", { storeId: a.id, name: "Cambé", state: "PR" });
   if (!/já está cadastrada/i.test(await callExpectError("saveStoreCity", { storeId: a.id, name: "rolandia", state: "PR" }))) throw new Error("cidade duplicada nao recusou");
   if (!/não encontrada nesta loja/i.test(await callExpectError("deleteStoreCity", { id: c1.id, storeId: b.id }))) throw new Error("isolamento: excluir cidade de outra loja passou");
   await call("deleteStoreCity", { id: c2.id, storeId: a.id });
   let cities = await call("getStoreCities", { storeId: a.id });
-  if (!cities.enabled || cities.cities.length !== 1 || cities.deletedCities.length !== 1) throw new Error(`cadastradas/excluidas: ${JSON.stringify(cities)}`);
+  if (cities.cities.length !== 1 || cities.deletedCities.length !== 1) throw new Error(`cadastradas/excluidas: ${JSON.stringify(cities)}`);
   await call("restoreStoreCity", { id: c2.id, storeId: a.id });
   await call("deleteStoreCity", { id: c2.id, storeId: a.id });
   await call("purgeStoreCity", { id: c2.id, storeId: a.id });
@@ -1501,10 +1501,10 @@ await check("multicidade: dono com varias lojas, marketplace por cidade e Multi 
   const orders = await call("listOrders", { storeId: a.id });
   const mineOrder = orders.orders.find((o) => o.id === placed.orderId);
   if (!mineOrder || mineOrder.deliveryCity !== "Rolândia/PR") throw new Error(`cidade no pedido: ${mineOrder?.deliveryCity}`);
-  // Desativada: pedido sem cidade volta ao normal
+  // Toggle antigo desligado nao muda nada: padrao automatica continua valendo
   await call("setMultiCityEnabled", { storeId: a.id, enabled: false });
   const placed2 = await call("placeOrder", orderArgs);
-  if (!placed2.orderId) throw new Error("pedido sem Multi Cidades nao entrou");
+  if (placed2.totalCents !== 3000 + 700) throw new Error(`pedido padrao sem toggle: ${placed2.totalCents}`);
   return `2 lojas do mesmo dono (${a.slug} + ${b.slug}), cidade no pedido com taxa R$ 7,00`;
 });
 
