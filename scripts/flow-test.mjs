@@ -1724,6 +1724,26 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     || savedToggle.settings.observacoes.luz !== "conta da loja" || savedToggle.settings.custosExtras.length !== 2) {
     throw new Error(`toggle/extra de custo fixo errado: ${JSON.stringify(savedToggle.settings)}`);
   }
+  // Custos fixos personalizados do lojista (tela Custos fixos): adicionar
+  // com nome/valor proprios entra na soma e no rateio; editar o valor e
+  // apagar um da lista recalcula; persiste no getCmv.
+  const savedExtras = await call("saveCmv", { storeId: loja.id, settings: { ...saved.settings,
+    custosExtras: [{ grupo: "Outros", nome: "Internet", valorCents: 15000, observacao: "", ativo: true },
+      { grupo: "Outros", nome: "Contador", valorCents: 12000, observacao: "", ativo: true }] } });
+  // 600000 + internet 15000 + contador 12000 = 627000; rateio 627/produto.
+  if (savedExtras.fixedTotalCents !== 627000 || savedExtras.overheadPerUnitCents !== 627
+    || savedExtras.settings.custosExtras.length !== 2) {
+    throw new Error(`custo fixo personalizado nao somou: ${JSON.stringify(savedExtras.settings)}`);
+  }
+  const savedExtrasEdit = await call("saveCmv", { storeId: loja.id, settings: { ...savedExtras.settings,
+    custosExtras: [{ grupo: "Outros", nome: "Internet fibra", valorCents: 18000, observacao: "", ativo: true }] } });
+  // Editou nome/valor da internet (150->180) e apagou o contador: 618000.
+  const gotExtras = await call("getCmv", { storeId: loja.id });
+  if (savedExtrasEdit.fixedTotalCents !== 618000 || savedExtrasEdit.overheadPerUnitCents !== 618
+    || gotExtras.settings.custosExtras.length !== 1 || gotExtras.settings.custosExtras[0].nome !== "Internet fibra"
+    || gotExtras.settings.custosExtras[0].valorCents !== 18000 || gotExtras.fixedTotalCents !== 618000) {
+    throw new Error(`editar/apagar custo fixo personalizado errado: ${JSON.stringify(gotExtras.settings)}`);
+  }
   await call("saveCmv", { storeId: loja.id, settings: saved.settings });
   // Modulo integrado: ingrediente criado na calculadora entra na ficha
   // tecnica do produto e aparece no cadastro universal (CMV+estoque).

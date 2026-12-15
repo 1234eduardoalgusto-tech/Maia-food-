@@ -4914,7 +4914,7 @@ export const Actions = {
   }),
 
   getCmv: defineAction({
-    description: "CMV da loja: custos fixos do mes salvos (luz, gas/energia, agua, aluguel, funcionarios, outros), rateio por produto e, por item do cardapio, custo dos insumos da ficha tecnica, CMV %, custo completo com rateio, sobra e preco sugerido pela margem desejada.",
+    description: "CMV da loja: custos fixos do mes salvos (luz, gas/energia, agua, aluguel, funcionarios, outros + custos fixos personalizados que o lojista adiciona com nome/valor proprios em custosExtras), rateio por produto e, por item do cardapio, custo dos insumos da ficha tecnica, CMV %, custo completo com rateio, sobra e preco sugerido pela margem desejada.",
     request: z.object({ storeId: z.number().int().positive() }),
     response: cmvReportShape,
     async handler(ctx, args) {
@@ -4925,7 +4925,7 @@ export const Actions = {
   }),
 
   saveCmv: defineAction({
-    description: "Salva os custos fixos do mes do CMV (luz, gas/energia, agua, aluguel, funcionarios, outros), quantos produtos a loja vende no mes para o rateio e a margem desejada do preco sugerido; devolve o relatorio recalculado.",
+    description: "Salva os custos fixos do mes do CMV (luz, gas/energia, agua, aluguel, funcionarios, outros + custos fixos personalizados do lojista em custosExtras: adicionar com nome/valor, editar e apagar pela lista; ativo entra na soma e no rateio), quantos produtos a loja vende no mes para o rateio e a margem desejada do preco sugerido; devolve o relatorio recalculado.",
     request: z.object({ storeId: z.number().int().positive(), settings: cmvShape }),
     response: cmvReportShape,
     async handler(ctx, args) {

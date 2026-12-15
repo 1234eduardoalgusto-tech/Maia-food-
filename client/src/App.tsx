@@ -6302,8 +6302,9 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
  * Estoque de item pronto é opcional/secundário. */
 
 /* CMV simples, do jeito que o Eduardo pediu: so dois paineis por enquanto.
-   1) Custos fixos do mes (agua, luz, gas, aluguel, funcionarios, outros)
-      com rateio por produto.
+   1) Custos fixos do mes (agua, luz, gas, aluguel, funcionarios, outros
+      + quantos custos personalizados o lojista quiser adicionar, com
+      nome/valor proprios, editar e apagar) com rateio por produto.
    2) Calculo de insumo: calculadora da compra + lista com o valor de cada
       quilo/litro/unidade em verdinho, Editar e Apagar.
    O servidor continua com ficha tecnica/PDV/relatorios guardados; aqui a
@@ -6341,6 +6342,11 @@ function CmvTab({ storeId }: { storeId: number }) {
 
   /* ---------- Painel 1: custos fixos ---------- */
   const [cfg, setCfg] = useState<Record<string, string> | null>(null);
+  // Custos fixos personalizados do lojista (internet, contador, sistema...):
+  // ele adiciona quantos quiser, edita nome/valor na propria linha e apaga.
+  // Guardados em settings.custosExtras, que o servidor ja soma no rateio.
+  type CustoExtraForm = { nome: string; valor: string; grupo: string; observacao: string; ativo: boolean };
+  const [extras, setExtras] = useState<CustoExtraForm[] | null>(null);
   useEffect(() => {
     if (!rep || cfg) return;
     const s = rep.settings;
@@ -6349,11 +6355,27 @@ function CmvTab({ storeId }: { storeId: number }) {
       luz: brl(s.luzCents), gas: brl(s.gasCents), agua: brl(s.aguaCents), aluguel: brl(s.aluguelCents),
       funcionarios: brl(s.funcionariosCents), outros: brl(s.outrosCents), produtosMes: String(s.produtosMes || ""),
     });
+    setExtras((s.custosExtras ?? []).map((c) => ({
+      nome: c.nome, valor: brl(c.valorCents), grupo: c.grupo || "Outros",
+      observacao: c.observacao ?? "", ativo: c.ativo !== false,
+    })));
   }, [rep, cfg]);
   const fixoCents = (key: string) => parseBRL(cfg?.[key] ?? "") ?? 0;
-  const totalFixoCents = ["luz", "gas", "agua", "aluguel", "funcionarios", "outros"].reduce((s, k) => s + fixoCents(k), 0);
+  const extrasList = extras ?? [];
+  const extraCents = (c: CustoExtraForm) => parseBRL(c.valor) ?? 0;
+  const totalExtrasCents = extrasList.reduce((s, c) => s + (c.ativo ? extraCents(c) : 0), 0);
+  const totalFixoCents = ["luz", "gas", "agua", "aluguel", "funcionarios", "outros"].reduce((s, k) => s + fixoCents(k), 0)
+    + totalExtrasCents;
   const produtosMes = Math.round(num(cfg?.produtosMes ?? ""));
   const rateioCents = produtosMes > 0 ? Math.round(totalFixoCents / produtosMes) : 0;
+  const setExtra = (i: number, patch: Partial<CustoExtraForm>) =>
+    setExtras(extrasList.map((c, j) => (j === i ? { ...c, ...patch } : c)));
+  const adicionarExtra = () => {
+    if (extrasList.length >= 60) { setErro("Você já tem muitos custos fixos adicionados (máximo 60). Apague algum para adicionar outro."); return; }
+    setErro("");
+    setExtras([...extrasList, { nome: "", valor: "", grupo: "Outros", observacao: "", ativo: true }]);
+  };
+  const apagarExtra = (i: number) => setExtras(extrasList.filter((_, j) => j !== i));
   const salvarFixos = useMutation({
     mutationFn: async () => {
       if (!rep || !cfg) throw new Error("Carregando…");
@@ -6363,11 +6385,24 @@ function CmvTab({ storeId }: { storeId: number }) {
         luzCents: fixoCents("luz"), gasCents: fixoCents("gas"), aguaCents: fixoCents("agua"),
         aluguelCents: fixoCents("aluguel"), funcionariosCents: fixoCents("funcionarios"),
         outrosCents: fixoCents("outros"), produtosMes,
+        custosExtras: extrasList.filter((c) => c.nome.trim()).map((c) => ({
+          grupo: c.grupo || "Outros", nome: c.nome.trim(), valorCents: extraCents(c),
+          observacao: c.observacao, ativo: c.ativo,
+        })),
       } });
     },
     onSuccess: () => okMsg("Custos fixos salvos."),
     onError: errMsg,
   });
+  const salvarFixosClick = () => {
+    for (const c of extrasList) {
+      const nome = c.nome.trim();
+      if (!nome && !c.valor.trim()) continue; // linha vazia: ignora
+      if (!nome) { setErro("Dê um nome pro custo fixo que você adicionou (ex.: Internet)."); return; }
+      if (extraCents(c) <= 0) { setErro(`Coloque o valor do custo fixo "${nome}" do mês.`); return; }
+    }
+    setErro(""); salvarFixos.mutate();
+  };
   const campoFixo = (key: string, label: string, hint?: string) => (
     <div>
       <label className={labelCls}>{label}</label>
@@ -6471,7 +6506,7 @@ function CmvTab({ storeId }: { storeId: number }) {
       {aba === "fixos" && cfg && (
         <section className={card}>
           <h3 className="font-display text-lg font-black">Custos fixos do mês</h3>
-          <p className="mt-1 text-sm text-[#6b6252]">Água, luz, gás e o resto que a loja paga todo mês, vendendo ou não.</p>
+          <p className="mt-1 text-sm text-[#6b6252]">Água, luz, gás e o resto que a loja paga todo mês, vendendo ou não. Faltou algum custo seu? Adicione embaixo, com o nome que você quiser.</p>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             {campoFixo("agua", "Água do mês (R$)")}
             {campoFixo("luz", "Luz / energia do mês (R$)")}
@@ -6481,6 +6516,43 @@ function CmvTab({ storeId }: { storeId: number }) {
             {campoFixo("outros", "Outros custos fixos (R$)")}
             {campoFixo("produtosMes", "Produtos vendidos no mês", "Divide os custos fixos: cada produto carrega um pedaço.")}
           </div>
+
+          <h4 className="font-display mt-6 text-base font-black">Mais custos fixos seus</h4>
+          <p className="mt-1 text-sm text-[#6b6252]">Internet, contador, sistema, aluguel de equipamento, motoboy fixo… adicione quantos precisar. Pra editar, é só mudar o nome ou o valor na linha.</p>
+          {extrasList.length === 0
+            ? <p className="mt-2 text-sm text-[#6b6252]">Nenhum custo a mais ainda.</p>
+            : <ul className="mt-3 space-y-2">
+                {extrasList.map((c, i) => (
+                  <li key={i} className="rounded-2xl border border-[var(--border)] p-3">
+                    <div className="flex items-start gap-2">
+                      <div className="min-w-0 flex-1">
+                        <label className={labelCls}>Nome do custo</label>
+                        <input aria-label={`Nome do custo fixo ${i + 1}`} className={inputCls} value={c.nome}
+                          placeholder="Ex.: Internet" onChange={(e) => setExtra(i, { nome: e.target.value })} />
+                      </div>
+                      <div className="w-28 shrink-0 sm:w-36">
+                        <label className={labelCls}>Valor/mês (R$)</label>
+                        <input aria-label={`Valor do custo fixo ${c.nome.trim() || i + 1}`} className={inputCls} value={c.valor}
+                          inputMode="decimal" placeholder="0,00" onChange={(e) => setExtra(i, { valor: e.target.value })} />
+                      </div>
+                      <button type="button" aria-label={`Apagar custo fixo ${c.nome.trim() || i + 1}`} onClick={() => apagarExtra(i)}
+                        className="mt-6 shrink-0 rounded-lg bg-[#f1ead9] p-2.5 text-[#6b6252]"><Trash2 size={16} /></button>
+                    </div>
+                    <label className="mt-2 flex items-center gap-2 text-sm font-semibold">
+                      <input type="checkbox" checked={c.ativo} onChange={(e) => setExtra(i, { ativo: e.target.checked })} />
+                      Entra na soma dos custos fixos
+                    </label>
+                    {!c.ativo && <p className="mt-0.5 text-xs text-[#6b6252]">Desligado: não entra no total nem no rateio, mas fica guardado aqui.</p>}
+                  </li>
+                ))}
+              </ul>}
+          <button type="button" onClick={adicionarExtra}
+            className="mt-3 flex w-full items-center justify-center gap-2 rounded-full border-2 border-dashed border-[#cbbfa3] px-4 py-3 font-display text-base font-black">
+            <Plus size={19} /> Adicionar outro custo fixo
+          </button>
+          {extrasList.length > 0 && (
+            <p className="mt-2 text-sm font-semibold">Seus custos a mais somam <strong className="text-emerald-700">{fmt(totalExtrasCents)}/mês</strong> — já entram no total verdinho abaixo.</p>
+          )}
           <div className="mt-4 rounded-2xl bg-emerald-100 px-4 py-3">
             <p className="flex items-baseline justify-between">
               <span className="text-xs font-black uppercase tracking-wide text-emerald-900">Total dos custos fixos</span>
@@ -6492,7 +6564,7 @@ function CmvTab({ storeId }: { storeId: number }) {
                 : "Coloque quantos produtos você vende no mês para ver quanto de custo fixo vai em cada um."}
             </p>
           </div>
-          <button type="button" disabled={salvarFixos.isPending} onClick={() => salvarFixos.mutate()}
+          <button type="button" disabled={salvarFixos.isPending} onClick={salvarFixosClick}
             className="mt-3 w-full rounded-full bg-[#171310] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
             Salvar custos fixos
           </button>
