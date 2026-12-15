@@ -69,7 +69,6 @@ Camera,
 Globe,
 Mail,
 Magnet,
-Package,
 Image as ImageIcon,
 Trophy
 } from "lucide-react";
@@ -2994,7 +2993,7 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
 
 /* -------------------------------- Store panel ------------------------------ */
 
-type PanelScreen = "inicio" | "minhaslojas" | "equipe" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "estoque" | "cmv" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
+type PanelScreen = "inicio" | "minhaslojas" | "equipe" | "pedidos" | "pdv" | "mesas" | "caixa" | "cardapio" | "pausar" | "cmv" | "disparos" | "cupons" | "fidelidade" | "marketing" | "relatorios" | "contas" | "mensalidade" | "config" | "impressoras" | "integracoes" | "suporte" | "parceiros" | "indicacoes" | "perfil" | "social" | "consultor" | "fechar" | "treinamento" | "sugestoes" | "meulink" | "atendimento" | "saude";
 
 export const PANEL_TITLES: Record<PanelScreen, string> = {
   inicio: "Início",
@@ -3006,8 +3005,7 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   caixa: "Controle de Caixa",
   cardapio: "Editar Cardápio",
   pausar: "Pausar Itens",
-  estoque: "Estoque",
-  cmv: "CMV — Custo do produto",
+  cmv: "CMV/Estoque",
   disparos: "Disparos WhatsApp",
   cupons: "Cupons de Desconto",
   fidelidade: "Fidelidade/Cashback",
@@ -3046,8 +3044,10 @@ export function canAccessScreen(access: PanelAccess, screen: PanelScreen): boole
     case "caixa": return has("caixa");
     case "cardapio": return has("cardapio");
     case "pausar": return has("cardapio") || has("estoque");
-    case "estoque": return has("estoque");
-    case "cmv": return has("financeiro"); // custo/margem: so dono ou quem ele liberar no financeiro
+    // CMV/Estoque numa janela so (Eduardo, 2026-12-15): financeiro abre os
+    // paineis de custo, estoque abre a aba Estoque; dentro, cada um ve so
+    // as abas que o dono liberou.
+    case "cmv": return has("financeiro") || has("estoque");
     case "disparos": case "cupons": case "fidelidade": case "marketing": case "social": case "parceiros": case "meulink": return has("marketing");
     case "relatorios": case "consultor": return has("relatorios");
     case "contas": case "indicacoes": return has("financeiro");
@@ -3137,7 +3137,7 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
   const fmtWhen = (iso: string) => iso ? new Date(iso).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
   const scopeLabel = (sc: string) => sc === "tudo" ? "Tudo" : sc === "delivery" ? "Delivery" : "MaiaFood + iFood";
   const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
-  // Alerta no botão Estoque: insumo acabando (principal) + item pronto
+  // Alerta no botão CMV/Estoque: insumo acabando (principal) + item pronto
   // controlado acabando (opcional, 5 ou menos, incl. zerado).
   const rawStock = useQuery({ queryKey: ["raw-materials", store.id], queryFn: () => api.listRawMaterials({ storeId: store.id }) });
   const lowRawCount = (rawStock.data?.materials ?? []).filter((m) => m.stockMilli !== null && m.stockMilli <= m.minStockMilli).length;
@@ -3172,8 +3172,7 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
     { title: "Gestão", desktopTitle: "Gestão", buttons: [
       { key: "cardapio", label: "Editar Cardápio", icon: <Pencil size={22} />, bg: "#333333" },
       { key: "pausar", label: "Pausar Itens", icon: <PauseCircle size={22} />, bg: "#333333" },
-      { key: "estoque", label: "Estoque", icon: <Package size={22} />, bg: "#7e22ce", badge: lowStockCount > 0 ? String(lowStockCount) : undefined },
-      { key: "cmv", label: "CMV", icon: <Calculator size={22} />, bg: "#b45309" },
+      { key: "cmv", label: "CMV/Estoque", icon: <Calculator size={22} />, bg: "#b45309", badge: lowStockCount > 0 ? String(lowStockCount) : undefined },
       { key: "config", label: "Configurações", icon: <Settings size={22} />, bg: "#3b9eff" },
       { key: "minhaslojas", label: "Minhas lojas", icon: <MapPin size={22} />, bg: "#0e7490" },
       { key: "equipe", label: "Equipe", icon: <Users size={22} />, bg: "#0f766e" },
@@ -4580,8 +4579,7 @@ function PainelView({
       {screen === "caixa" && store && <CaixaTab key={store.id} store={store} />}
       {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
       {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} onNavigate={go} />}
-      {screen === "estoque" && <EstoqueTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
-      {screen === "cmv" && store && <CmvTab key={store.id} storeId={storeId} />}
+      {screen === "cmv" && store && <CmvTab key={store.id} storeId={storeId} menu={menu.data} loading={menu.isPending} access={access} />}
       {screen === "disparos" && store && <DisparosTab storeId={storeId} store={store} />}
       {screen === "cupons" && store && <CuponsTab key={store.id} storeId={storeId} store={store} />}
       {screen === "fidelidade" && store && <FidelidadeTab key={store.id} storeId={storeId} store={store} />}
@@ -6297,11 +6295,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   );
 }
 
-/** Tela própria de Estoque (botão na grade Gestão, celular e PC): foco nos
- * insumos que cada lojista cria (matéria-prima), com alertas no topo.
- * Estoque de item pronto é opcional/secundário. */
-
-/* CMV simples, do jeito que o Eduardo pediu: tres paineis.
+/* CMV/Estoque numa janela so, do jeito que o Eduardo pediu: quatro abas.
    1) Custos fixos do mes: so a lista que o lojista monta (adicionar custo
       com nome/valor, editar na linha, apagar na lixeira) — sem campo
       travado de agua/luz/etc; valor antigo ja vem como item da lista.
@@ -6311,13 +6305,20 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
    3) Calculo de produtos: escolhe o produto, coloca quanto usa de cada
       insumo e o sistema soma insumos + rateio dos custos fixos = custo
       final do produto (salva na ficha tecnica que ja existe).
+   4) Estoque: a antiga janela Estoque inteira (Meus Insumos, alertas de
+      insumo acabando e item pronto opcional) — sem botao proprio na grade.
+   Equipe: financeiro ve as abas de custo, estoque ve a aba Estoque.
    O servidor continua com ficha tecnica/PDV/relatorios guardados; aqui a
    tela fica enxuta para nao virar bagunca. */
-function CmvTab({ storeId }: { storeId: number }) {
+function CmvTab({ storeId, menu, loading, access = OWNER_ACCESS }: { storeId: number; menu: Menu | undefined; loading: boolean; access?: PanelAccess }) {
   const qc = useQueryClient();
-  const report = useQuery({ queryKey: ["cmv-report", storeId], queryFn: () => api.getCmv({ storeId }) });
-  const materials = useQuery({ queryKey: ["cmv-ingredients", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
-  const [aba, setAba] = useState<"fixos" | "insumo" | "produtos">("fixos");
+  // Dono ve tudo; equipe so as abas liberadas (custo = financeiro,
+  // quantidade = estoque). Quem so tem estoque nem busca custo no servidor.
+  const podeCmv = hasStaffPermission(access, "financeiro");
+  const podeEstoque = hasStaffPermission(access, "estoque");
+  const report = useQuery({ queryKey: ["cmv-report", storeId], queryFn: () => api.getCmv({ storeId }), enabled: podeCmv });
+  const materials = useQuery({ queryKey: ["cmv-ingredients", storeId], queryFn: () => api.listRawMaterials({ storeId }), enabled: podeCmv });
+  const [aba, setAba] = useState<"fixos" | "insumo" | "produtos" | "estoque">(podeCmv ? "fixos" : "estoque");
   const [msg, setMsg] = useState("");
   const [erro, setErro] = useState("");
   const num = (v: string) => Number(String(v).replace(",", ".")) || 0;
@@ -6566,20 +6567,29 @@ function CmvTab({ storeId }: { storeId: number }) {
   const custoFinalDe = (p: (typeof produtos)[number]) =>
     p.ingredientCostCents === null ? null : p.ingredientCostCents + p.packagingCents + rateioProdutoCents;
 
-  if (report.isPending || materials.isPending) return <p className="mt-5 text-[var(--dim)]">Carregando o CMV…</p>;
-  if (!rep) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o CMV. Recarregue a página.</p>;
+  // A aba Estoque nao depende do CMV carregar: se o custo falhar, a
+  // quantidade continua abrindo (e vice-versa).
+  if (aba !== "estoque" && podeCmv && (report.isPending || materials.isPending)) return <p className="mt-5 text-[var(--dim)]">Carregando o CMV…</p>;
+  if (aba !== "estoque" && podeCmv && !rep) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o CMV. Recarregue a página.</p>;
+
+  const abas = ([
+    { v: "fixos", label: "Custos fixos", pode: podeCmv },
+    { v: "insumo", label: "Cálculo de insumo", pode: podeCmv },
+    { v: "produtos", label: "Cálculo de produtos", pode: podeCmv },
+    { v: "estoque", label: "Estoque", pode: podeEstoque },
+  ] as const).filter((a) => a.pode);
 
   return (
     <div className="mt-4 space-y-4">
       <section className={card}>
-        <h2 className="font-display text-xl font-black">CMV</h2>
-        <p className="mt-1 text-sm text-[#6b6252]">Três painéis: os custos fixos do mês, o cálculo de cada insumo e o cálculo de cada produto.</p>
-        <div className="mt-3 grid grid-cols-3 gap-2">
-          {([
-            { v: "fixos", label: "Custos fixos" },
-            { v: "insumo", label: "Cálculo de insumo" },
-            { v: "produtos", label: "Cálculo de produtos" },
-          ] as const).map((a) => (
+        <h2 className="font-display text-xl font-black">CMV/Estoque</h2>
+        <p className="mt-1 text-sm text-[#6b6252]">{podeCmv && podeEstoque
+          ? "Quatro painéis: os custos fixos do mês, o cálculo de cada insumo, o cálculo de cada produto e o estoque."
+          : podeCmv
+            ? "Três painéis: os custos fixos do mês, o cálculo de cada insumo e o cálculo de cada produto."
+            : "Quanto tem de cada insumo, mínimo e aviso quando estiver acabando."}</p>
+        <div className={`mt-3 grid gap-2 ${abas.length === 4 ? "grid-cols-2 sm:grid-cols-4" : abas.length === 3 ? "grid-cols-3" : "grid-cols-1"}`}>
+          {abas.map((a) => (
             <button key={a.v} type="button" aria-pressed={aba === a.v} onClick={() => setAba(a.v)}
               className={`rounded-full px-2 py-2.5 text-[13px] font-black leading-tight sm:text-sm ${aba === a.v ? "bg-[#171310] text-white" : "bg-[#f1ead9] text-[#6b6252]"}`}>
               {a.label}
@@ -6589,6 +6599,8 @@ function CmvTab({ storeId }: { storeId: number }) {
         {erro && <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-800">{erro}</p>}
         {msg && <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{msg}</p>}
       </section>
+
+      {aba === "estoque" && podeEstoque && <EstoqueTab storeId={storeId} menu={menu} loading={loading} />}
 
       {aba === "fixos" && cfg && (
         <section className={card}>
@@ -6918,7 +6930,7 @@ function EstoqueTab({ storeId, menu, loading }: { storeId: number; menu: Menu | 
 
   return (
     <section className="mt-5">
-      <p className="text-sm text-[var(--dim)]">Quanto tem de cada insumo, mínimo e aviso quando estiver acabando. Preço e cálculo ficam no <strong>CMV</strong>, no mesmo cadastro. Insumo ligado na ficha técnica baixa sozinho a cada pedido.</p>
+      <p className="text-sm text-[var(--dim)]">Quanto tem de cada insumo, mínimo e aviso quando estiver acabando. Preço e cálculo ficam nas outras abas do <strong>CMV/Estoque</strong>, no mesmo cadastro. Insumo ligado na ficha técnica baixa sozinho a cada pedido.</p>
 
       {alertCount > 0 ? (
         <div className="mt-3 rounded-2xl border-2 border-red-300 bg-red-50 p-4" role="alert">
@@ -9721,7 +9733,7 @@ function RelatoriosTab({ storeId, view, setView }: { storeId: number; view: stri
             <div className={card}>
               <div>{det.rawMaterialsReport.materials.length ? det.rawMaterialsReport.materials.map((m) => (
                 <p key={m.id} className={row}><span><strong>{m.name}</strong> · {fmt(m.costCents)}/{m.unit}{m.lowStock ? <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-800">estoque baixo</span> : null}<span className="block text-[var(--dim)]">Estoque: {m.stockMilli === null ? "sem controle" : `${(m.stockMilli / 1000).toLocaleString("pt-BR")} ${m.unit}`} · entra em {m.usedInItems} item(ns) · consumido {(m.consumedMilli / 1000).toLocaleString("pt-BR")} {m.unit}</span></span><strong>{fmt(m.consumedCostCents)}</strong></p>
-              )) : empty("Nenhum insumo cadastrado. Cadastre em Estoque → Meus Insumos e monte a ficha técnica dos itens.")}</div>
+              )) : empty("Nenhum insumo cadastrado. Cadastre em CMV/Estoque → Estoque → Meus Insumos e monte a ficha técnica dos itens.")}</div>
             </div>
           </div>
         ) : detailLoading)}
