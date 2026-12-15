@@ -6488,6 +6488,32 @@ function CmvTab({ storeId }: { storeId: number }) {
   // mexer em rendimento/embalagem ja salvos.
   const [produtoId, setProdutoId] = useState<number | null>(null);
   const [produtoQty, setProdutoQty] = useState<Record<number, string>>({});
+  // Lojista novo comeca zerado e cria o produto dele aqui mesmo (nome +
+  // preco de venda), sem precisar ir ao Cardapio primeiro. Nasce pausado
+  // no cardapio ate ele ativar; ja fica escolhido p/ montar o calculo.
+  const [novoProduto, setNovoProduto] = useState({ nome: "", preco: "" });
+  const adicionarProduto = useMutation({
+    mutationFn: async () => {
+      const nome = novoProduto.nome.trim();
+      const precoCents = parseBRL(novoProduto.preco) ?? 0;
+      let categoryId = rep?.categories?.[0]?.id;
+      if (!categoryId) categoryId = (await api.saveCategory({ storeId, name: "Produtos" })).id;
+      const item = await api.saveItem({ storeId, categoryId, name: nome, priceCents: precoCents });
+      await api.setItemAvailable({ id: item.id, storeId, available: false });
+      return item;
+    },
+    onSuccess: (item) => {
+      okMsg(`${novoProduto.nome.trim()} criado (pausado no cardápio). Agora coloque os insumos dele.`);
+      setNovoProduto({ nome: "", preco: "" });
+      setProdutoId(item.id); setProdutoQty({});
+    },
+    onError: errMsg,
+  });
+  const adicionarProdutoClick = () => {
+    if (!novoProduto.nome.trim()) { setErro("Dê um nome pro produto (ex.: Pizza mussarela, Pastel de queijo)."); return; }
+    if ((parseBRL(novoProduto.preco) ?? 0) <= 0) { setErro("Coloque o preço de venda do produto."); return; }
+    setErro(""); adicionarProduto.mutate();
+  };
   const produtos = rep?.items ?? [];
   const produtoSel = produtos.find((p) => p.id === produtoId) ?? null;
   // Rateio que vale na tela: o dos custos fixos como estao no painel 1
@@ -6712,8 +6738,30 @@ function CmvTab({ storeId }: { storeId: number }) {
                 ? `Custo fixo em cada produto: ${fmt(rateioProdutoCents)} (${fmt(totalFixoCents)}/mês ÷ ${qtdBR(produtosMes)} produtos).`
                 : "Custo fixo ainda sem rateio: coloque quantos produtos vende no mês no painel Custos fixos."}
             </p>
+            <div className="mt-3 rounded-2xl border border-[var(--border)] p-3">
+              <p className="font-bold">Adicionar produto seu</p>
+              <p className="text-sm text-[#6b6252]">Nome e preço de venda — ele entra pausado no seu cardápio e já fica escolhido pra montar o cálculo.</p>
+              <div className="mt-2 flex items-start gap-2">
+                <div className="min-w-0 flex-1">
+                  <label className={labelCls}>Nome do produto</label>
+                  <input aria-label="Nome do produto novo" className={inputCls} value={novoProduto.nome}
+                    placeholder="Ex.: Pizza mussarela, Pastel de queijo"
+                    onChange={(e) => setNovoProduto({ ...novoProduto, nome: e.target.value })} />
+                </div>
+                <div className="w-28 shrink-0 sm:w-32">
+                  <label className={labelCls}>Preço de venda (R$)</label>
+                  <input aria-label="Preço de venda do produto novo" className={inputCls} value={novoProduto.preco}
+                    inputMode="decimal" placeholder="0,00"
+                    onChange={(e) => setNovoProduto({ ...novoProduto, preco: e.target.value })} />
+                </div>
+              </div>
+              <button type="button" onClick={adicionarProdutoClick} disabled={adicionarProduto.isPending}
+                className="mt-2 flex w-full items-center justify-center gap-2 rounded-full border-2 border-dashed border-[#cbbfa3] px-4 py-3 font-display text-base font-black disabled:opacity-50">
+                <Plus size={19} /> Adicionar produto
+              </button>
+            </div>
             {produtos.length === 0 ? (
-              <p className="mt-3 text-sm text-[#6b6252]">Nenhum produto no cardápio ainda — crie o produto no Cardápio primeiro, depois monte o cálculo dele aqui.</p>
+              <p className="mt-3 text-sm text-[#6b6252]">Nenhum produto ainda — adicione o primeiro acima.</p>
             ) : (
               <>
                 <label className={`${labelCls} mt-3`}>Produto</label>

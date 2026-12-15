@@ -1996,7 +1996,32 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   const repP3 = await call("getCmv", { storeId: pizza.id });
   const cons2 = repP3.consumption.find((c) => c.name === "Massa");
   if (!cons2 || cons2.wasteMilli !== 500 || cons2.wasteCents !== 500) throw new Error(`desperdicio errado: ${JSON.stringify(cons2)}`);
-  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; modulo integrado ficha/estoque/PDV multissegmento; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05; carne R$150/5kg=R$30/kg, 90g=R$2,70";
+  // Lojista novo (outro segmento) nasce com painel CMV ZERADO: sem fixo,
+  // sem insumo e sem produto de outra loja; ele cria os dele. A loja ja
+  // montada (tipo Brangus) continua intacta.
+  const nova = await call("createStore", {
+    name: "Pastelaria Nova CMV", email: `nova-${stamp}@exemplo.com`, taxId: `7${String(Date.now() % 10000000000).padStart(10, "0")}`,
+    whatsapp: `43986${String(Date.now() % 1000000).padStart(6, "0")}`, password: "segredo123", segment: "Pastelaria",
+  });
+  const repNova = await call("getCmv", { storeId: nova.id });
+  const matsNova = await call("listRawMaterials", { storeId: nova.id });
+  if (repNova.settings.custosExtras.length !== 0 || repNova.settings.produtosMes !== 0
+    || repNova.fixedTotalCents !== 0 || repNova.items.length !== 0 || matsNova.materials.length !== 0) {
+    throw new Error(`lojista novo nao nasceu zerado: ${JSON.stringify({ s: repNova.settings, items: repNova.items.length, mats: matsNova.materials.length })}`);
+  }
+  await call("saveCmv", { storeId: nova.id, settings: { ...repNova.settings, produtosMes: 500,
+    custosExtras: [{ grupo: "Outros", nome: "Gas", valorCents: 30000, observacao: "", ativo: true }] } });
+  await call("addCmvIngredient", { storeId: nova.id, name: "Queijo pastel", unit: "kg", costCents: 3500, packageCents: 17500, packageQuantityMilli: 5000 });
+  const catNova = (await call("getCmv", { storeId: nova.id })).categories[0];
+  const pastel = await call("saveItem", { storeId: nova.id, categoryId: catNova.id, name: "Pastel de queijo", priceCents: 1500 });
+  await call("setItemAvailable", { id: pastel.id, storeId: nova.id, available: false });
+  const repNova2 = await call("getCmv", { storeId: nova.id });
+  if (repNova2.settings.custosExtras.length !== 1 || repNova2.items.length !== 1 || repNova2.items[0].available !== false) {
+    throw new Error(`lojista novo nao criou os dele: ${JSON.stringify(repNova2.items)}`);
+  }
+  const repLojaMontada = await call("getCmv", { storeId: loja.id });
+  if (!repLojaMontada.items.some((i) => i.name === "Lanche CMV")) throw new Error("loja montada foi alterada");
+  return "lojista novo zerado cria fixo/insumo/produto dele, loja montada intacta; insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; modulo integrado ficha/estoque/PDV multissegmento; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05; carne R$150/5kg=R$30/kg, 90g=R$2,70";
 });
 
 const failed = results.filter((r) => !r.ok);
