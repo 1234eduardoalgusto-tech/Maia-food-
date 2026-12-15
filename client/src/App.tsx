@@ -6208,7 +6208,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   return (
     <div className="mt-4 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
       <p className="font-display text-lg font-black">Meus insumos — quantidade</p>
-      <p className="text-sm text-[var(--dim)]">Cada loja cria os seus insumos do seu jeito (pão, carne, cheddar, bacon…). Só o nome já cria; quanto tem e mínimo são opcionais. Aqui é só <strong>quantidade e ficha técnica</strong> — a lista do <strong>CMV</strong> é separada e não aparece aqui.</p>
+      <p className="text-sm text-[var(--dim)]">Cada loja cria os seus insumos do seu jeito (pão, carne, cheddar, bacon…). Só o nome já cria; quanto tem e mínimo são opcionais. Os mesmos insumos do <strong>CMV</strong>: preço, ficha técnica e quantidade num cadastro só.</p>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       <form className="mt-3 grid gap-2 sm:grid-cols-2" onSubmit={(e) => { e.preventDefault(); if (!name.trim()) { setErr("Digite o nome do insumo."); return; } save.mutate(); }}>
         <div><label htmlFor="raw-name" className={labelCls}>Nome do produto / ingrediente</label><input id="raw-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pão brioche" /></div>
@@ -6281,7 +6281,7 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
                     );
                   })}
                 </div>
-                <p className="mt-2 text-sm text-[var(--dim)]">Aqui é só a quantidade que baixa do estoque a cada pedido, com os insumos do Estoque. Ingrediente do <strong>CMV</strong> fica separado e não entra na ficha.</p>
+                <p className="mt-2 text-sm text-[var(--dim)]">Quantidade que baixa do estoque a cada pedido, pela ficha técnica do produto (CMV).</p>
                 <button type="button" disabled={saveRecipe.isPending} className={`${btnPrimary} mt-2`} onClick={() => {
                   // quantidades já salvas e não tocadas entram no salvamento
                   const merged: Record<number, string> = {};
@@ -6301,107 +6301,110 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
  * insumos que cada lojista cria (matéria-prima), com alertas no topo.
  * Estoque de item pronto é opcional/secundário. */
 
-/* CMV mínimo (pedido do Eduardo: arrancar a parte dos lanches/produtos):
-   só a calculadora dos prints + a lista de ingredientes, com o CMV de
-   cada produto/ingrediente calculado na hora. 1 identificação, 2 valor
-   da compra, 3 quanto utiliza, 4 resultado automático, adicionar
-   ingrediente à lista. Sem lista de lanches/produtos, gastos fixos,
-   iFood, meta, ranking, delivery/balcão nem telas extras. */
+/* Modulo CMV + Ficha Tecnica MULTISSEGMENTO (hamburgueria, pizzaria,
+   restaurante, marmita, sushi, pastelaria, acai, sorveteria, padaria,
+   cafeteria, espetinho, food truck...): cadastro universal de insumos,
+   ficha tecnica de qualquer produto/receita, calculo automatico de CMV,
+   integracao com PDV (custo gravado na venda + baixa de estoque),
+   formacao de preco e painel de gestao. Cada loja so ve os dados dela. */
 function CmvTab({ storeId }: { storeId: number }) {
   const qc = useQueryClient();
-  const materials = useQuery({ queryKey: ["cmv-ingredients", storeId], queryFn: () => api.listRawMaterials({ storeId, origin: "cmv" }) });
-  const [f, setF] = useState({ nome: "", valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" });
-  const [editingId, setEditingId] = useState<number | null>(null);
+  const report = useQuery({ queryKey: ["cmv-report", storeId], queryFn: () => api.getCmv({ storeId }) });
+  const materials = useQuery({ queryKey: ["cmv-ingredients", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
+  const [aba, setAba] = useState<"painel" | "insumos" | "fichas" | "preco" | "relatorios">("painel");
   const [msg, setMsg] = useState("");
   const [erro, setErro] = useState("");
-  const num = (v: string) => Number(v.replace(",", ".")) || 0;
+  const num = (v: string) => Number(String(v).replace(",", ".")) || 0;
   const fator = (u: string) => (u === "kg" || u === "L" ? 1000 : 1);
   const familia = (u: string) => (u === "kg" || u === "g" ? "peso" : u === "L" || u === "ml" ? "volume" : "contagem");
   const baseLabel = (u: string) => (familia(u) === "peso" ? "grama" : familia(u) === "volume" ? "ml" : "unidade");
   const unidades = [
     { v: "kg", label: "Quilo" }, { v: "g", label: "Grama" }, { v: "L", label: "Litro" },
-    { v: "ml", label: "ML" }, { v: "un", label: "Unidade" },
+    { v: "ml", label: "ML" }, { v: "un", label: "Unidade" }, { v: "pacote", label: "Pacote" },
+    { v: "caixa", label: "Caixa" }, { v: "fatia", label: "Fatia" },
   ];
   const unitLabel = (u: string) => unidades.find((x) => x.v === u)?.label.toLowerCase() ?? u;
   const qtdBR = (n: number) => n.toLocaleString("pt-BR", { maximumFractionDigits: 3 });
+  const fmtPreciso = (cents: number) => `R$ ${(cents / 100).toFixed(4).replace(".", ",")}`;
+  const pctBR = (v: number | null) => (v === null ? "—" : `${String(v).replace(".", ",")}%`);
+  const card = "rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4";
+  const invalidar = () => {
+    qc.invalidateQueries({ queryKey: ["cmv-report", storeId] });
+    qc.invalidateQueries({ queryKey: ["cmv-ingredients", storeId] });
+    qc.invalidateQueries({ queryKey: ["raw-materials", storeId] });
+    qc.invalidateQueries({ queryKey: ["menu", storeId] });
+  };
+  const okMsg = (m: string) => { setErro(""); setMsg(m); invalidar(); };
+  const errMsg = (e: unknown) => { setMsg(""); setErro(e instanceof Error ? e.message : "Não foi possível. Tente de novo."); };
 
-  // Conta ao vivo, igual ao print: valor ÷ quantidade comprada = custo
-  // por grama/ml/unidade; quantidade usada × esse custo = custo no produto.
+  const rep = report.data;
+  const mats = materials.data?.materials ?? [];
+  const itens = rep?.items ?? [];
+
+  /* ---------- Insumos: calculadora universal ---------- */
+  const [f, setF] = useState({ nome: "", categoria: "", fornecedor: "", valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "", estoque: "", minimo: "", produtoId: "" });
+  const [editingId, setEditingId] = useState<number | null>(null);
   const valorCents = parseBRL(f.valor) ?? 0;
-  const compraBase = num(f.qtdCompra) * fator(f.unidade); // em g, ml ou un
+  const compraBase = num(f.qtdCompra) * fator(f.unidade);
   const usoBase = num(f.uso) * fator(f.unidadeUso);
   const perda = Math.min(99, Math.max(0, num(f.perda)));
   const custoBaseCents = compraBase > 0 && valorCents > 0 ? valorCents / compraBase / (1 - perda / 100) : 0;
   const custoUsoCents = usoBase > 0 && custoBaseCents > 0 ? Math.round(usoBase * custoBaseCents) : null;
-  const fmtPreciso = (cents: number) => `R$ ${(cents / 100).toFixed(4).replace(".", ",")}`;
-
-  const invalidar = () => {
-    qc.invalidateQueries({ queryKey: ["cmv-ingredients", storeId] });
-  };
   const adicionar = useMutation({
     mutationFn: async () => api.addCmvIngredient({
       storeId, rawMaterialId: editingId, name: f.nome.trim(), unit: f.unidade,
+      category: f.categoria.trim(), supplier: f.fornecedor.trim(),
       costCents: num(f.qtdCompra) > 0 ? Math.round(valorCents / num(f.qtdCompra)) : 0,
       yieldPercent: Math.max(1, 100 - Math.round(perda)),
       packageCents: valorCents,
       packageQuantityMilli: Math.round(num(f.qtdCompra) * 1000),
-      itemId: null,
+      itemId: f.produtoId ? Number(f.produtoId) : null,
       quantityMilli: Math.round((usoBase / fator(f.unidade)) * 1000),
+      stockMilli: f.estoque.trim() === "" ? null : Math.round(num(f.estoque) * 1000),
+      minStockMilli: Math.round(num(f.minimo) * 1000),
     }),
-    onSuccess: () => {
-      invalidar();
-      setErro("");
-      setMsg(editingId
-        ? `${f.nome.trim()} atualizado na lista de ingredientes abaixo.`
-        : `${f.nome.trim()} adicionado à lista de ingredientes abaixo.`);
+    onSuccess: (r) => {
+      okMsg(r.linked
+        ? `${f.nome.trim()} salvo e já entrou na ficha técnica do produto. Custo recalculado sozinho.`
+        : editingId ? `${f.nome.trim()} atualizado. Preço novo já vale nas fichas e no CMV.` : `${f.nome.trim()} adicionado ao cadastro de insumos.`);
       setEditingId(null);
-      setF({ ...f, nome: "", valor: "", qtdCompra: "", uso: "", perda: "" });
+      setF({ ...f, nome: "", valor: "", qtdCompra: "", uso: "", perda: "", estoque: "", minimo: "" });
     },
-    onError: (e) => { setMsg(""); setErro(e instanceof Error ? e.message : "Não foi possível adicionar. Tente de novo."); },
+    onError: errMsg,
   });
-  const apagarIngrediente = useMutation({
-    mutationFn: async (id: number) => api.deleteRawMaterial({ id, storeId }),
-    onSuccess: invalidar,
+  const apagarIngrediente = useMutation({ mutationFn: async (id: number) => api.deleteRawMaterial({ id, storeId }), onSuccess: () => okMsg("Insumo apagado e tirado das fichas."), onError: errMsg });
+  const movimentar = useMutation({
+    mutationFn: async (a: { id: number; type: "entrada" | "descarte"; qtyMilli: number }) =>
+      api.adjustRawStock({ storeId, rawMaterialId: a.id, type: a.type, quantityMilli: a.qtyMilli }),
+    onSuccess: () => okMsg("Estoque atualizado e registrado no relatório."), onError: errMsg,
   });
-  const submit = () => {
+  const submitInsumo = () => {
     if (!f.nome.trim()) { setErro("Digite o nome do produto / ingrediente."); return; }
     if (valorCents <= 0) { setErro("Coloque quanto você pagou na compra."); return; }
     if (!(num(f.qtdCompra) > 0)) { setErro("Coloque a quantidade que veio na compra."); return; }
-    if (familia(f.unidadeUso) !== familia(f.unidade)) { setErro("A unidade do uso tem que combinar com a da compra (compra em quilo → uso em grama ou quilo)."); return; }
+    if (f.uso.trim() && familia(f.unidadeUso) !== familia(f.unidade)) { setErro("A unidade do uso tem que combinar com a da compra (compra em quilo → uso em grama ou quilo)."); return; }
+    if (f.produtoId && !(num(f.uso) > 0)) { setErro("Para entrar na ficha do produto, coloque quanto você utiliza dele."); return; }
     setErro(""); adicionar.mutate();
   };
-  // Editar da lista: abre a calculadora já preenchida com os valores salvos
-  // (nome, valor e quantidade da compra, unidade e perda). Salvar atualiza
-  // o mesmo ingrediente, sem duplicar.
-  type MaterialCmv = { id: number; name: string; unit: string; costCents: number; yieldPercent: number; packageCents: number; packageQuantityMilli: number };
-  const irParaCalculadora = () => {
-    document.getElementById("cmv-calculadora")?.scrollIntoView({ behavior: "smooth", block: "start" });
-    window.setTimeout(() => document.getElementById("cmv-nome")?.focus(), 350);
-  };
+  type MaterialCmv = (typeof mats)[number];
   const editarIngrediente = (m: MaterialCmv) => {
     const semPacote = !(m.packageCents > 0 && m.packageQuantityMilli > 0);
-    setEditingId(m.id);
-    setErro("");
+    setEditingId(m.id); setErro("");
     setMsg(semPacote
       ? `Editando ${m.name}: falta a quantidade da compra — você pagou ${fmt(m.costCents)} em quanto? Coloque no passo 2 e salve.`
       : `Editando ${m.name} — mude o que precisar e toque em Salvar edição.`);
     setF({
-      nome: m.name,
+      nome: m.name, categoria: m.category, fornecedor: m.supplier,
       valor: ((semPacote ? m.costCents : m.packageCents) / 100).toFixed(2).replace(".", ","),
       qtdCompra: semPacote ? "" : String(m.packageQuantityMilli / 1000).replace(".", ","),
-      unidade: m.unit,
-      uso: "",
-      unidadeUso: m.unit === "kg" ? "g" : m.unit === "L" ? "ml" : m.unit,
+      unidade: m.unit, uso: "", unidadeUso: m.unit === "kg" ? "g" : m.unit === "L" ? "ml" : m.unit,
       perda: m.yieldPercent < 100 ? String(100 - m.yieldPercent) : "",
+      estoque: m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ","),
+      minimo: m.minStockMilli > 0 ? String(m.minStockMilli / 1000).replace(".", ",") : "",
+      produtoId: "",
     });
-    irParaCalculadora();
+    document.getElementById("cmv-calculadora")?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
-  const cancelarEdicao = () => {
-    setEditingId(null); setMsg(""); setErro("");
-    setF({ nome: "", valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" });
-  };
-  if (materials.isPending) return <p className="mt-5 text-[var(--dim)]">Carregando o CMV…</p>;
-
   const chips = (valor: string, onPick: (u: string) => void) => (
     <div className="mt-2 flex flex-wrap gap-1.5">
       {unidades.map((u) => (
@@ -6412,109 +6415,489 @@ function CmvTab({ storeId }: { storeId: number }) {
       ))}
     </div>
   );
-  const tituloPasso = "font-display text-lg font-black";
-  const card = "rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4";
+
+  /* ---------- Ficha técnica ---------- */
+  const [produtoId, setProdutoId] = useState<number | null>(null);
+  const produto = itens.find((i) => i.id === produtoId) ?? itens[0] ?? null;
+  const [linhas, setLinhas] = useState<{ rawMaterialId: number; quantityMilli: number }[] | null>(null);
+  const [porcoes, setPorcoes] = useState("");
+  const [embalagemProd, setEmbalagemProd] = useState("");
+  const [novoIng, setNovoIng] = useState("");
+  const [novaQtd, setNovaQtd] = useState("");
+  const [novoProd, setNovoProd] = useState({ nome: "", preco: "", categoriaId: "" });
+  useEffect(() => { setLinhas(null); setPorcoes(""); setEmbalagemProd(""); }, [produto?.id]);
+  const linhasAtuais = linhas ?? (produto?.ingredients ?? []).map((g) => ({ rawMaterialId: g.rawMaterialId, quantityMilli: g.quantityMilli }));
+  const porcoesNum = Math.max(1, Math.round(num(porcoes) || produto?.portions || 1));
+  const custoLinha = (rawMaterialId: number, quantityMilli: number) => {
+    const m = mats.find((x) => x.id === rawMaterialId);
+    return m ? Math.round((quantityMilli / 1000) * m.effectiveCostCents) : 0;
+  };
+  const custoReceita = linhasAtuais.reduce((s, l) => s + custoLinha(l.rawMaterialId, l.quantityMilli), 0);
+  const custoPorcao = Math.round(custoReceita / porcoesNum);
+  const salvarFicha = useMutation({
+    mutationFn: async () => {
+      if (!produto) throw new Error("Escolha um produto.");
+      return api.saveItemRecipe({
+        itemId: produto.id, storeId, ingredients: linhasAtuais, portions: porcoesNum,
+        packagingCents: embalagemProd.trim() === "" ? (produto.packagingCents ?? 0) : (parseBRL(embalagemProd) ?? 0),
+      });
+    },
+    onSuccess: (r) => { setLinhas(null); okMsg(`Ficha salva: receita ${fmt(r.recipeCostCents)} ÷ ${r.portions} porção(ões) = ${fmt(r.totalCostCents)} por porção. Venda no PDV já baixa o estoque e grava esse custo.`); },
+    onError: errMsg,
+  });
+  const criarProduto = useMutation({
+    mutationFn: async () => {
+      const catId = Number(novoProd.categoriaId) || rep?.categories[0]?.id;
+      if (!catId) throw new Error("Crie uma categoria no cardápio primeiro.");
+      return api.saveItem({ storeId, categoryId: catId, name: novoProd.nome.trim(), priceCents: parseBRL(novoProd.preco) ?? 0 });
+    },
+    onSuccess: (r) => { setNovoProd({ nome: "", preco: "", categoriaId: "" }); setProdutoId(r.id); okMsg("Produto criado — agora monte a ficha técnica dele aqui embaixo."); },
+    onError: errMsg,
+  });
+
+  /* ---------- Preço de venda / configurações ---------- */
+  const [cfg, setCfg] = useState<Record<string, string> | null>(null);
+  useEffect(() => {
+    if (!rep || cfg) return;
+    const s = rep.settings;
+    const brl = (c: number) => (c / 100).toFixed(2).replace(".", ",");
+    setCfg({
+      luz: brl(s.luzCents), gas: brl(s.gasCents), agua: brl(s.aguaCents), aluguel: brl(s.aluguelCents),
+      funcionarios: brl(s.funcionariosCents), outros: brl(s.outrosCents), produtosMes: String(s.produtosMes || ""),
+      margem: String(s.margemPercent), ifood: String(s.ifoodPercent), embalagem: brl(s.embalagemCents),
+      imposto: String(s.impostoPercent).replace(".", ","), pagamento: String(s.pagamentoPercent).replace(".", ","),
+      meta: String(s.cmvMetaPercent), estoqueInicial: brl(s.estoqueInicialCents), comprasMes: brl(s.comprasMesCents),
+      estoqueFinal: brl(s.estoqueFinalCents), faturamentoMes: brl(s.faturamentoMesCents),
+    });
+  }, [rep, cfg]);
+  const salvarCfg = useMutation({
+    mutationFn: async () => {
+      if (!rep || !cfg) throw new Error("Carregando…");
+      return api.saveCmv({ storeId, settings: {
+        ...rep.settings,
+        luzCents: parseBRL(cfg.luz ?? "") ?? 0, gasCents: parseBRL(cfg.gas ?? "") ?? 0, aguaCents: parseBRL(cfg.agua ?? "") ?? 0,
+        aluguelCents: parseBRL(cfg.aluguel ?? "") ?? 0, funcionariosCents: parseBRL(cfg.funcionarios ?? "") ?? 0,
+        outrosCents: parseBRL(cfg.outros ?? "") ?? 0, produtosMes: Math.round(num(cfg.produtosMes ?? "")),
+        margemPercent: num(cfg.margem ?? ""), ifoodPercent: num(cfg.ifood ?? ""), embalagemCents: parseBRL(cfg.embalagem ?? "") ?? 0,
+        impostoPercent: num(cfg.imposto ?? ""), pagamentoPercent: num(cfg.pagamento ?? ""), cmvMetaPercent: num(cfg.meta ?? "") || 32,
+        estoqueInicialCents: parseBRL(cfg.estoqueInicial ?? "") ?? 0, comprasMesCents: parseBRL(cfg.comprasMes ?? "") ?? 0,
+        estoqueFinalCents: parseBRL(cfg.estoqueFinal ?? "") ?? 0, faturamentoMesCents: parseBRL(cfg.faturamentoMes ?? "") ?? 0,
+      } });
+    },
+    onSuccess: () => okMsg("Custos e taxas salvos — preços sugeridos recalculados."),
+    onError: errMsg,
+  });
+  const campoCfg = (key: string, label: string, hint?: string) => (
+    <div>
+      <label className={labelCls}>{label}</label>
+      <input aria-label={label} className={inputCls} inputMode="decimal" value={cfg?.[key] ?? ""}
+        onChange={(e) => setCfg({ ...(cfg ?? {}), [key]: e.target.value })} />
+      {hint && <p className="mt-0.5 text-xs text-[#6b6252]">{hint}</p>}
+    </div>
+  );
+
+  if (report.isPending || materials.isPending) return <p className="mt-5 text-[var(--dim)]">Carregando o CMV…</p>;
+  if (!rep) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o CMV. Recarregue a página.</p>;
+
+  const abas: { v: typeof aba; label: string }[] = [
+    { v: "painel", label: "Painel" }, { v: "insumos", label: "Insumos" },
+    { v: "fichas", label: "Fichas técnicas" }, { v: "preco", label: "Preço de venda" },
+    { v: "relatorios", label: "Relatórios" },
+  ];
+  const cmvCor = (v: number | null) => v === null ? "bg-[#f1ead9] text-[#6b6252]" : v <= 30 ? "bg-emerald-100 text-emerald-800" : v <= 40 ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800";
 
   return (
     <div className="mt-4 space-y-4">
-      {/* Calculadora igual aos prints */}
-      <section id="cmv-calculadora" className={`${card} scroll-mt-4`}>
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="font-display text-xl font-black">Calculadora de CMV</h2>
-          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-black text-emerald-800">{editingId ? "Editando" : "Ativa"}</span>
-        </div>
-        <p className="mt-1 text-sm text-[#6b6252]">Lista só do CMV, separada do Estoque: ingrediente daqui não entra no Estoque nem na ficha técnica.</p>
-
-        <h3 className={`${tituloPasso} mt-4`}>1. Identificação do ingrediente</h3>
-        <label htmlFor="cmv-nome" className={`${labelCls} mt-2`}>Nome do produto / ingrediente</label>
-        <input id="cmv-nome" aria-label="Nome do produto / ingrediente" className={inputCls} value={f.nome}
-          placeholder="Ex.: Carne bovina, queijo, arroz…" onChange={(e) => setF({ ...f, nome: e.target.value })} />
-        <h3 className={`${tituloPasso} mt-5`}>2. Valor da compra</h3>
-        <label htmlFor="cmv-valor" className={`${labelCls} mt-2`}>Quanto você pagou? (R$)</label>
-        <input id="cmv-valor" aria-label="Quanto você pagou" className={inputCls} value={f.valor} inputMode="decimal"
-          placeholder="Ex.: 150" onChange={(e) => setF({ ...f, valor: e.target.value })} />
-        <label htmlFor="cmv-qtd-compra" className={`${labelCls} mt-3`}>Quantidade que veio na compra</label>
-        <input id="cmv-qtd-compra" aria-label="Quantidade que veio na compra" className={inputCls} value={f.qtdCompra} inputMode="decimal"
-          placeholder="Ex.: 5" onChange={(e) => setF({ ...f, qtdCompra: e.target.value })} />
-        {chips(f.unidade, (u) => setF({ ...f, unidade: u, unidadeUso: u === "kg" ? "g" : u === "L" ? "ml" : u }))}
-
-        <h3 className={`${tituloPasso} mt-5`}>3. Quanto você utiliza?</h3>
-        <label htmlFor="cmv-uso" className={`${labelCls} mt-2`}>Quantidade utilizada</label>
-        <input id="cmv-uso" aria-label="Quantidade utilizada" className={inputCls} value={f.uso} inputMode="decimal"
-          placeholder="Ex.: 90" onChange={(e) => setF({ ...f, uso: e.target.value })} />
-        {chips(f.unidadeUso, (u) => setF({ ...f, unidadeUso: u }))}
-        <label htmlFor="cmv-perda" className={`${labelCls} mt-3`}>Perda no preparo (opcional, %)</label>
-        <input id="cmv-perda" aria-label="Perda no preparo em porcentagem" className={inputCls} value={f.perda} inputMode="decimal"
-          placeholder="0" onChange={(e) => setF({ ...f, perda: e.target.value })} />
-        <p className="mt-1 text-sm text-[#6b6252]">Ex.: perda de peso da carne depois de limpar ou preparar. Deixe zero se não quiser considerar.</p>
-
-        <h3 className={`${tituloPasso} mt-5`}>4. Resultado automático</h3>
-        <div className="mt-2 rounded-2xl bg-[#171310] p-4 text-white">
-          <p className="text-sm font-semibold text-[#cfc4ae]">Custo do ingrediente utilizado</p>
-          <p className="font-display text-4xl font-black text-emerald-400">{custoUsoCents === null ? "R$ 0,00" : fmt(custoUsoCents)}</p>
-          <div className="mt-3 space-y-1.5 border-t border-white/15 pt-3 text-sm">
-            <p className="flex justify-between gap-2"><span className="text-[#cfc4ae]">Custo por grama / ml / unidade</span><strong>{custoBaseCents > 0 ? fmtPreciso(custoBaseCents) : "—"}</strong></p>
-            <p className="flex justify-between gap-2"><span className="text-[#cfc4ae]">Custo total da compra</span><strong>{valorCents > 0 ? fmt(valorCents) : "—"}</strong></p>
-            <p className="flex justify-between gap-2"><span className="text-[#cfc4ae]">Quantidade comprada convertida</span><strong>{compraBase > 0 ? `${qtdBR(compraBase)} ${familia(f.unidade) === "peso" ? "g" : familia(f.unidade) === "volume" ? "ml" : unitLabel(f.unidade)}` : "—"}</strong></p>
-          </div>
+      <section className={card}>
+        <h2 className="font-display text-xl font-black">CMV e Ficha Técnica</h2>
+        <p className="mt-1 text-sm text-[#6b6252]">
+          Para qualquer tipo de comida — hambúrguer, pizza, marmita, sushi, açaí, pastel, bolo, café…
+          Você cadastra os insumos, monta a receita de cada produto e o sistema calcula o custo, sugere o preço
+          e baixa o estoque sozinho a cada venda no PDV, no delivery e na mesa.
+        </p>
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          {abas.map((a) => (
+            <button key={a.v} type="button" aria-pressed={aba === a.v} onClick={() => setAba(a.v)}
+              className={`rounded-full px-3.5 py-2 text-sm font-black ${aba === a.v ? "bg-[#171310] text-white" : "bg-[#f1ead9] text-[#6b6252]"}`}>
+              {a.label}
+            </button>
+          ))}
         </div>
         {erro && <p className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-800">{erro}</p>}
         {msg && <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{msg}</p>}
-        <button type="button" onClick={submit} disabled={adicionar.isPending}
-          className="mt-3 flex w-full items-center justify-center gap-2 rounded-full bg-[#171310] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
-          {editingId ? <><Pencil size={18} /> Salvar edição</> : <><Plus size={19} /> Adicionar ingrediente à lista</>}
-        </button>
-        <button type="button" onClick={cancelarEdicao}
-          className="mt-2 w-full rounded-full border border-[var(--border)] px-4 py-3 font-display text-base font-black">
-          {editingId ? "Cancelar edição" : "Limpar calculadora"}
-        </button>
       </section>
 
-      {/* Ingredientes cadastrados */}
-      <section className={card}>
-        <h2 className="font-display text-lg font-black">Ingredientes do CMV</h2>
-        {(materials.data?.materials ?? []).length === 0
-          ? <p className="mt-1 text-sm text-[#6b6252]">Nenhum ingrediente ainda — calcule o primeiro na calculadora acima.</p>
-          : <ul className="mt-2 divide-y divide-[var(--border)]">
-              {(materials.data?.materials ?? []).map((m) => (
-                <li key={m.id} className="py-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <p className="font-bold">{m.name}</p>
-                      <p className="text-sm text-[#6b6252]">
-                        {m.packageCents > 0 && m.packageQuantityMilli > 0
-                          ? `Compra: ${fmt(m.packageCents)} ÷ ${qtdBR(m.packageQuantityMilli / 1000)} ${unitLabel(m.unit)}`
-                          : `Compra: custo ${fmt(m.costCents)} / ${unitLabel(m.unit)}`}
-                        {m.yieldPercent < 100 ? ` · perda ${100 - m.yieldPercent}%` : ""}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <button type="button" aria-label={`Editar ${m.name}`} onClick={() => editarIngrediente(m)}
-                        className="flex items-center gap-1 rounded-full bg-[#171310] px-3 py-1.5 text-sm font-black text-white">
-                        <Pencil size={14} /> Editar
-                      </button>
-                      <button type="button" aria-label={`Apagar ${m.name}`} onClick={() => apagarIngrediente.mutate(m.id)}
-                        className="rounded-lg bg-[#f1ead9] p-2 text-[#6b6252]"><Trash2 size={16} /></button>
-                    </div>
+      {aba === "painel" && (
+        <>
+          <section className={card}>
+            <h3 className="font-display text-lg font-black">Resumo da loja (últimos 30 dias)</h3>
+            <div className="mt-3 grid grid-cols-2 gap-2 text-center">
+              {[
+                ["CMV geral", pctBR(rep.dashboard.cmvGeralPercent)],
+                ["Lucro estimado", fmt(rep.dashboard.lucroEstimado30Cents)],
+                ["Custo das vendas", fmt(rep.period.salesCost30Cents)],
+                ["Produtos sem ficha", String(rep.itemsWithoutCost)],
+              ].map(([label, valor]) => (
+                <div key={label} className="rounded-2xl bg-emerald-50 px-2 py-3">
+                  <p className="text-xs font-black uppercase tracking-wide text-emerald-900">{label}</p>
+                  <p className="font-display text-2xl font-black text-emerald-700">{valor}</p>
+                </div>
+              ))}
+            </div>
+            <p className="mt-2 text-sm text-[#6b6252]">
+              Vendido: {fmt(rep.period.salesRevenue30Cents)} em {rep.period.soldUnits30} produto(s).
+              Custo teórico pela ficha: {fmt(rep.period.theoreticalCmvCents)} ({pctBR(rep.period.theoreticalPercent)}).
+              {rep.period.realCmvCents !== null && <> CMV real do fechamento: {fmt(rep.period.realCmvCents)} ({pctBR(rep.period.realPercent)}) — diferença de {fmt(rep.period.diffCents ?? 0)} (perda/desperdício escondido se for positiva).</>}
+              {rep.period.lossItems > 0 && <> ⚠️ {rep.period.lossItems} produto(s) no prejuízo na loja{rep.period.ifoodLossItems > 0 ? ` e ${rep.period.ifoodLossItems} no iFood` : ""}.</>}
+            </p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              <div>
+                <p className="font-black">Maior custo (CMV %)</p>
+                {rep.dashboard.maiorCusto.length === 0 ? <p className="text-sm text-[#6b6252]">Monte as fichas técnicas para ver.</p>
+                  : rep.dashboard.maiorCusto.map((i) => <p key={i.id} className="flex justify-between text-sm"><span>{i.name}</span><strong>{pctBR(i.cmvPercent)}</strong></p>)}
+              </div>
+              <div>
+                <p className="font-black">Maior margem</p>
+                {rep.dashboard.maiorMargem.length === 0 ? <p className="text-sm text-[#6b6252]">Monte as fichas técnicas para ver.</p>
+                  : rep.dashboard.maiorMargem.map((i) => <p key={i.id} className="flex justify-between text-sm"><span>{i.name}</span><strong>{pctBR(i.contributionPercent)}</strong></p>)}
+              </div>
+            </div>
+          </section>
+          <section className={card}>
+            <h3 className="font-display text-lg font-black">Custo × preço de cada produto</h3>
+            <ul className="mt-2 divide-y divide-[var(--border)]">
+              {itens.map((i) => (
+                <li key={i.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0">
+                    <p className="font-bold">{i.name} <span className="text-sm font-semibold text-[#6b6252]">{i.categoryName}</span></p>
+                    <p className="text-sm text-[#6b6252]">
+                      {i.hasRecipe
+                        ? <>Ingredientes {fmt(i.ingredientCostCents ?? 0)} + embalagem {fmt(i.packagingCents)} + fixo {fmt(i.overheadCents)} = <strong>custo {fmt(i.totalCostCents ?? 0)}</strong> · vende {fmt(i.priceCents)} · sobra {fmt(i.profitCents ?? 0)}</>
+                        : "Sem ficha técnica — monte em Fichas técnicas para saber o custo."}
+                    </p>
                   </div>
-                  {/* Valor de cada um em verdinho, embaixo e fácil de entender:
-                      por quilo/litro/unidade (não só o valorzinho por grama). */}
-                  <p className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 rounded-xl bg-emerald-100 px-3 py-2">
-                    <span className="text-xs font-black uppercase tracking-wide text-emerald-900">
-                      Valor de cada {unitLabel(m.unit)}{m.yieldPercent < 100 ? " (já com a perda)" : ""}
-                    </span>
-                    <strong className="font-display text-2xl font-black text-emerald-700">{fmt(m.effectiveCostCents)}</strong>
-                    {fator(m.unit) > 1 && (
-                      <span className="w-full text-sm font-semibold text-emerald-900">
-                        = {fmtPreciso(m.effectiveCostCents / fator(m.unit))} por {baseLabel(m.unit)}
-                      </span>
-                    )}
-                  </p>
+                  <span className={`rounded-full px-2.5 py-1 text-sm font-black ${cmvCor(i.cmvPercent)}`}>CMV {pctBR(i.cmvPercent)}</span>
                 </li>
               ))}
-            </ul>}
-      </section>
+            </ul>
+          </section>
+        </>
+      )}
 
+      {aba === "insumos" && (
+        <>
+          <section id="cmv-calculadora" className={`${card} scroll-mt-4`}>
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-display text-xl font-black">Cadastro de insumo</h3>
+              <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-black text-emerald-800">{editingId ? "Editando" : "Ativa"}</span>
+            </div>
+            <p className="mt-1 text-sm text-[#6b6252]">Cada lojista cadastra os seus: queijo, arroz, massa, polpa de açaí, peixe, farinha… O mesmo insumo vale para a ficha técnica e para o estoque.</p>
+            <h4 className="font-display mt-4 text-lg font-black">1. Identificação do ingrediente</h4>
+            <label className={`${labelCls} mt-2`}>Nome do produto / ingrediente</label>
+            <input aria-label="Nome do produto / ingrediente" className={inputCls} value={f.nome}
+              placeholder="Ex.: Carne bovina, queijo, arroz, polpa de açaí…" onChange={(e) => setF({ ...f, nome: e.target.value })} />
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <div><label className={labelCls}>Categoria</label>
+                <input aria-label="Categoria do insumo" className={inputCls} value={f.categoria} placeholder="Ex.: Proteínas, Hortifruti, Embalagens" onChange={(e) => setF({ ...f, categoria: e.target.value })} /></div>
+              <div><label className={labelCls}>Fornecedor</label>
+                <input aria-label="Fornecedor" className={inputCls} value={f.fornecedor} placeholder="Ex.: Açougue do Zé" onChange={(e) => setF({ ...f, fornecedor: e.target.value })} /></div>
+            </div>
+            <h4 className="font-display mt-5 text-lg font-black">2. Valor da compra</h4>
+            <label className={`${labelCls} mt-2`}>Quanto você pagou? (R$)</label>
+            <input aria-label="Quanto você pagou" className={inputCls} value={f.valor} inputMode="decimal" placeholder="Ex.: 150" onChange={(e) => setF({ ...f, valor: e.target.value })} />
+            <label className={`${labelCls} mt-3`}>Quantidade que veio na compra</label>
+            <input aria-label="Quantidade que veio na compra" className={inputCls} value={f.qtdCompra} inputMode="decimal" placeholder="Ex.: 5" onChange={(e) => setF({ ...f, qtdCompra: e.target.value })} />
+            {chips(f.unidade, (u) => setF({ ...f, unidade: u, unidadeUso: u === "kg" ? "g" : u === "L" ? "ml" : u }))}
+            <h4 className="font-display mt-5 text-lg font-black">3. Quanto você utiliza?</h4>
+            <label className={`${labelCls} mt-2`}>Quantidade utilizada em 1 produto/receita</label>
+            <input aria-label="Quantidade utilizada" className={inputCls} value={f.uso} inputMode="decimal" placeholder="Ex.: 90" onChange={(e) => setF({ ...f, uso: e.target.value })} />
+            {chips(f.unidadeUso, (u) => setF({ ...f, unidadeUso: u }))}
+            <label className={`${labelCls} mt-3`}>Entra na ficha de qual produto? (opcional)</label>
+            <select aria-label="Produto da ficha técnica" className={inputCls} value={f.produtoId} onChange={(e) => setF({ ...f, produtoId: e.target.value })}>
+              <option value="">Só cadastrar o insumo</option>
+              {itens.map((i) => <option key={i.id} value={i.id}>{i.name}</option>)}
+            </select>
+            <label className={`${labelCls} mt-3`}>Perda no preparo (opcional, %)</label>
+            <input aria-label="Perda no preparo em porcentagem" className={inputCls} value={f.perda} inputMode="decimal" placeholder="0" onChange={(e) => setF({ ...f, perda: e.target.value })} />
+            <p className="mt-1 text-sm text-[#6b6252]">Ex.: perda de peso da carne depois de limpar ou preparar. Deixe zero se não quiser considerar.</p>
+            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+              <div><label className={labelCls}>Estoque atual ({unitLabel(f.unidade)}, opcional)</label>
+                <input aria-label="Estoque atual" className={inputCls} inputMode="decimal" value={f.estoque} placeholder="Ex.: 10" onChange={(e) => setF({ ...f, estoque: e.target.value })} /></div>
+              <div><label className={labelCls}>Avisar quando chegar em</label>
+                <input aria-label="Estoque mínimo" className={inputCls} inputMode="decimal" value={f.minimo} placeholder="Ex.: 2" onChange={(e) => setF({ ...f, minimo: e.target.value })} /></div>
+            </div>
+            <h4 className="font-display mt-5 text-lg font-black">4. Resultado automático</h4>
+            <div className="mt-2 rounded-2xl bg-[#171310] p-4 text-white">
+              <p className="text-sm font-semibold text-[#cfc4ae]">Custo do ingrediente utilizado</p>
+              <p className="font-display text-4xl font-black text-emerald-400">{custoUsoCents === null ? "R$ 0,00" : fmt(custoUsoCents)}</p>
+              <div className="mt-3 space-y-1.5 border-t border-white/15 pt-3 text-sm">
+                <p className="flex justify-between gap-2"><span className="text-[#cfc4ae]">Custo por grama / ml / unidade</span><strong>{custoBaseCents > 0 ? fmtPreciso(custoBaseCents) : "—"}</strong></p>
+                <p className="flex justify-between gap-2"><span className="text-[#cfc4ae]">Custo total da compra</span><strong>{valorCents > 0 ? fmt(valorCents) : "—"}</strong></p>
+                <p className="flex justify-between gap-2"><span className="text-[#cfc4ae]">Quantidade comprada convertida</span><strong>{compraBase > 0 ? `${qtdBR(compraBase)} ${familia(f.unidade) === "peso" ? "g" : familia(f.unidade) === "volume" ? "ml" : unitLabel(f.unidade)}` : "—"}</strong></p>
+              </div>
+            </div>
+            <button type="button" onClick={submitInsumo} disabled={adicionar.isPending}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-full bg-[#171310] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
+              {editingId ? <><Pencil size={18} /> Salvar edição</> : <><Plus size={19} /> Adicionar ingrediente à lista</>}
+            </button>
+            <button type="button" onClick={() => { setEditingId(null); setF({ nome: "", categoria: "", fornecedor: "", valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "", estoque: "", minimo: "", produtoId: "" }); }}
+              className="mt-2 w-full rounded-full border border-[var(--border)] px-4 py-3 font-display text-base font-black">
+              {editingId ? "Cancelar edição" : "Limpar calculadora"}
+            </button>
+          </section>
+
+          <section className={card}>
+            <h3 className="font-display text-lg font-black">Insumos cadastrados</h3>
+            {mats.length === 0
+              ? <p className="mt-1 text-sm text-[#6b6252]">Nenhum insumo ainda — cadastre o primeiro acima.</p>
+              : <ul className="mt-2 divide-y divide-[var(--border)]">
+                  {mats.map((m) => (
+                    <li key={m.id} className="py-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <p className="font-bold">{m.name}{m.category ? <span className="text-sm font-semibold text-[#6b6252]"> · {m.category}</span> : null}</p>
+                          <p className="text-sm text-[#6b6252]">
+                            {m.packageCents > 0 && m.packageQuantityMilli > 0
+                              ? `Compra: ${fmt(m.packageCents)} ÷ ${qtdBR(m.packageQuantityMilli / 1000)} ${unitLabel(m.unit)}`
+                              : `Compra: custo ${fmt(m.costCents)} / ${unitLabel(m.unit)}`}
+                            {m.yieldPercent < 100 ? ` · perda ${100 - m.yieldPercent}%` : ""}
+                            {m.supplier ? ` · ${m.supplier}` : ""}
+                            {m.priceUpdatedAt ? ` · preço de ${new Date(m.priceUpdatedAt).toLocaleDateString("pt-BR")}` : ""}
+                          </p>
+                          <p className="text-sm text-[#6b6252]">
+                            {m.stockMilli === null ? "Sem controle de estoque" : `Estoque: ${qtdBR(m.stockMilli / 1000)} ${unitLabel(m.unit)}${m.stockMilli <= m.minStockMilli ? " ⚠️ acabando" : ""}`}
+                            {` · entra em ${m.usedInItems} ficha(s)`}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button type="button" aria-label={`Editar ${m.name}`} onClick={() => editarIngrediente(m)}
+                            className="flex items-center gap-1 rounded-full bg-[#171310] px-3 py-1.5 text-sm font-black text-white">
+                            <Pencil size={14} /> Editar
+                          </button>
+                          <button type="button" aria-label={`Apagar ${m.name}`} onClick={() => apagarIngrediente.mutate(m.id)}
+                            className="rounded-lg bg-[#f1ead9] p-2 text-[#6b6252]"><Trash2 size={16} /></button>
+                        </div>
+                      </div>
+                      <p className="mt-2 flex flex-wrap items-baseline justify-between gap-x-3 rounded-xl bg-emerald-100 px-3 py-2">
+                        <span className="text-xs font-black uppercase tracking-wide text-emerald-900">
+                          Valor de cada {unitLabel(m.unit)}{m.yieldPercent < 100 ? " (já com a perda)" : ""}
+                        </span>
+                        <strong className="font-display text-2xl font-black text-emerald-700">{fmt(m.effectiveCostCents)}</strong>
+                        {fator(m.unit) > 1 && (
+                          <span className="w-full text-sm font-semibold text-emerald-900">= {fmtPreciso(m.effectiveCostCents / fator(m.unit))} por {baseLabel(m.unit)}</span>
+                        )}
+                      </p>
+                      <div className="mt-2 flex gap-2">
+                        <button type="button" className="rounded-full bg-[#f1ead9] px-3 py-1.5 text-sm font-black"
+                          onClick={() => { const q = window.prompt(`Entrada de ${m.name}: quantos ${unitLabel(m.unit)} chegaram?`); if (q && num(q) > 0) movimentar.mutate({ id: m.id, type: "entrada", qtyMilli: Math.round(num(q) * 1000) }); }}>
+                          + Entrada
+                        </button>
+                        <button type="button" className="rounded-full bg-[#f1ead9] px-3 py-1.5 text-sm font-black"
+                          onClick={() => { const q = window.prompt(`Descarte de ${m.name}: quantos ${unitLabel(m.unit)} foram perdidos/jogados fora?`); if (q && num(q) > 0) movimentar.mutate({ id: m.id, type: "descarte", qtyMilli: Math.round(num(q) * 1000) }); }}>
+                          Descarte
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>}
+          </section>
+        </>
+      )}
+
+      {aba === "fichas" && (
+        <section className={card}>
+          <h3 className="font-display text-lg font-black">Ficha técnica do produto</h3>
+          <p className="mt-1 text-sm text-[#6b6252]">Monte a receita de qualquer produto: hambúrguer (pão, carne, queijo, bacon), pizza (massa, molho, queijo), sushi (arroz, peixe, alga), marmita (arroz, feijão, carne), açaí (polpa, frutas)… Adicione quantos ingredientes quiser.</p>
+          <div className="mt-3 grid gap-2 sm:grid-cols-3">
+            <input aria-label="Nome do produto novo" className={inputCls} placeholder="Produto novo: nome" value={novoProd.nome} onChange={(e) => setNovoProd({ ...novoProd, nome: e.target.value })} />
+            <input aria-label="Preço do produto novo" className={inputCls} inputMode="decimal" placeholder="Preço de venda (R$)" value={novoProd.preco} onChange={(e) => setNovoProd({ ...novoProd, preco: e.target.value })} />
+            <div className="flex gap-2">
+              <select aria-label="Categoria do produto novo" className={inputCls} value={novoProd.categoriaId} onChange={(e) => setNovoProd({ ...novoProd, categoriaId: e.target.value })}>
+                <option value="">Categoria…</option>
+                {rep.categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </select>
+              <button type="button" disabled={!novoProd.nome.trim() || criarProduto.isPending} onClick={() => criarProduto.mutate()}
+                className="shrink-0 rounded-full bg-[#171310] px-3 py-2 text-sm font-black text-white disabled:opacity-50">Criar</button>
+            </div>
+          </div>
+          <label className={`${labelCls} mt-4`}>Produto</label>
+          <select aria-label="Escolher produto" className={inputCls} value={produto?.id ?? ""} onChange={(e) => setProdutoId(Number(e.target.value))}>
+            {itens.map((i) => <option key={i.id} value={i.id}>{i.name} — vende {fmt(i.priceCents)}</option>)}
+          </select>
+          {produto && (
+            <>
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                <div><label className={labelCls}>A receita rende quantas porções?</label>
+                  <input aria-label="Rendimento em porções" className={inputCls} inputMode="decimal" value={porcoes}
+                    placeholder={String(produto.portions)} onChange={(e) => setPorcoes(e.target.value)} />
+                  <p className="mt-0.5 text-xs text-[#6b6252]">Ex.: massa rende 4 pizzas, panela rende 10 marmitas. 1 = receita de um produto só.</p></div>
+                <div><label className={labelCls}>Embalagem deste produto (R$)</label>
+                  <input aria-label="Embalagem do produto" className={inputCls} inputMode="decimal" value={embalagemProd}
+                    placeholder={(produto.packagingCents / 100).toFixed(2).replace(".", ",")} onChange={(e) => setEmbalagemProd(e.target.value)} />
+                  <p className="mt-0.5 text-xs text-[#6b6252]">Caixa, pote, sacola… Vazio usa a embalagem geral do Preço de venda.</p></div>
+              </div>
+              <ul className="mt-3 divide-y divide-[var(--border)]">
+                {linhasAtuais.map((l) => {
+                  const m = mats.find((x) => x.id === l.rawMaterialId);
+                  if (!m) return null;
+                  return (
+                    <li key={l.rawMaterialId} className="flex items-center justify-between gap-2 py-2">
+                      <div>
+                        <p className="font-bold">{m.name}</p>
+                        <p className="text-sm text-[#6b6252]">{qtdBR(l.quantityMilli / 1000)} {unitLabel(m.unit)} na receita</p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <strong className="text-emerald-700">{fmt(custoLinha(l.rawMaterialId, l.quantityMilli))}</strong>
+                        <button type="button" aria-label={`Tirar ${m.name} da ficha`}
+                          onClick={() => setLinhas(linhasAtuais.filter((x) => x.rawMaterialId !== l.rawMaterialId))}
+                          className="rounded-lg bg-[#f1ead9] p-2 text-[#6b6252]"><Trash2 size={16} /></button>
+                      </div>
+                    </li>
+                  );
+                })}
+                {linhasAtuais.length === 0 && <li className="py-2 text-sm text-[#6b6252]">Nenhum ingrediente ainda — adicione abaixo.</li>}
+              </ul>
+              <div className="mt-3 grid gap-2 sm:grid-cols-3">
+                <select aria-label="Ingrediente para adicionar" className={inputCls} value={novoIng} onChange={(e) => setNovoIng(e.target.value)}>
+                  <option value="">Ingrediente…</option>
+                  {mats.map((m) => <option key={m.id} value={m.id}>{m.name} ({unitLabel(m.unit)})</option>)}
+                </select>
+                <input aria-label="Quantidade na receita" className={inputCls} inputMode="decimal" placeholder="Quantidade na receita" value={novaQtd} onChange={(e) => setNovaQtd(e.target.value)} />
+                <button type="button" className="rounded-full bg-[#171310] px-3 py-2 text-sm font-black text-white disabled:opacity-50"
+                  disabled={!novoIng || !(num(novaQtd) > 0)}
+                  onClick={() => {
+                    const id = Number(novoIng);
+                    const qtyMilli = Math.round(num(novaQtd) * 1000);
+                    setLinhas([...linhasAtuais.filter((x) => x.rawMaterialId !== id), { rawMaterialId: id, quantityMilli: qtyMilli }]);
+                    setNovoIng(""); setNovaQtd("");
+                  }}>
+                  Adicionar à ficha
+                </button>
+              </div>
+              <p className="mt-1 text-xs text-[#6b6252]">Quantidade na unidade do insumo (ex.: carne em quilo → 0,09 para 90 g; arroz em quilo → 0,2 para 200 g).</p>
+              <div className="mt-3 rounded-2xl bg-emerald-100 px-4 py-3">
+                <p className="flex justify-between text-sm font-semibold text-emerald-900"><span>Custo total da receita</span><strong>{fmt(custoReceita)}</strong></p>
+                <p className="flex justify-between text-sm font-semibold text-emerald-900"><span>Rendimento</span><strong>{porcoesNum} porção(ões)</strong></p>
+                <p className="mt-1 flex items-baseline justify-between">
+                  <span className="text-xs font-black uppercase tracking-wide text-emerald-900">Custo por porção</span>
+                  <strong className="font-display text-3xl font-black text-emerald-700">{fmt(custoPorcao)}</strong>
+                </p>
+                <p className="text-sm font-semibold text-emerald-900">
+                  CMV {produto.priceCents > 0 ? pctBR(Math.round((custoPorcao / produto.priceCents) * 1000) / 10) : "—"} do preço de {fmt(produto.priceCents)}
+                </p>
+              </div>
+              <button type="button" disabled={salvarFicha.isPending} onClick={() => salvarFicha.mutate()}
+                className="mt-3 w-full rounded-full bg-[#171310] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
+                Salvar ficha técnica
+              </button>
+            </>
+          )}
+        </section>
+      )}
+
+      {aba === "preco" && cfg && (
+        <>
+          <section className={card}>
+            <h3 className="font-display text-lg font-black">Custos, taxas e margem</h3>
+            <p className="mt-1 text-sm text-[#6b6252]">O preço sugerido considera ingredientes + embalagem + despesas fixas rateadas + imposto + taxa de cartão/app + a margem de lucro que você quer. Quem manda no preço do cardápio é você.</p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {campoCfg("luz", "Luz / energia do mês (R$)")}
+              {campoCfg("gas", "Gás do mês (R$)")}
+              {campoCfg("agua", "Água do mês (R$)")}
+              {campoCfg("aluguel", "Aluguel do mês (R$)")}
+              {campoCfg("funcionarios", "Funcionários do mês (R$)")}
+              {campoCfg("outros", "Outros custos fixos (R$)")}
+              {campoCfg("produtosMes", "Produtos vendidos no mês", "Divide os custos fixos: cada produto carrega um pedaço.")}
+              {campoCfg("margem", "Margem de lucro que quer sobrar (%)")}
+              {campoCfg("embalagem", "Embalagem geral por produto (R$)")}
+              {campoCfg("imposto", "Imposto (%)")}
+              {campoCfg("pagamento", "Taxa cartão/Pix da loja (%)")}
+              {campoCfg("ifood", "Taxa do app de delivery / iFood (%)", "Depende do seu contrato: 30, 45…")}
+              {campoCfg("meta", "Meta de CMV (%)", "Delivery costuma mirar 28–35%.")}
+            </div>
+            <p className="mt-3 text-sm font-semibold">Custos fixos: {fmt(rep.fixedTotalCents)}/mês · rateio {fmt(rep.overheadPerUnitCents)} por produto</p>
+            <button type="button" disabled={salvarCfg.isPending} onClick={() => salvarCfg.mutate()}
+              className="mt-3 w-full rounded-full bg-[#171310] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
+              Salvar e recalcular preços
+            </button>
+          </section>
+          <section className={card}>
+            <h3 className="font-display text-lg font-black">Preço sugerido de cada produto</h3>
+            <ul className="mt-2 divide-y divide-[var(--border)]">
+              {itens.map((i) => (
+                <li key={i.id} className="py-2.5">
+                  <p className="font-bold">{i.name} <span className={`ml-1 rounded-full px-2 py-0.5 text-xs font-black ${cmvCor(i.cmvPercent)}`}>CMV {pctBR(i.cmvPercent)}</span></p>
+                  {i.totalCostCents === null
+                    ? <p className="text-sm text-[#6b6252]">Sem ficha técnica ainda.</p>
+                    : <p className="text-sm text-[#6b6252]">
+                        Custo completo {fmt(i.totalCostCents)} · vende {fmt(i.priceCents)} · sobra {fmt(i.profitCents ?? 0)}<br />
+                        Sugerido na loja: <strong className="text-emerald-700">{fmt(i.suggestedPriceCents ?? 0)}</strong>
+                        {i.suggestedIfoodPriceCents !== null && <> · no app/iFood: <strong className="text-emerald-700">{fmt(i.suggestedIfoodPriceCents)}</strong></>}
+                        {i.priceByMetaCents !== null && <> · pela meta de CMV: {fmt(i.priceByMetaCents)}</>}
+                      </p>}
+                </li>
+              ))}
+            </ul>
+          </section>
+        </>
+      )}
+
+      {aba === "relatorios" && cfg && (
+        <>
+          <section className={card}>
+            <h3 className="font-display text-lg font-black">Consumo e desperdício (30 dias)</h3>
+            {rep.consumption.length === 0
+              ? <p className="mt-1 text-sm text-[#6b6252]">Nenhuma movimentação ainda. Venda com ficha técnica baixa o insumo sozinho; entrada e descarte você lança na lista de Insumos.</p>
+              : <ul className="mt-2 divide-y divide-[var(--border)]">
+                  {rep.consumption.map((c) => (
+                    <li key={c.rawMaterialId} className="py-2 text-sm">
+                      <p className="font-bold">{c.name}</p>
+                      <p className="text-[#6b6252]">
+                        Consumido nas vendas: {qtdBR(c.consumedMilli / 1000)} {unitLabel(c.unit)}
+                        {c.enteredMilli > 0 && <> · entrou {qtdBR(c.enteredMilli / 1000)}</>}
+                        {c.wasteMilli > 0 && <> · <strong className="text-red-700">desperdício {qtdBR(c.wasteMilli / 1000)} {unitLabel(c.unit)} ({fmt(c.wasteCents)})</strong></>}
+                        {c.stockMilli !== null && <> · estoque {qtdBR(c.stockMilli / 1000)} {unitLabel(c.unit)}</>}
+                      </p>
+                    </li>
+                  ))}
+                </ul>}
+            <p className="mt-2 text-sm text-[#6b6252]">
+              Custo gravado nas vendas: {fmt(rep.period.salesCost30Cents)} em {rep.period.salesCostUnits30} produto(s)
+              ({pctBR(rep.period.salesCostPercent)} do vendido) — é o custo do momento de cada venda no PDV/delivery/mesa.
+            </p>
+          </section>
+          <section className={card}>
+            <h3 className="font-display text-lg font-black">Histórico de alteração de custos</h3>
+            {rep.costHistory.length === 0
+              ? <p className="mt-1 text-sm text-[#6b6252]">Quando o preço de um insumo mudar, fica registrado aqui.</p>
+              : <ul className="mt-2 divide-y divide-[var(--border)]">
+                  {rep.costHistory.map((h) => (
+                    <li key={h.id} className="flex flex-wrap justify-between gap-2 py-2 text-sm">
+                      <span><strong>{h.name}</strong>{h.supplier ? ` · ${h.supplier}` : ""}</span>
+                      <span className="text-[#6b6252]">
+                        {h.oldUnitCostCents > 0 ? `${fmt(h.oldUnitCostCents)} → ` : ""}<strong className="text-emerald-700">{fmt(h.newUnitCostCents)}</strong>
+                        {" · "}{new Date(h.createdAt).toLocaleDateString("pt-BR")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>}
+          </section>
+          <section className={card}>
+            <h3 className="font-display text-lg font-black">Fechamento do mês — CMV real × teórico</h3>
+            <p className="mt-1 text-sm text-[#6b6252]">CMV real = estoque inicial + compras − estoque final. Comparado com o teórico das fichas, mostra perda e desperdício escondido.</p>
+            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+              {campoCfg("estoqueInicial", "Valor do estoque no começo do mês (R$)")}
+              {campoCfg("comprasMes", "Compras de insumos no mês (R$)")}
+              {campoCfg("estoqueFinal", "Valor do estoque no fim do mês (R$)")}
+              {campoCfg("faturamentoMes", "Faturamento do mês (R$)")}
+            </div>
+            <button type="button" disabled={salvarCfg.isPending} onClick={() => salvarCfg.mutate()}
+              className="mt-3 w-full rounded-full bg-[#171310] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
+              Salvar fechamento
+            </button>
+          </section>
+        </>
+      )}
     </div>
   );
 }
@@ -6546,7 +6929,7 @@ function EstoqueTab({ storeId, menu, loading }: { storeId: number; menu: Menu | 
 
   return (
     <section className="mt-5">
-      <p className="text-sm text-[var(--dim)]">Aqui é só <strong>quantidade</strong>: quanto tem de cada insumo, mínimo e aviso quando estiver acabando. <strong>Preço e cálculo de custo ficam no CMV</strong>, separados daqui. Insumo ligado na ficha técnica baixa sozinho a cada pedido.</p>
+      <p className="text-sm text-[var(--dim)]">Quanto tem de cada insumo, mínimo e aviso quando estiver acabando. Preço e cálculo ficam no <strong>CMV</strong>, no mesmo cadastro. Insumo ligado na ficha técnica baixa sozinho a cada pedido.</p>
 
       {alertCount > 0 ? (
         <div className="mt-3 rounded-2xl border-2 border-red-300 bg-red-50 p-4" role="alert">

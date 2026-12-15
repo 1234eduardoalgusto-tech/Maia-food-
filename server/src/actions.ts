@@ -724,8 +724,10 @@ async function restoreUnpaidPixOrder(db: Db, order: typeof schema.orders.$inferS
     const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, line.itemId));
     for (const ing of ings) {
       const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, ing.rawMaterialId));
-      if (raw && raw.origin !== "cmv" && raw.stockMilli !== null && raw.stockMilli !== undefined) {
-        await db.update(schema.rawMaterials).set({ stockMilli: raw.stockMilli + ing.quantityMilli * line.qty }).where(eq(schema.rawMaterials.id, raw.id));
+      if (raw && raw.stockMilli !== null && raw.stockMilli !== undefined) {
+        const back = Math.round((ing.quantityMilli * line.qty) / recipePortionsOf(item));
+        await db.update(schema.rawMaterials).set({ stockMilli: raw.stockMilli + back }).where(eq(schema.rawMaterials.id, raw.id));
+        await recordStockMovement(db, order.storeId, raw, "devolucao", back, order.id, "Pedido nao pago: insumo devolvido");
       }
     }
   }
@@ -754,8 +756,8 @@ async function reapplyPaidPixOrder(db: Db, order: typeof schema.orders.$inferSel
     if (item) await decrementItemStock(db, item, line.qty);
     const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, line.itemId));
     const needs = new Map<number, number>();
-    for (const ing of ings) needs.set(ing.rawMaterialId, (needs.get(ing.rawMaterialId) ?? 0) + ing.quantityMilli * line.qty);
-    await deductIngredients(db, needs);
+    for (const ing of ings) needs.set(ing.rawMaterialId, (needs.get(ing.rawMaterialId) ?? 0) + Math.round((ing.quantityMilli * line.qty) / recipePortionsOf(item)));
+    await deductIngredients(db, needs, order.storeId, order.id);
   }
   if ((order.couponCode ?? "").trim()) {
     const coupons = await db.select().from(schema.coupons).where(eq(schema.coupons.storeId, order.storeId));
@@ -2382,28 +2384,55 @@ export async function assertItemGroupActive(db: Db, item: typeof schema.items.$i
   if (cat && cat.available === false) throw new Error(`O grupo ${cat.name} está desativado no momento — ${item.name} não está à venda.`);
 }
 
-/** Ficha técnica: confere estoque de matéria-prima controlada antes do pedido. */
+/** Rendimento da receita: quantas porcoes a ficha tecnica rende (minimo 1). */
+export function recipePortionsOf(item: { recipePortions?: number | null } | null | undefined): number {
+  return Math.min(10000, Math.max(1, Math.round(Number(item?.recipePortions) || 1)));
+}
+/** Registra movimentacao de estoque do insumo (venda/entrada/ajuste/descarte/devolucao). */
+export async function recordStockMovement(db: Db, storeId: number, raw: typeof schema.rawMaterials.$inferSelect, type: "venda" | "entrada" | "ajuste" | "descarte" | "devolucao", quantityMilli: number, orderId: number | null, note = "") {
+  if (!quantityMilli) return;
+  await db.insert(schema.stockMovements).values({
+    storeId, rawMaterialId: raw.id, type, quantityMilli,
+    unitCostCents: Math.round(rawEffectiveCostCents(raw)), orderId, note: note.slice(0, 200),
+  });
+}
+/** Ficha técnica: confere estoque de matéria-prima controlada antes do pedido.
+ *  Quantidade da ficha e da RECEITA; por venda baixa receita/porcoes. */
 export async function assertIngredientsStock(db: Db, bought: { item: typeof schema.items.$inferSelect; qty: number }[]) {
   const needs = new Map<number, number>();
   for (const b of bought) {
     const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, b.item.id));
-    for (const ing of ings) needs.set(ing.rawMaterialId, (needs.get(ing.rawMaterialId) ?? 0) + ing.quantityMilli * b.qty);
+    for (const ing of ings) needs.set(ing.rawMaterialId, (needs.get(ing.rawMaterialId) ?? 0) + Math.round((ing.quantityMilli * b.qty) / recipePortionsOf(b.item)));
   }
   for (const [rawId, need] of needs) {
     const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, rawId));
-    if (raw && raw.origin !== "cmv" && raw.stockMilli !== null && raw.stockMilli !== undefined && need > raw.stockMilli) {
+    if (raw && raw.stockMilli !== null && raw.stockMilli !== undefined && need > raw.stockMilli) {
       throw new Error(`Matéria-prima insuficiente: ${raw.name} (restam ${(raw.stockMilli / 1000).toString().replace(".", ",")} ${raw.unit}).`);
     }
   }
   return needs;
 }
-export async function deductIngredients(db: Db, needs: Map<number, number>) {
+export async function deductIngredients(db: Db, needs: Map<number, number>, storeId = 0, orderId: number | null = null) {
   for (const [rawId, need] of needs) {
     const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, rawId));
-    if (raw && raw.origin !== "cmv" && raw.stockMilli !== null && raw.stockMilli !== undefined) {
+    if (raw && raw.stockMilli !== null && raw.stockMilli !== undefined) {
       await db.update(schema.rawMaterials).set({ stockMilli: Math.max(0, raw.stockMilli - need) }).where(eq(schema.rawMaterials.id, rawId));
+      await recordStockMovement(db, storeId || raw.storeId, raw, "venda", -need, orderId, "Baixa automatica pela ficha tecnica");
     }
   }
+}
+/** Custo de producao de 1 unidade vendida AGORA (ficha/porcoes + embalagem
+ *  do produto ou geral do CMV). Null = produto sem ficha nem custo manual.
+ *  E gravado na linha do pedido (PDV/online/mesa) no momento da venda. */
+export async function currentItemUnitCostCents(db: Db, store: typeof schema.stores.$inferSelect, item: typeof schema.items.$inferSelect): Promise<number | null> {
+  const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, item.id));
+  const settings = parseCmv(store.cmvJson ?? "");
+  const packaging = (Number(item.packagingCents) || 0) > 0 ? Number(item.packagingCents) : settings.embalagemCents;
+  if (ings.length === 0) return item.costCents === null || item.costCents === undefined ? null : item.costCents + packaging;
+  const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, store.id));
+  const byId = new Map(raws.map((r) => [r.id, r]));
+  const recipe = ings.reduce((sum, g) => { const r = byId.get(g.rawMaterialId); return sum + (r ? rawIngredientCostCents(g.quantityMilli, r) : 0); }, 0);
+  return Math.round(recipe / recipePortionsOf(item)) + packaging;
 }
 
 const storeCityShape = z.object({
@@ -2536,7 +2565,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
     const { unit, optionsText } = priceOrderLine(item, line);
     subtotal += unit * line.qty;
     boughtItems.push({ item, qty: line.qty });
-    lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
+    lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText, unitCostCents: await currentItemUnitCostCents(db, store, item) });
   }
   const ingredientNeeds = await assertIngredientsStock(db, boughtItems);
   const deliveryCity = await resolveDeliveryCity(db, store, orderType, input.deliveryCityId, input.address);
@@ -2628,7 +2657,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
     await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
   }
   for (const b of boughtItems) await decrementItemStock(db, b.item, b.qty);
-  await deductIngredients(db, ingredientNeeds);
+  await deductIngredients(db, ingredientNeeds, store.id, order.id);
   if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
   if (cashbackCustomer && cashbackUsed > 0) await db.update(schema.customers).set({ cashbackCents: cashbackCustomer.cashbackCents - cashbackUsed }).where(eq(schema.customers.id, cashbackCustomer.id));
   if (pixAutomatic && pixExpiresAt) {
@@ -3261,6 +3290,33 @@ export function rawEffectiveCostCents(raw: RawCost): number {
 export function rawIngredientCostCents(quantityMilli: number, raw: RawCost): number {
   return Math.round((quantityMilli / 1000) * rawEffectiveCostCents(raw));
 }
+/** Historico de custo: registra quando o preco de compra do insumo muda. */
+export async function recordRawCostHistory(db: Db, storeId: number, rawId: number, name: string, oldRaw: RawCost | null, newRaw: RawCost & { supplier?: string }) {
+  const oldC = oldRaw ? Math.round(rawUnitCostCents(oldRaw) * 100) / 100 : 0;
+  const newC = Math.round(rawUnitCostCents(newRaw) * 100) / 100;
+  if (oldRaw && Math.abs(oldC - newC) < 0.005) return;
+  await db.insert(schema.rawMaterialCostHistory).values({
+    storeId, rawMaterialId: rawId, name: name.slice(0, 80),
+    oldUnitCostCents: Math.round(oldC), newUnitCostCents: Math.round(newC),
+    packageCents: Number(newRaw.packageCents) || 0, packageQuantityMilli: Number(newRaw.packageQuantityMilli) || 0,
+    supplier: (newRaw.supplier ?? "").slice(0, 80),
+  });
+}
+/** Preco do insumo mudou -> custo dos produtos que usam ele atualiza sozinho. */
+export async function refreshItemCostsForRaw(db: Db, storeId: number, rawId: number) {
+  const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.storeId, storeId));
+  const itemIds = [...new Set(ings.filter((g) => g.rawMaterialId === rawId).map((g) => g.itemId))];
+  if (!itemIds.length) return;
+  const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, storeId));
+  const byId = new Map(raws.map((r) => [r.id, r]));
+  for (const itemId of itemIds) {
+    const [item] = await db.select().from(schema.items).where(eq(schema.items.id, itemId));
+    if (!item) continue;
+    const recipe = ings.filter((g) => g.itemId === itemId)
+      .reduce((sum, g) => { const r = byId.get(g.rawMaterialId); return sum + (r ? rawIngredientCostCents(g.quantityMilli, r) : 0); }, 0);
+    await db.update(schema.items).set({ costCents: Math.round(recipe / recipePortionsOf(item)) }).where(eq(schema.items.id, itemId));
+  }
+}
 
 // CMV — custo do produto (Gestao): custos fixos do mes da loja rateados
 // por produto vendido + custo dos insumos da ficha tecnica de cada item.
@@ -3366,6 +3422,7 @@ const cmvItemShape = z.object({
   contributionCents: z.number().nullable(), contributionPercent: z.number().nullable(),
   ifoodContributionCents: z.number().nullable(), priceByMetaCents: z.number().nullable(),
   soldQty30: z.number(), revenue30Cents: z.number(), menuClass: z.string(),
+  portions: z.number(), recipeCostCents: z.number().nullable(), portionCostCents: z.number().nullable(),
   // Planilha do produto: linha de cada insumo (pacote, custo por unidade,
   // quanto entra em 1 produto e custo final da linha) para comparar.
   ingredients: z.array(z.object({
@@ -3375,14 +3432,14 @@ const cmvItemShape = z.object({
     unitCostCents: z.number(), costCents: z.number(), servingsPerPackage: z.number().nullable(),
   })),
 });
+function salesRevenue30CentsSafe(items: { revenue30Cents: number }[]): number { return items.reduce((s, i) => s + i.revenue30Cents, 0); }
 async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineAction>[0]["handler"]>[0]["db"]>, storeId: number, settings: CmvSettings) {
   const overhead = cmvOverheadPerUnitCents(settings);
   const cats = await db.select().from(schema.categories).where(eq(schema.categories.storeId, storeId));
   const catName = new Map(cats.map((c) => [c.id, c.name]));
   const rows = await db.select().from(schema.items).where(eq(schema.items.storeId, storeId)).orderBy(asc(schema.items.sortOrder), asc(schema.items.name));
   const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.storeId, storeId));
-  const raws = (await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, storeId)))
-    .filter((r) => r.origin !== "cmv");
+  const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, storeId));
   const rawById = new Map(raws.map((r) => [r.id, r]));
   // Vendas ultimos 30 dias p/ CMV teorico e engenharia de cardapio.
   const since = Date.now() - 30 * 24 * 60 * 60 * 1000;
@@ -3400,10 +3457,13 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
   const base = rows.filter((i) => !i.deleted).map((i) => {
     const recipe = ings.filter((g) => g.itemId === i.id);
     const hasRecipe = recipe.length > 0;
-    const ingredientCostCents = hasRecipe
+    const portions = recipePortionsOf(i);
+    const recipeCostCents = hasRecipe
       ? recipe.reduce((sum, g) => { const r = rawById.get(g.rawMaterialId); return sum + (r ? rawIngredientCostCents(g.quantityMilli, r) : 0); }, 0)
-      : (i.costCents ?? null);
-    const packagingCents = ingredientCostCents === null ? 0 : settings.embalagemCents;
+      : null;
+    const ingredientCostCents = recipeCostCents === null ? (i.costCents ?? null) : Math.round(recipeCostCents / portions);
+    const packagingCents = ingredientCostCents === null ? 0
+      : (Number(i.packagingCents) || 0) > 0 ? Number(i.packagingCents) : settings.embalagemCents;
     const direct = ingredientCostCents === null ? null : ingredientCostCents + packagingCents;
     const totalCostCents = direct === null ? null : direct + overhead;
     const pct = (v: number | null) => (v === null || i.priceCents <= 0 ? null : Math.round((v / i.priceCents) * 1000) / 10);
@@ -3439,6 +3499,7 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
       ifoodContributionCents: direct === null ? null : Math.round(i.priceCents * (1 - (settings.ifoodPercent + settings.impostoPercent) / 100)) - direct,
       priceByMetaCents: direct === null ? null : cmvPriceByMetaCents(direct, settings.cmvMetaPercent),
       soldQty30: s30.qty, revenue30Cents: s30.revenue, menuClass: "",
+      portions, recipeCostCents, portionCostCents: ingredientCostCents,
     };
   });
   // Engenharia de cardapio: popularidade x margem de contribuicao (mediana).
@@ -3454,11 +3515,51 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
       : i.soldQty30 >= medQty ? "burro de carga"
       : i.contributionCents >= medContrib ? "quebra-cabeca" : "cao",
   }));
+  const pctOf = (v: number, baseRev: number) => baseRev > 0 ? Math.round((v / baseRev) * 1000) / 10 : null;
   const theoreticalCmvCents = items.reduce((sum, i) => sum + (i.ingredientCostCents === null ? 0 : (i.ingredientCostCents + i.packagingCents) * i.soldQty30), 0);
+  // Custo REAL gravado nas vendas (snapshot do PDV/online) ultimos 30 dias.
+  let salesCost30Cents = 0; let salesCostUnits30 = 0;
+  if (ordIds.size) {
+    for (const oi of await db.select().from(schema.orderItems)) {
+      if (!ordIds.has(oi.orderId) || oi.unitCostCents === null || oi.unitCostCents === undefined) continue;
+      salesCost30Cents += oi.unitCostCents * oi.qty; salesCostUnits30 += oi.qty;
+    }
+  }
+  // Consumo e desperdicio por insumo (movimentacoes ultimos 30 dias).
+  const moves = (await db.select().from(schema.stockMovements).where(eq(schema.stockMovements.storeId, storeId)))
+    .filter((m) => m.createdAt.getTime() >= since);
+  const consumption = raws.map((r) => {
+    const mine = moves.filter((m) => m.rawMaterialId === r.id);
+    const sumType = (t: string) => mine.filter((m) => m.type === t).reduce((a, m) => a + Math.abs(m.quantityMilli), 0);
+    const wasteMilli = sumType("descarte");
+    return {
+      rawMaterialId: r.id, name: r.name, unit: r.unit,
+      consumedMilli: sumType("venda"), wasteMilli, enteredMilli: sumType("entrada"),
+      wasteCents: Math.round((wasteMilli / 1000) * rawEffectiveCostCents(r)),
+      stockMilli: r.stockMilli ?? null, minStockMilli: r.minStockMilli ?? 0,
+    };
+  }).filter((c) => c.consumedMilli > 0 || c.wasteMilli > 0 || c.enteredMilli > 0)
+    .sort((a, b) => b.consumedMilli - a.consumedMilli);
+  const costHistory = (await db.select().from(schema.rawMaterialCostHistory).where(eq(schema.rawMaterialCostHistory.storeId, storeId)))
+    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).slice(0, 30)
+    .map((h) => ({
+      id: h.id, rawMaterialId: h.rawMaterialId, name: h.name,
+      oldUnitCostCents: h.oldUnitCostCents, newUnitCostCents: h.newUnitCostCents,
+      supplier: h.supplier, createdAt: h.createdAt.toISOString(),
+    }));
+  const withCost = items.filter((i) => i.cmvPercent !== null);
+  const dashboard = {
+    cmvGeralPercent: salesRevenue30CentsSafe(items) > 0 ? pctOf(theoreticalCmvCents, salesRevenue30CentsSafe(items)) : null,
+    lucroEstimado30Cents: items.reduce((sum, i) => sum + (i.contributionCents === null ? 0 : i.contributionCents * i.soldQty30), 0),
+    maiorCusto: [...withCost].sort((a, b) => (b.cmvPercent ?? 0) - (a.cmvPercent ?? 0)).slice(0, 5)
+      .map((i) => ({ id: i.id, name: i.name, cmvPercent: i.cmvPercent, priceCents: i.priceCents, totalCostCents: i.totalCostCents })),
+    maiorMargem: [...items].filter((i) => i.contributionPercent !== null)
+      .sort((a, b) => (b.contributionPercent ?? 0) - (a.contributionPercent ?? 0)).slice(0, 5)
+      .map((i) => ({ id: i.id, name: i.name, contributionPercent: i.contributionPercent, contributionCents: i.contributionCents, priceCents: i.priceCents })),
+  };
   const salesRevenue30Cents = items.reduce((sum, i) => sum + i.revenue30Cents, 0);
   const realCmvCents = settings.estoqueInicialCents + settings.comprasMesCents - settings.estoqueFinalCents;
   const hasReal = settings.estoqueInicialCents + settings.comprasMesCents + settings.estoqueFinalCents > 0;
-  const pctOf = (v: number, baseRev: number) => baseRev > 0 ? Math.round((v / baseRev) * 1000) / 10 : null;
   return {
     settings, fixedTotalCents: cmvFixedTotalCents(settings), overheadPerUnitCents: overhead,
     categories: cats.map((c) => ({ id: c.id, name: c.name })),
@@ -3471,7 +3572,10 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
       diffCents: hasReal ? realCmvCents - theoreticalCmvCents : null,
       lossItems: items.filter((i) => (i.contributionCents ?? 0) < 0).length,
       ifoodLossItems: items.filter((i) => (i.ifoodContributionCents ?? 0) < 0).length,
+      salesCost30Cents, salesCostUnits30,
+      salesCostPercent: pctOf(salesCost30Cents, salesRevenue30Cents),
     },
+    dashboard, consumption, costHistory,
   };
 }
 const cmvReportShape = z.object({
@@ -3483,7 +3587,22 @@ const cmvReportShape = z.object({
     theoreticalCmvCents: z.number(), theoreticalPercent: z.number().nullable(),
     realCmvCents: z.number().nullable(), realPercent: z.number().nullable(),
     diffCents: z.number().nullable(), lossItems: z.number(), ifoodLossItems: z.number(),
+    salesCost30Cents: z.number(), salesCostUnits30: z.number(), salesCostPercent: z.number().nullable(),
   }),
+  dashboard: z.object({
+    cmvGeralPercent: z.number().nullable(), lucroEstimado30Cents: z.number(),
+    maiorCusto: z.array(z.object({ id: z.number(), name: z.string(), cmvPercent: z.number().nullable(), priceCents: z.number(), totalCostCents: z.number().nullable() })),
+    maiorMargem: z.array(z.object({ id: z.number(), name: z.string(), contributionPercent: z.number().nullable(), contributionCents: z.number().nullable(), priceCents: z.number() })),
+  }),
+  consumption: z.array(z.object({
+    rawMaterialId: z.number(), name: z.string(), unit: z.string(),
+    consumedMilli: z.number(), wasteMilli: z.number(), enteredMilli: z.number(),
+    wasteCents: z.number(), stockMilli: z.number().nullable(), minStockMilli: z.number(),
+  })),
+  costHistory: z.array(z.object({
+    id: z.number(), rawMaterialId: z.number(), name: z.string(),
+    oldUnitCostCents: z.number(), newUnitCostCents: z.number(), supplier: z.string(), createdAt: z.string(),
+  })),
 });
 
 export const Actions = {
@@ -4600,7 +4719,7 @@ export const Actions = {
   }),
 
   listRawMaterials: defineAction({
-    description: "Lista os insumos de UMA lista da loja, sem misturar: origin estoque = Meus Insumos do Estoque (quantidade + ficha técnica); origin cmv = ingredientes da calculadora de CMV (só preço/custo, não aparecem no Estoque nem na ficha).",
+    description: "Cadastro universal de insumos da loja (CMV + ficha tecnica + estoque integrados, qualquer segmento): nome, categoria, fornecedor, preco de compra, quantidade comprada, unidade, custo por grama/ml/unidade, estoque e data da ultima atualizacao do preco. origin e aceito por compatibilidade; a lista e uma so, isolada por loja.",
     request: z.object({ storeId: z.number().int().positive(), origin: z.enum(["estoque", "cmv"]).default("estoque") }),
     response: z.object({
       materials: z.array(z.object({
@@ -4608,13 +4727,14 @@ export const Actions = {
         yieldPercent: z.number(), effectiveCostCents: z.number(),
         packageCents: z.number(), packageQuantityMilli: z.number(), unitCostCents: z.number(),
         stockMilli: z.number().nullable(), minStockMilli: z.number(), usedInItems: z.number(),
+        category: z.string(), supplier: z.string(), priceUpdatedAt: z.string().nullable(),
       })),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
       const rows = await db.select().from(schema.rawMaterials)
-        .where(and(eq(schema.rawMaterials.storeId, args.storeId), eq(schema.rawMaterials.origin, args.origin)))
+        .where(eq(schema.rawMaterials.storeId, args.storeId))
         .orderBy(asc(schema.rawMaterials.name));
       const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.storeId, args.storeId));
       return {
@@ -4627,6 +4747,8 @@ export const Actions = {
           unitCostCents: Math.round(rawUnitCostCents(r) * 100) / 100,
           stockMilli: r.stockMilli ?? null, minStockMilli: r.minStockMilli ?? 0,
           usedInItems: new Set(ings.filter((i) => i.rawMaterialId === r.id).map((i) => i.itemId)).size,
+          category: r.category ?? "", supplier: r.supplier ?? "",
+          priceUpdatedAt: r.priceUpdatedAt ? r.priceUpdatedAt.toISOString() : null,
         })),
       };
     },
@@ -4645,6 +4767,8 @@ export const Actions = {
       packageQuantityMilli: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
       stockMilli: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
       minStockMilli: z.number().int().min(0).max(1_000_000_000).default(0),
+      category: z.string().trim().max(60).default(""),
+      supplier: z.string().trim().max(80).default(""),
     }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
@@ -4653,11 +4777,10 @@ export const Actions = {
       if ((args.packageCents ?? 0) > 0 !== (args.packageQuantityMilli ?? 0) > 0) {
         throw new Error("Pacote precisa do valor e de quanto ele traz (ex.: R$ 72,00 com 120 fatias).");
       }
-      const fields = { name: args.name, unit: args.unit, costCents: args.costCents, stockMilli: args.stockMilli, minStockMilli: args.minStockMilli };
+      const fields = { name: args.name, unit: args.unit, costCents: args.costCents, stockMilli: args.stockMilli, minStockMilli: args.minStockMilli, category: args.category, supplier: args.supplier };
       if (args.id) {
         const [old] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.id));
         if (!old || old.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
-        if (old.origin === "cmv") throw new Error("Este ingrediente é do CMV e fica separado do Estoque. Edite ele na tela do CMV.");
         // Sem informar o pacote: mantem o pacote salvo, a menos que o custo
         // por unidade tenha sido editado na mao (ai o custo manual vence).
         const pkg = args.packageCents !== null
@@ -4665,14 +4788,21 @@ export const Actions = {
           : args.costCents === old.costCents
             ? { packageCents: Number(old.packageCents) || 0, packageQuantityMilli: Number(old.packageQuantityMilli) || 0 }
             : { packageCents: 0, packageQuantityMilli: 0 };
+        const newRaw = { costCents: args.costCents, yieldPercent: args.yieldPercent === null ? cleanYieldPercent(old.yieldPercent) : cleanYieldPercent(args.yieldPercent), ...pkg, supplier: args.supplier };
+        const priceChanged = Math.abs(rawUnitCostCents(old) - rawUnitCostCents(newRaw)) > 0.005;
         await db.update(schema.rawMaterials)
-          .set({ ...fields, ...pkg, yieldPercent: args.yieldPercent === null ? cleanYieldPercent(old.yieldPercent) : cleanYieldPercent(args.yieldPercent) })
+          .set({ ...fields, ...pkg, yieldPercent: newRaw.yieldPercent, origin: "estoque" as const, ...(priceChanged ? { priceUpdatedAt: new Date() } : {}) })
           .where(eq(schema.rawMaterials.id, args.id));
+        if (priceChanged) {
+          await recordRawCostHistory(db, args.storeId, args.id, args.name, old, newRaw);
+          await refreshItemCostsForRaw(db, args.storeId, args.id);
+        }
         ctx.invalidateQueries();
         return { id: args.id };
       }
-      const [row] = await db.insert(schema.rawMaterials).values({ storeId: args.storeId, origin: "estoque", ...fields, packageCents: args.packageCents ?? 0, packageQuantityMilli: args.packageQuantityMilli ?? 0, yieldPercent: cleanYieldPercent(args.yieldPercent) }).returning();
+      const [row] = await db.insert(schema.rawMaterials).values({ storeId: args.storeId, origin: "estoque", ...fields, packageCents: args.packageCents ?? 0, packageQuantityMilli: args.packageQuantityMilli ?? 0, yieldPercent: cleanYieldPercent(args.yieldPercent), priceUpdatedAt: new Date() }).returning();
       if (!row) throw new Error("Não foi possível criar o insumo.");
+      await recordRawCostHistory(db, args.storeId, row.id, args.name, null, { costCents: args.costCents, packageCents: args.packageCents ?? 0, packageQuantityMilli: args.packageQuantityMilli ?? 0, supplier: args.supplier });
       ctx.invalidateQueries();
       return { id: row.id };
     },
@@ -4693,26 +4823,52 @@ export const Actions = {
     },
   }),
 
+  adjustRawStock: defineAction({
+    description: "Movimenta o estoque de um insumo: entrada (compra chegou), descarte (desperdicio/perda) ou ajuste (contagem). Fica registrado p/ relatorio de consumo e desperdicio. Isolado por loja.",
+    request: z.object({
+      storeId: z.number().int().positive(), rawMaterialId: z.number().int().positive(),
+      type: z.enum(["entrada", "descarte", "ajuste"]),
+      quantityMilli: z.number().int().min(1).max(1_000_000_000),
+      note: z.string().trim().max(200).default(""),
+    }),
+    response: z.object({ stockMilli: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.rawMaterialId));
+      if (!raw || raw.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
+      const current = raw.stockMilli ?? 0;
+      const next = args.type === "entrada" ? current + args.quantityMilli
+        : args.type === "descarte" ? Math.max(0, current - args.quantityMilli)
+        : args.quantityMilli;
+      await db.update(schema.rawMaterials).set({ stockMilli: next }).where(eq(schema.rawMaterials.id, raw.id));
+      const delta = next - current;
+      await recordStockMovement(db, args.storeId, raw, args.type, delta, null, args.note);
+      ctx.invalidateQueries();
+      return { stockMilli: next };
+    },
+  }),
+
   getItemRecipe: defineAction({
     description: "Ficha técnica de um item: insumos e quantidades por unidade, com o custo calculado.",
     request: z.object({ itemId: z.number().int().positive(), storeId: z.number().int().positive() }),
     response: z.object({
       ingredients: z.array(z.object({ rawMaterialId: z.number(), name: z.string(), unit: z.string(), quantityMilli: z.number(), costCents: z.number() })),
-      totalCostCents: z.number(),
+      totalCostCents: z.number(), recipeCostCents: z.number(), portions: z.number(), packagingCents: z.number(),
     }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId));
       if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
       const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, args.itemId));
-      const raws = (await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId)))
-        .filter((r) => r.origin !== "cmv");
+      const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
       const ingredients = ings.flatMap((ing) => {
         const raw = raws.find((r) => r.id === ing.rawMaterialId);
         if (!raw) return [];
         return [{ rawMaterialId: raw.id, name: raw.name, unit: raw.unit, quantityMilli: ing.quantityMilli, costCents: rawIngredientCostCents(ing.quantityMilli, raw) }];
       });
-      return { ingredients, totalCostCents: ingredients.reduce((s, i) => s + i.costCents, 0) };
+      const recipeCostCents = ingredients.reduce((s, i) => s + i.costCents, 0);
+      return { ingredients, recipeCostCents, totalCostCents: Math.round(recipeCostCents / recipePortionsOf(it)), portions: recipePortionsOf(it), packagingCents: Number(it.packagingCents) || 0 };
     },
   }),
 
@@ -4724,19 +4880,20 @@ export const Actions = {
         rawMaterialId: z.number().int().positive(),
         quantityMilli: z.number().int().min(1).max(1_000_000_000),
       })).max(50).default([]),
+      portions: z.number().int().min(1).max(10000).default(1),
+      packagingCents: z.number().int().min(0).max(100_000_00).default(0),
     }),
-    response: z.object({ ok: z.literal(true), totalCostCents: z.number() }),
-    async handler(ctx, args): Promise<{ ok: true; totalCostCents: number }> {
+    response: z.object({ ok: z.literal(true), totalCostCents: z.number(), recipeCostCents: z.number(), portions: z.number() }),
+    async handler(ctx, args): Promise<{ ok: true; totalCostCents: number; recipeCostCents: number; portions: number }> {
       const db = ctx.db<typeof schema>();
       const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId));
       if (!it || it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja.");
-      const raws = (await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId)))
-        .filter((r) => r.origin !== "cmv");
+      const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
       let totalCostCents = 0;
       const seen = new Set<number>();
       for (const ing of args.ingredients) {
         const raw = raws.find((r) => r.id === ing.rawMaterialId);
-        if (!raw) throw new Error("Um insumo da ficha técnica não existe no Estoque desta loja (ingrediente do CMV fica separado e não entra na ficha).");
+        if (!raw) throw new Error("Um insumo da ficha técnica não existe no cadastro desta loja.");
         if (seen.has(ing.rawMaterialId)) throw new Error(`O insumo ${raw.name} está repetido na ficha técnica.`);
         seen.add(ing.rawMaterialId);
         totalCostCents += rawIngredientCostCents(ing.quantityMilli, raw);
@@ -4745,11 +4902,14 @@ export const Actions = {
       for (const ing of args.ingredients) {
         await db.insert(schema.itemIngredients).values({ storeId: args.storeId, itemId: args.itemId, rawMaterialId: ing.rawMaterialId, quantityMilli: ing.quantityMilli });
       }
-      if (args.ingredients.length > 0) {
-        await db.update(schema.items).set({ costCents: totalCostCents }).where(eq(schema.items.id, args.itemId));
-      }
+      const portions = Math.min(10000, Math.max(1, args.portions));
+      const portionCostCents = Math.round(totalCostCents / portions);
+      await db.update(schema.items).set({
+        recipePortions: portions, packagingCents: args.packagingCents,
+        ...(args.ingredients.length > 0 ? { costCents: portionCostCents } : {}),
+      }).where(eq(schema.items.id, args.itemId));
       ctx.invalidateQueries();
-      return { ok: true, totalCostCents };
+      return { ok: true, totalCostCents: portionCostCents, recipeCostCents: totalCostCents, portions };
     },
   }),
 
@@ -4779,7 +4939,7 @@ export const Actions = {
   }),
 
   addCmvIngredient: defineAction({
-    description: "Planilha do CMV: cria um insumo pelo PACOTE (nome, valor do pacote e quanto ele traz — cheddar 120 fatias, carne 1 kg — o sistema divide e acha o custo por unidade; quantidade por produto (qualquer tipo de comida), ex.: 90 g de carne ou 200 g de arroz, da o custo final da linha) ou pelo custo bruto de compra por unidade e aproveitamento % do desperdicio — compra 1 kg e aproveita 900 g = 90, custo liquido = bruto/aproveitamento; cada lojista cria os seus: queijo, arroz, massa, acai...) na lista propria do CMV, separada do Estoque: ingrediente do CMV nao aparece em Meus Insumos, nao entra na ficha tecnica e nao baixa estoque. Ingrediente com o mesmo nome na lista do CMV e reaproveitado (atualiza custo/unidade/aproveitamento, sem duplicar); mesmo nome no Estoque e outro insumo, separado.",
+    description: "Cadastro universal de insumo do CMV (qualquer segmento): nome, categoria, fornecedor, preco de compra e quantidade comprada (kg, g, litro, ml, unidade, pacote, caixa, fatia) — o sistema converte e acha o custo por grama/ml/unidade, com perda no preparo. Se informar produto + quantidade usada, ja entra na ficha tecnica dele. Mesmo nome reaproveita e atualiza o preco (historico registrado, custo dos produtos recalcula sozinho). Isolado por loja.",
     request: z.object({
       storeId: z.number().int().positive(),
       // Editar um ingrediente da lista: atualiza ESTE registro (mesmo se o
@@ -4793,6 +4953,10 @@ export const Actions = {
       packageQuantityMilli: z.number().int().min(0).max(1_000_000_000).default(0),
       itemId: z.number().int().positive().nullable().default(null),
       quantityMilli: z.number().int().min(0).max(1_000_000_000).default(0),
+      category: z.string().trim().max(60).default(""),
+      supplier: z.string().trim().max(80).default(""),
+      stockMilli: z.number().int().min(0).max(1_000_000_000).nullable().default(null),
+      minStockMilli: z.number().int().min(0).max(1_000_000_000).default(0),
     }),
     response: z.object({
       rawMaterialId: z.number(), created: z.boolean(), linked: z.boolean(),
@@ -4814,16 +4978,14 @@ export const Actions = {
       if (args.packageCents > 0 !== args.packageQuantityMilli > 0) {
         throw new Error("Compra precisa do valor e de quanto veio (ex.: queijo R$ 72,00 com 120 fatias; arroz R$ 25,00 o pacote de 5 kg).");
       }
-      // CMV separado do Estoque/ficha: itemId e ignorado, nunca liga o
-      // ingrediente em ficha tecnica. A quantidade e so para o calculo
-      // da calculadora (custo usado / rende quantos).
+      // Cadastro universal integrado: insumo vale p/ CMV, ficha tecnica e
+      // estoque. Com produto + quantidade, entra na ficha dele na hora.
       const norm = (s: string) => s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const allRaws = (await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId)))
-        .filter((r) => r.origin === "cmv");
+      const allRaws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
       const existing = args.rawMaterialId
         ? allRaws.find((r) => r.id === args.rawMaterialId)
         : allRaws.find((r) => norm(r.name) === norm(args.name));
-      if (args.rawMaterialId && !existing) throw new Error("Este ingrediente não existe na lista do CMV desta loja (Estoque é separado).");
+      if (args.rawMaterialId && !existing) throw new Error("Este ingrediente não existe no cadastro desta loja.");
       if (existing && allRaws.some((r) => r.id !== existing.id && norm(r.name) === norm(args.name))) {
         throw new Error(`Já existe um ingrediente chamado ${args.name} na lista. Edite ele ou use outro nome.`);
       }
@@ -4833,19 +4995,38 @@ export const Actions = {
       const unitCostCents = args.packageQuantityMilli > 0
         ? Math.round(args.packageCents / (args.packageQuantityMilli / 1000)) : args.costCents;
       let rawId: number;
+      const newRawCost = { costCents: unitCostCents, yieldPercent: cleanYieldPercent(args.yieldPercent), ...pkg, supplier: args.supplier };
       if (existing) {
+        const priceChanged = Math.abs(rawUnitCostCents(existing) - rawUnitCostCents(newRawCost)) > 0.005;
         await db.update(schema.rawMaterials)
-          .set({ name: args.name, unit: args.unit, costCents: unitCostCents, ...pkg, yieldPercent: cleanYieldPercent(args.yieldPercent) })
+          .set({ name: args.name, unit: args.unit, costCents: unitCostCents, ...pkg, yieldPercent: cleanYieldPercent(args.yieldPercent), origin: "estoque" as const,
+            category: args.category || (existing.category ?? ""), supplier: args.supplier || (existing.supplier ?? ""),
+            ...(args.stockMilli !== null ? { stockMilli: args.stockMilli } : {}),
+            ...(args.minStockMilli > 0 ? { minStockMilli: args.minStockMilli } : {}),
+            ...(priceChanged ? { priceUpdatedAt: new Date() } : {}) })
           .where(eq(schema.rawMaterials.id, existing.id));
         rawId = existing.id;
+        if (priceChanged) await recordRawCostHistory(db, args.storeId, rawId, args.name, existing, newRawCost);
       } else {
         const [row] = await db.insert(schema.rawMaterials)
-          .values({ storeId: args.storeId, origin: "cmv", name: args.name, unit: args.unit, costCents: unitCostCents, ...pkg, yieldPercent: cleanYieldPercent(args.yieldPercent), stockMilli: null, minStockMilli: 0 })
+          .values({ storeId: args.storeId, origin: "estoque", name: args.name, unit: args.unit, costCents: unitCostCents, ...pkg, yieldPercent: cleanYieldPercent(args.yieldPercent), stockMilli: args.stockMilli, minStockMilli: args.minStockMilli, category: args.category, supplier: args.supplier, priceUpdatedAt: new Date() })
           .returning();
         if (!row) throw new Error("Não foi possível criar o insumo.");
         rawId = row.id;
+        await recordRawCostHistory(db, args.storeId, rawId, args.name, null, newRawCost);
       }
-      const linked = false;
+      // Liga na ficha tecnica do produto (upsert da linha) e recalcula custo.
+      let linked = false; let linkedItemName: string | null = null;
+      if (args.itemId && args.quantityMilli > 0) {
+        const [item] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId));
+        if (!item || item.storeId !== args.storeId) throw new Error("Este produto pertence a outra loja.");
+        const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, item.id));
+        const line = ings.find((g) => g.rawMaterialId === rawId);
+        if (line) await db.update(schema.itemIngredients).set({ quantityMilli: args.quantityMilli }).where(eq(schema.itemIngredients.id, line.id));
+        else await db.insert(schema.itemIngredients).values({ storeId: args.storeId, itemId: item.id, rawMaterialId: rawId, quantityMilli: args.quantityMilli });
+        linked = true; linkedItemName = item.name;
+      }
+      await refreshItemCostsForRaw(db, args.storeId, rawId);
       ctx.invalidateQueries();
       const rawCost = { costCents: unitCostCents, yieldPercent: cleanYieldPercent(args.yieldPercent), packageCents: args.packageCents, packageQuantityMilli: args.packageQuantityMilli };
       return {
@@ -4860,7 +5041,7 @@ export const Actions = {
           usageCostCents: args.quantityMilli > 0 ? rawIngredientCostCents(args.quantityMilli, rawCost) : null,
           servingsPerPackage: args.packageQuantityMilli > 0 && args.quantityMilli > 0
             ? Math.floor((args.packageQuantityMilli * (cleanYieldPercent(args.yieldPercent) / 100)) / args.quantityMilli) : null,
-          itemName: null,
+          itemName: linkedItemName,
         },
         report: await cmvReport(db, args.storeId, parseCmv(store.cmvJson ?? "")),
       };
@@ -5890,7 +6071,7 @@ export const Actions = {
         const { unit, optionsText } = priceOrderLine(item, line);
         subtotal += unit * line.qty;
         boughtItems.push({ item, qty: line.qty });
-        lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText });
+        lineRows.push({ orderId: 0, itemId: item.id, itemName: item.name, unitPriceCents: unit, qty: line.qty, note: line.note, optionsText, unitCostCents: await currentItemUnitCostCents(db, store, item) });
       }
       const ingredientNeeds = await assertIngredientsStock(db, boughtItems);
       let discount = args.manualDiscountCents;
@@ -5924,7 +6105,7 @@ export const Actions = {
       if (!order) throw new Error("Não foi possível registrar o pedido.");
       for (const row of lineRows) await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
       for (const b of boughtItems) await decrementItemStock(db, b.item, b.qty);
-      await deductIngredients(db, ingredientNeeds);
+      await deductIngredients(db, ingredientNeeds, args.storeId, order.id);
       if (couponUsed) await db.update(schema.coupons).set({ usedCount: couponUsed.usedCount + 1 }).where(eq(schema.coupons.id, couponUsed.id));
       // pedido de mesa abre/atualiza a comanda da mesa
       if (args.tableId) {
@@ -8559,8 +8740,7 @@ export const Actions = {
       const loyaltyRows = await db.select().from(schema.loyaltyHistory).where(eq(schema.loyaltyHistory.storeId, args.storeId)).orderBy(desc(schema.loyaltyHistory.id));
       const visits = await db.select().from(schema.storeVisits).where(eq(schema.storeVisits.storeId, args.storeId));
       const auditRows = await db.select().from(schema.storeAudit).where(eq(schema.storeAudit.storeId, args.storeId)).orderBy(desc(schema.storeAudit.id)).limit(200);
-      const materials = (await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId)))
-        .filter((r) => r.origin !== "cmv");
+      const materials = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
       const ingredients = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.storeId, args.storeId));
       const lines = await db.select().from(schema.orderItems);
       const digits = (v: string) => (v ?? "").replace(/\D/g, "");

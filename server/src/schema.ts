@@ -182,13 +182,19 @@ export const items = sqliteTable("items", {
   imageKey4: text("image_key4"),
   imageKey5: text("image_key5"),
   optionsJson: text("options_json").notNull().default(""),
+  // Ficha tecnica universal (CMV multissegmento): a receita rende
+  // recipePortions porcoes (ex.: massa rende 4 pizzas, panela rende 10
+  // marmitas); custo/baixa por venda = receita / porcoes. packagingCents =
+  // embalagem DESTE produto (0 = usa a embalagem geral do CMV).
+  recipePortions: integer("recipe_portions").notNull().default(1),
+  packagingCents: integer("packaging_cents").notNull().default(0),
 });
 
-// Matéria-Prima: insumos da loja. origin separa as duas listas que o
-// Eduardo nao quer misturadas: "estoque" = Meus Insumos do Estoque
-// (quantidade + ficha tecnica) e "cmv" = ingredientes da calculadora
-// de CMV (so preco/custo). Ingrediente do CMV nao aparece no Estoque
-// nem entra na ficha tecnica, e vice-versa.
+// Materia-Prima: cadastro UNIVERSAL de insumos da loja (CMV + ficha
+// tecnica + estoque integrados, qualquer segmento): o mesmo insumo tem
+// preco de compra, entra na ficha tecnica dos produtos e baixa do
+// estoque a cada venda. origin ficou so por compatibilidade (0044
+// unificou as listas antigas cmv/estoque numa so).
 // Quantidades em milésimos da unidade (quantityMilli/stockMilli): 1500 = 1,5.
 // yieldPercent = aproveitamento: compra 1 kg, depois de limpar sobram
 // 900 g = 90%. O custo REAL da parte aproveitada é costCents / (yield/100)
@@ -209,6 +215,42 @@ export const rawMaterials = sqliteTable("raw_materials", {
   packageQuantityMilli: integer("package_quantity_milli").notNull().default(0),
   stockMilli: integer("stock_milli"),
   minStockMilli: integer("min_stock_milli").notNull().default(0),
+  // Cadastro universal: categoria (ex.: Proteinas, Hortifruti, Embalagens),
+  // fornecedor e quando o preco de compra foi atualizado pela ultima vez.
+  category: text("category").notNull().default(""),
+  supplier: text("supplier").notNull().default(""),
+  priceUpdatedAt: integer("price_updated_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Historico de alteracao de custo do insumo: toda vez que o preco de
+// compra muda, fica registrado (de quanto para quanto, fornecedor, data)
+// para o painel mostrar a evolucao dos custos. Por loja (multilojista).
+export const rawMaterialCostHistory = sqliteTable("raw_material_cost_history", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  rawMaterialId: integer("raw_material_id").notNull(),
+  name: text("name").notNull().default(""),
+  oldUnitCostCents: integer("old_unit_cost_cents").notNull().default(0),
+  newUnitCostCents: integer("new_unit_cost_cents").notNull().default(0),
+  packageCents: integer("package_cents").notNull().default(0),
+  packageQuantityMilli: integer("package_quantity_milli").notNull().default(0),
+  supplier: text("supplier").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Movimentacao de estoque do insumo: venda (baixa automatica pela ficha),
+// entrada (compra), ajuste (contagem), descarte (desperdicio) e devolucao
+// (pedido Pix nao pago). quantityMilli com sinal, na unidade do insumo.
+export const stockMovements = sqliteTable("stock_movements", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  rawMaterialId: integer("raw_material_id").notNull(),
+  type: text("type", { enum: ["venda", "entrada", "ajuste", "descarte", "devolucao"] }).notNull().default("ajuste"),
+  quantityMilli: integer("quantity_milli").notNull().default(0),
+  unitCostCents: integer("unit_cost_cents").notNull().default(0),
+  orderId: integer("order_id"),
+  note: text("note").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
@@ -341,6 +383,10 @@ export const orderItems = sqliteTable("order_items", {
   qty: integer("qty").notNull(),
   note: text("note").notNull().default(""),
   optionsText: text("options_text").notNull().default(""),
+  // Custo de producao (ficha tecnica + embalagem) gravado NO MOMENTO da
+  // venda: relatorio de CMV/lucro usa este valor, mesmo se o preco do
+  // insumo mudar depois. Null = venda antiga, sem custo registrado.
+  unitCostCents: integer("unit_cost_cents"),
 });
 
 export const tablesStore = sqliteTable("tables_store", {

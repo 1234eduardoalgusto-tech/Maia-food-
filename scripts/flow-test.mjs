@@ -1725,22 +1725,20 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     throw new Error(`toggle/extra de custo fixo errado: ${JSON.stringify(savedToggle.settings)}`);
   }
   await call("saveCmv", { storeId: loja.id, settings: saved.settings });
-  // CMV e Estoque separados: ingrediente criado na calculadora fica so na
-  // lista do CMV — nao liga na ficha tecnica nem aparece no Estoque.
+  // Modulo integrado: ingrediente criado na calculadora entra na ficha
+  // tecnica do produto e aparece no cadastro universal (CMV+estoque).
   const cheddar = await call("addCmvIngredient", {
     storeId: loja.id, name: "Cheddar", unit: "un", costCents: 250,
     itemId: semCusto.id, quantityMilli: 2000,
   });
   const semRow = cheddar.report.items.find((i) => i.id === semCusto.id);
-  if (!cheddar.created || cheddar.linked || !semRow || semRow.ingredientCostCents !== null || cheddar.report.itemsWithoutCost !== 1) {
-    throw new Error(`ingrediente do CMV misturou com ficha/estoque: ${JSON.stringify(cheddar)}`);
+  if (!cheddar.created || !cheddar.linked || !semRow || semRow.ingredientCostCents !== 500 || cheddar.report.itemsWithoutCost !== 0) {
+    throw new Error(`ingrediente nao entrou na ficha: ${JSON.stringify(cheddar)}`);
   }
   const estoqueMats = await call("listRawMaterials", { storeId: loja.id });
-  if (estoqueMats.materials.some((m) => m.name === "Cheddar")) {
-    throw new Error(`ingrediente do CMV apareceu no Estoque: ${JSON.stringify(estoqueMats)}`);
+  if (!estoqueMats.materials.some((m) => m.name === "Cheddar")) {
+    throw new Error(`insumo universal nao apareceu no cadastro: ${JSON.stringify(estoqueMats)}`);
   }
-  // Ficha tecnica recusa ingrediente do CMV.
-  await callExpectError("saveItemRecipe", { itemId: semCusto.id, storeId: loja.id, ingredients: [{ rawMaterialId: cheddar.rawMaterialId, quantityMilli: 1000 }] });
   // Mesmo nome de novo: reaproveita (sem duplicar), atualiza custo e quantidade.
   const cheddar2 = await call("addCmvIngredient", {
     storeId: loja.id, name: "cheddar", unit: "un", costCents: 300,
@@ -1748,7 +1746,7 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   });
   const mats = await call("listRawMaterials", { storeId: loja.id, origin: "cmv" });
   const semRow2 = cheddar2.report.items.find((i) => i.id === semCusto.id);
-  if (cheddar2.created || mats.materials.filter((m) => m.name.toLowerCase() === "cheddar").length !== 1 || semRow2.ingredientCostCents !== null) {
+  if (cheddar2.created || mats.materials.filter((m) => m.name.toLowerCase() === "cheddar").length !== 1 || semRow2.ingredientCostCents !== 300) {
     throw new Error(`insumo repetido duplicou ou nao atualizou: ${JSON.stringify({ cheddar2, mats })}`);
   }
   // Quantidade sem produto (e produto sem quantidade) e recusada.
@@ -1756,15 +1754,12 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   // bacon R$ 40/kg, 50 g no lanche = R$ 2,00.
   const baconCalc = await call("addCmvIngredient", { storeId: loja.id, name: "Bacon calculadora", unit: "kg", costCents: 4000, packageCents: 4000, packageQuantityMilli: 1000, itemId: null, quantityMilli: 50 });
   if (baconCalc.linked || baconCalc.calculation.usageCostCents !== 200) throw new Error(`calculadora sem produto errada: ${JSON.stringify(baconCalc)}`);
-  // Mesmo nome no Estoque e outro insumo, separado do CMV.
-  const cheddarEstoque = await call("saveRawMaterial", { storeId: loja.id, name: "Cheddar", unit: "un", costCents: 999, stockMilli: 5000, minStockMilli: 0 });
+  // Cadastro universal: lista e uma so (origin ignorado).
   const estoqueMats2 = await call("listRawMaterials", { storeId: loja.id });
   const cmvMats2 = await call("listRawMaterials", { storeId: loja.id, origin: "cmv" });
-  if (cheddarEstoque.id === cheddar.rawMaterialId
-    || estoqueMats2.materials.filter((m) => m.name === "Cheddar").length !== 1
-    || cmvMats2.materials.filter((m) => m.name === "Cheddar").length !== 1
-    || cmvMats2.materials.some((m) => m.name === "Insumo CMV")) {
-    throw new Error(`listas CMV/Estoque misturaram: ${JSON.stringify({ estoqueMats2, cmvMats2 })}`);
+  if (estoqueMats2.materials.length !== cmvMats2.materials.length
+    || !cmvMats2.materials.some((m) => m.name === "Insumo CMV")) {
+    throw new Error(`cadastro universal nao unificou: ${JSON.stringify({ estoqueMats2, cmvMats2 })}`);
   }
   // So criar, sem ligar: entra na lista de insumos da loja.
   const pao = await call("addCmvIngredient", { storeId: loja.id, name: "Pão brioche", unit: "un", costCents: 180, itemId: null, quantityMilli: 0 });
@@ -1781,18 +1776,16 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     itemId: item.id, quantityMilli: 150,
   });
   const itemRow = carne.report.items.find((i) => i.id === item.id);
-  // Carne e do CMV: nao entra na ficha, item segue so com o insumo do
-  // Estoque (R$ 6,00). O liquido aparece na lista do CMV.
-  if (!itemRow || itemRow.ingredientCostCents !== 600) throw new Error(`carne do CMV entrou na ficha: ${JSON.stringify(itemRow)}`);
+  // Carne entra na ficha: item = insumo R$ 6,00 + carne liquida R$ 5,83.
+  if (!itemRow || itemRow.ingredientCostCents !== 1183) throw new Error(`carne nao entrou na ficha: ${JSON.stringify(itemRow)}`);
   if (!carne.calculation || carne.calculation.usageCostCents !== 583) throw new Error(`custo liquido com desperdicio errado: ${JSON.stringify(carne.calculation)}`);
   const mats2 = await call("listRawMaterials", { storeId: loja.id, origin: "cmv" });
   const carneMat = mats2.materials.find((m) => m.name === "Carne");
   if (!carneMat || carneMat.costCents !== 3500 || carneMat.yieldPercent !== 90 || carneMat.effectiveCostCents !== 3889) {
     throw new Error(`bruto/aproveitamento/liquido errado: ${JSON.stringify(carneMat)}`);
   }
-  // Ficha tecnica nao tem a carne do CMV.
   const recipe = await call("getItemRecipe", { itemId: item.id, storeId: loja.id });
-  if (recipe.ingredients.some((i) => i.name === "Carne")) throw new Error(`ficha misturou ingrediente do CMV: ${JSON.stringify(recipe)}`);
+  if (!recipe.ingredients.some((i) => i.name === "Carne")) throw new Error(`ficha sem a carne: ${JSON.stringify(recipe)}`);
   // Aproveitamento invalido e recusado; sem informar = 100 (sem desperdicio).
   await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Queijo", unit: "kg", costCents: 4000, yieldPercent: 0, itemId: null, quantityMilli: 0 });
   await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Queijo", unit: "kg", costCents: 4000, yieldPercent: 101, itemId: null, quantityMilli: 0 });
@@ -1800,8 +1793,8 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   const mats3 = await call("listRawMaterials", { storeId: loja.id });
   const queijoMat = mats3.materials.find((m) => m.id === queijo.id);
   if (!queijoMat || queijoMat.yieldPercent !== 100 || queijoMat.effectiveCostCents !== 4000) throw new Error(`padrao 100% errado: ${JSON.stringify(queijoMat)}`);
-  // Ingrediente do CMV nao edita pelo Estoque.
-  await callExpectError("saveRawMaterial", { id: carneMat.id, storeId: loja.id, name: "Carne", unit: "kg", costCents: 3600, stockMilli: null, minStockMilli: 0 });
+  // Insumo universal edita por qualquer tela (mesmo cadastro).
+  await call("saveRawMaterial", { id: carneMat.id, storeId: loja.id, name: "Carne", unit: "kg", costCents: 3500, stockMilli: null, minStockMilli: 0 });
   // Editar insumo do Estoque sem mandar aproveitamento mantem o que estava.
   await call("saveRawMaterial", { id: queijo.id, storeId: loja.id, name: "Queijo", unit: "kg", costCents: 4000, yieldPercent: 90, stockMilli: null, minStockMilli: 0 });
   await call("saveRawMaterial", { id: queijo.id, storeId: loja.id, name: "Queijo", unit: "kg", costCents: 3600, stockMilli: null, minStockMilli: 0 });
@@ -1825,8 +1818,8 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     throw new Error(`calculation cheddar errada: ${JSON.stringify(calc)}`);
   }
   const semPkgRow = cheddarPkg.report.items.find((i) => i.id === semCusto.id);
-  if (!semPkgRow || semPkgRow.ingredientCostCents !== null || semPkgRow.ingredients.length !== 0) {
-    throw new Error(`cheddar do CMV entrou na ficha: ${JSON.stringify(semPkgRow)}`);
+  if (!semPkgRow || semPkgRow.ingredientCostCents !== 120 || semPkgRow.ingredients.length !== 1) {
+    throw new Error(`cheddar nao entrou na ficha: ${JSON.stringify(semPkgRow)}`);
   }
   // Carne pelo pacote: R$ 35,00 o pacote de 1 kg, 90 g por hamburguer,
   // aproveitamento 90% => 0,09 * 3500/0,90 = R$ 3,50; rende 10 hamburgueres
@@ -1841,8 +1834,8 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     throw new Error(`calculation carne errada: ${JSON.stringify(carneCalc)}`);
   }
   const itemPkgRow = carnePkg.report.items.find((i) => i.id === item.id);
-  if (!itemPkgRow || itemPkgRow.ingredientCostCents !== 600 || itemPkgRow.ingredients.some((g) => g.name === "Carne")) {
-    throw new Error(`carne do CMV entrou na ficha: ${JSON.stringify(itemPkgRow)}`);
+  if (!itemPkgRow || itemPkgRow.ingredientCostCents !== 950 || !itemPkgRow.ingredients.some((g) => g.name === "Carne")) {
+    throw new Error(`carne pacote nao entrou na ficha: ${JSON.stringify(itemPkgRow)}`);
   }
   const mats5 = await call("listRawMaterials", { storeId: loja.id, origin: "cmv" });
   const cheddarMat = mats5.materials.find((m) => m.name === "Cheddar");
@@ -1894,7 +1887,58 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     || editadas.length !== 1 || editadas[0].name !== "Carne bovina editada" || editadas[0].packageCents !== 16000) {
     throw new Error(`editar ingrediente duplicou/nao salvou: ${JSON.stringify({ carneEditada, editadas })}`);
   }
-  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; CMV separado do Estoque/ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05; carne R$150/5kg=R$30/kg, 90g=R$2,70";
+  // MULTISSEGMENTO: pizzaria isolada, insumo universal c/ categoria/
+  // fornecedor/data, receita rende 4 porcoes, embalagem por produto,
+  // venda no PDV grava custo e baixa estoque, historico e desperdicio.
+  const pizza = await call("createStore", {
+    name: "Pizzaria CMV Teste", email: `pizza-${stamp}@exemplo.com`, taxId: `8${String(Date.now() % 10000000000).padStart(10, "0")}`,
+    whatsapp: `43987${String(Date.now() % 1000000).padStart(6, "0")}`, password: "segredo123", segment: "Pizza",
+  });
+  const catP = await call("saveCategory", { storeId: pizza.id, name: "Pizzas" });
+  const pizzaItem = await call("saveItem", { storeId: pizza.id, categoryId: catP.id, name: "Pizza Calabresa", priceCents: 5000 });
+  const massa = await call("addCmvIngredient", { storeId: pizza.id, name: "Massa", unit: "kg", category: "Massas", supplier: "Fornecedor X",
+    costCents: 1000, packageCents: 5000, packageQuantityMilli: 5000, stockMilli: 10000, minStockMilli: 1000, itemId: null, quantityMilli: 0 });
+  const queijoP = await call("addCmvIngredient", { storeId: pizza.id, name: "Mussarela", unit: "kg", category: "Queijos", supplier: "Laticinio Y",
+    costCents: 4000, packageCents: 40000, packageQuantityMilli: 10000, stockMilli: 10000, itemId: null, quantityMilli: 0 });
+  // Receita: 1 kg massa (R$10) + 1 kg mussarela (R$40) = R$50, rende 4
+  // pizzas => R$12,50/porcao + embalagem R$2 = custo venda R$14,50.
+  const ficha = await call("saveItemRecipe", { itemId: pizzaItem.id, storeId: pizza.id, portions: 4, packagingCents: 200,
+    ingredients: [{ rawMaterialId: massa.rawMaterialId, quantityMilli: 1000 }, { rawMaterialId: queijoP.rawMaterialId, quantityMilli: 1000 }] });
+  if (ficha.recipeCostCents !== 5000 || ficha.totalCostCents !== 1250 || ficha.portions !== 4) throw new Error(`ficha porcoes errada: ${JSON.stringify(ficha)}`);
+  const matsP = await call("listRawMaterials", { storeId: pizza.id });
+  const massaMat = matsP.materials.find((m) => m.name === "Massa");
+  if (!massaMat || massaMat.category !== "Massas" || massaMat.supplier !== "Fornecedor X" || !massaMat.priceUpdatedAt) {
+    throw new Error(`cadastro universal incompleto: ${JSON.stringify(massaMat)}`);
+  }
+  // Isolamento multilojista: pizzaria nao ve insumos da outra loja e vice-versa.
+  if (matsP.materials.some((m) => m.name === "Cheddar")) throw new Error("insumo vazou entre lojas");
+  const matsLoja = await call("listRawMaterials", { storeId: loja.id });
+  if (matsLoja.materials.some((m) => m.name === "Mussarela")) throw new Error("insumo vazou entre lojas (2)");
+  // Venda PDV 2 pizzas: baixa 0,5 kg de cada insumo e grava custo R$14,50/un.
+  await call("createManualOrder", { storeId: pizza.id, customerName: "Cliente Pizza", paymentMethod: "Pix", orderType: "retirada", lines: [{ itemId: pizzaItem.id, qty: 2 }] });
+  const matsP2 = await call("listRawMaterials", { storeId: pizza.id });
+  const massa2 = matsP2.materials.find((m) => m.name === "Massa");
+  if (!massa2 || massa2.stockMilli !== 9500) throw new Error(`baixa PDV errada: ${JSON.stringify(massa2)}`);
+  const repP = await call("getCmv", { storeId: pizza.id });
+  if (repP.period.salesCost30Cents !== 2900 || repP.period.salesCostUnits30 !== 2) throw new Error(`custo da venda PDV errado: ${JSON.stringify(repP.period)}`);
+  const consMassa = repP.consumption.find((c) => c.name === "Massa");
+  if (!consMassa || consMassa.consumedMilli !== 500) throw new Error(`consumo errado: ${JSON.stringify(repP.consumption)}`);
+  // Preco do insumo muda: historico + custo do produto recalcula sozinho.
+  await call("addCmvIngredient", { storeId: pizza.id, rawMaterialId: queijoP.rawMaterialId, name: "Mussarela", unit: "kg",
+    category: "Queijos", supplier: "Laticinio Y", costCents: 4800, packageCents: 48000, packageQuantityMilli: 10000, itemId: null, quantityMilli: 0 });
+  const repP2 = await call("getCmv", { storeId: pizza.id });
+  const pizzaRow = repP2.items.find((i) => i.id === pizzaItem.id);
+  // Receita nova: 10 + 48 = 58 / 4 = R$14,50 ingredientes/porcao.
+  if (!pizzaRow || pizzaRow.ingredientCostCents !== 1450) throw new Error(`custo nao recalculou com preco novo: ${JSON.stringify(pizzaRow)}`);
+  if (!repP2.costHistory.some((h) => h.name === "Mussarela" && h.oldUnitCostCents === 4000 && h.newUnitCostCents === 4800)) {
+    throw new Error(`historico de custo errado: ${JSON.stringify(repP2.costHistory)}`);
+  }
+  // Descarte = desperdicio no relatorio.
+  await call("adjustRawStock", { storeId: pizza.id, rawMaterialId: massa.rawMaterialId, type: "descarte", quantityMilli: 500, note: "massa vencida" });
+  const repP3 = await call("getCmv", { storeId: pizza.id });
+  const cons2 = repP3.consumption.find((c) => c.name === "Massa");
+  if (!cons2 || cons2.wasteMilli !== 500 || cons2.wasteCents !== 500) throw new Error(`desperdicio errado: ${JSON.stringify(cons2)}`);
+  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; modulo integrado ficha/estoque/PDV multissegmento; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05; carne R$150/5kg=R$30/kg, 90g=R$2,70";
 });
 
 const failed = results.filter((r) => !r.ok);

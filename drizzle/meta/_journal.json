@@ -302,6 +302,13 @@
       "when": 1797159000000,
       "tag": "0043_cmv_estoque_separados",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1797160000000,
+      "tag": "0044_cmv_ficha_tecnica_multissegmento",
+      "breakpoints": true
     }
   ]
 }
