@@ -1694,6 +1694,17 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   const saved45 = await call("saveCmv", { storeId: loja.id, settings: { ...saved.settings, ifoodPercent: 45 } });
   const row45 = saved45.items.find((i) => i.id === item.id);
   if (saved45.settings.ifoodPercent !== 45 || row45.suggestedIfoodPriceCents !== 4800) throw new Error(`taxa iFood 45 errada: ${JSON.stringify(row45)}`);
+  // Delivery/canal: embalagem R$1,50 + imposto 6% + pagamento 1% + meta 32%
+  // + fechamento real (8k+27k-9k=26k; 26k/84k=31%).
+  const savedCanal = await call("saveCmv", { storeId: loja.id, settings: { ...saved.settings,
+    embalagemCents: 150, impostoPercent: 6, pagamentoPercent: 1, cmvMetaPercent: 32,
+    estoqueInicialCents: 800000, comprasMesCents: 2700000, estoqueFinalCents: 900000, faturamentoMesCents: 8400000 } });
+  const rowCanal = savedCanal.items.find((i) => i.id === item.id);
+  if (!rowCanal || rowCanal.packagingCents !== 150 || rowCanal.totalCostCents !== 1350 || rowCanal.deliveryCmvPercent !== 37.5
+    || rowCanal.contributionCents !== 1110 || rowCanal.ifoodContributionCents !== 530 || rowCanal.priceByMetaCents !== 2344
+    || savedCanal.period.realCmvCents !== 2600000 || savedCanal.period.realPercent !== 31) {
+    throw new Error(`CMV canal/real errado: ${JSON.stringify({ rowCanal, period: savedCanal.period })}`);
+  }
   await call("saveCmv", { storeId: loja.id, settings: saved.settings });
   const sem = saved.items.find((i) => i.id === semCusto.id);
   if (!sem || sem.ingredientCostCents !== null || saved.itemsWithoutCost !== 1) throw new Error(`item sem ficha devia ficar sem custo: ${JSON.stringify(sem)}`);

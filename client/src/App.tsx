@@ -6348,6 +6348,10 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
       agua: s.aguaCents ? money(s.aguaCents) : "", aluguel: s.aluguelCents ? money(s.aluguelCents) : "",
       funcionarios: s.funcionariosCents ? money(s.funcionariosCents) : "", outros: s.outrosCents ? money(s.outrosCents) : "",
       produtosMes: s.produtosMes ? String(s.produtosMes) : "", margem: String(s.margemPercent || 30), ifood: String(s.ifoodPercent ?? 30),
+      embalagem: s.embalagemCents ? money(s.embalagemCents) : "", imposto: s.impostoPercent ? String(s.impostoPercent).replace(".", ",") : "",
+      pagamento: s.pagamentoPercent ? String(s.pagamentoPercent).replace(".", ",") : "", meta: String(s.cmvMetaPercent || 32),
+      estoqueInicial: s.estoqueInicialCents ? money(s.estoqueInicialCents) : "", comprasMes: s.comprasMesCents ? money(s.comprasMesCents) : "",
+      estoqueFinal: s.estoqueFinalCents ? money(s.estoqueFinalCents) : "", faturamentoMes: s.faturamentoMesCents ? money(s.faturamentoMesCents) : "",
     });
   }, [data, form]);
   const save = useMutation({
@@ -6360,6 +6364,14 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
         produtosMes: Math.max(0, Math.round(Number((f.produtosMes ?? "").replace(/\D/g, "")) || 0)),
         margemPercent: Math.min(90, Math.max(0, Math.round(Number((f.margem ?? "30").replace(",", ".")) || 0))),
         ifoodPercent: Math.min(90, Math.max(0, Math.round(Number((f.ifood ?? "30").replace(",", ".")) || 0))),
+        embalagemCents: parseBRL(f.embalagem ?? "") ?? 0,
+        impostoPercent: Math.min(50, Math.max(0, Number((f.imposto ?? "").replace(",", ".")) || 0)),
+        pagamentoPercent: Math.min(50, Math.max(0, Number((f.pagamento ?? "").replace(",", ".")) || 0)),
+        cmvMetaPercent: Math.min(90, Math.max(1, Math.round(Number((f.meta ?? "32").replace(",", ".")) || 32))),
+        estoqueInicialCents: parseBRL(f.estoqueInicial ?? "") ?? 0,
+        comprasMesCents: parseBRL(f.comprasMes ?? "") ?? 0,
+        estoqueFinalCents: parseBRL(f.estoqueFinal ?? "") ?? 0,
+        faturamentoMesCents: parseBRL(f.faturamentoMes ?? "") ?? 0,
       } });
     },
     onSuccess: (r) => { qc.setQueryData(["cmv", storeId], r); setErro(""); setMsg("Custos salvos! O CMV de cada produto já está calculado aqui embaixo."); },
@@ -6560,7 +6572,27 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
               onChange={(e) => { setForm({ ...form, ifood: e.target.value }); setMsg(""); }} />
             <p className="mt-1 text-xs text-[#5c6b62]">Quanto o iFood fica de cada pedido na sua loja (ex.: 30% ou 45% com entrega). O preço sugerido no iFood já desconta essa taxa.</p>
           </div>
+          {field("embalagem", "Embalagem por produto (R$)", "Ex.: 1,50")}
+          {field("meta", "Meta de CMV (%)", "Ex.: 32")}
+          {field("imposto", "Imposto sobre venda (%)", "Ex.: 6")}
+          {field("pagamento", "Taxa Pix/cartão loja (%)", "Ex.: 1 ou 4")}
         </div>
+        <p className="mt-2 text-xs text-[#5c6b62]">Embalagem entra no CMV delivery. Imposto e taxa de pagamento entram na margem de contribuição e no preço sugerido de cada canal. Meta: hamburgueria costuma mirar 28–35%.</p>
+        <h3 className="mt-6 font-display text-base font-black">Fechamento do mês — CMV real × teórico</h3>
+        <p className="mt-1 text-sm text-[#5c6b62]">CMV real = estoque inicial + compras − estoque final. Se ficar maior que o teórico das fichas, tem perda, porção maior ou desperdício escondido.</p>
+        <div className="mt-3 grid grid-cols-2 gap-3">
+          {field("estoqueInicial", "Estoque inicial (R$)", "Ex.: 8.000,00")}
+          {field("comprasMes", "Compras do mês (R$)", "Ex.: 27.000,00")}
+          {field("estoqueFinal", "Estoque final (R$)", "Ex.: 9.000,00")}
+          {field("faturamentoMes", "Faturamento do mês (R$)", "Ex.: 84.000,00")}
+        </div>
+        <div className="mt-3 grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
+          <div className="rounded-xl bg-[#f7f7f4] px-2 py-3"><p className="text-xs font-bold text-[#5c6b62]">CMV teórico 30d</p><p className="font-display font-black">{fmt(data.period.theoreticalCmvCents)}{data.period.theoreticalPercent !== null ? ` · ${String(data.period.theoreticalPercent).replace(".", ",")}%` : ""}</p></div>
+          <div className="rounded-xl bg-[#f7f7f4] px-2 py-3"><p className="text-xs font-bold text-[#5c6b62]">CMV real mês</p><p className="font-display font-black">{data.period.realCmvCents === null ? "preencha acima" : `${fmt(data.period.realCmvCents)}${data.period.realPercent !== null ? ` · ${String(data.period.realPercent).replace(".", ",")}%` : ""}`}</p></div>
+          <div className="rounded-xl bg-[#f7f7f4] px-2 py-3"><p className="text-xs font-bold text-[#5c6b62]">Diferença</p><p className={`font-display font-black ${data.period.diffCents !== null && data.period.diffCents > 0 ? "text-red-700" : ""}`}>{data.period.diffCents === null ? "—" : fmt(data.period.diffCents)}</p></div>
+          <div className="rounded-xl bg-[#f7f7f4] px-2 py-3"><p className="text-xs font-bold text-[#5c6b62]">Vendidos 30d</p><p className="font-display font-black">{data.period.soldUnits30} · {fmt(data.period.salesRevenue30Cents)}</p></div>
+        </div>
+        {(data.period.lossItems > 0 || data.period.ifoodLossItems > 0) && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-800">⚠️ {data.period.lossItems} produto(s) no prejuízo na loja e {data.period.ifoodLossItems} no iFood, já contando embalagem, imposto e taxas.</p>}
         {margem + ifood >= 100 && <p role="status" className="mt-3 rounded-xl bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-800">Margem ({margem}%) + taxa do iFood ({ifood}%) passa de 100% — nenhum preço sobra essa margem no iFood. Diminua a margem ou confira a taxa.</p>}
         <div className="mt-4 grid grid-cols-3 gap-2 text-center">
           <div className="rounded-xl bg-[#f7f7f4] px-2 py-3"><p className="text-xs font-bold text-[#5c6b62]">Custos fixos/mês</p><p className="font-display text-base font-black">{fmt(fixed)}</p></div>
@@ -6592,9 +6624,9 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
               </tr></thead>
               <tbody>
                 {[...items].filter((i) => i.ingredientCostCents !== null)
-                  .sort((a, b) => ((b.ingredientCostCents ?? 0) + rateio) - ((a.ingredientCostCents ?? 0) + rateio))
+                  .sort((a, b) => ((b.ingredientCostCents ?? 0) + b.packagingCents + rateio) - ((a.ingredientCostCents ?? 0) + a.packagingCents + rateio))
                   .map((i) => {
-                    const totalCmp = (i.ingredientCostCents ?? 0) + rateio;
+                    const totalCmp = (i.ingredientCostCents ?? 0) + i.packagingCents + rateio;
                     return (
                       <tr key={i.id} className="border-b border-[#f0f0ea] last:border-0">
                         <td className="px-3 py-2 font-semibold">{i.name}</td>
@@ -6612,11 +6644,11 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
         <div className="mt-3 space-y-2.5">
           {items.length === 0 && <p className="text-sm text-[#5c6b62]">Nenhum produto encontrado. Cadastre itens em Editar Cardápio.</p>}
           {items.map((i) => {
-            const total = i.ingredientCostCents === null ? null : i.ingredientCostCents + rateio;
-            const cmvPct = i.ingredientCostCents === null || i.priceCents <= 0 ? null : Math.round((i.ingredientCostCents / i.priceCents) * 1000) / 10;
-            const sugerido = total === null || total <= 0 ? null : Math.ceil(total / (1 - margem / 100));
-            const sugeridoIfood = total === null || total <= 0 || margem + ifood >= 100 ? null : Math.ceil(total / (1 - (margem + ifood) / 100));
-            const sobraIfood = total === null ? null : Math.round(i.priceCents * (1 - ifood / 100)) - total;
+            const total = i.ingredientCostCents === null ? null : i.ingredientCostCents + i.packagingCents + rateio;
+            const cmvPct = i.deliveryCmvPercent;
+            const sugerido = i.suggestedPriceCents;
+            const sugeridoIfood = i.suggestedIfoodPriceCents;
+            const sobraIfood = i.ifoodProfitCents;
             return (
               <article key={i.id} className="rounded-xl border border-[#e7e7e0] p-3.5">
                 <div className="flex items-start gap-2">
@@ -6634,6 +6666,11 @@ function CmvTab({ storeId, onNavigate }: { storeId: number; onNavigate: (k: Pane
                     <div><dt className="text-xs font-bold text-[#5c6b62]">Rateio fixo</dt><dd className="font-bold">{fmt(rateio)}</dd></div>
                     <div><dt className="text-xs font-bold text-[#5c6b62]">Custo completo</dt><dd className="font-bold">{total === null ? "—" : fmt(total)}</dd></div>
                     <div><dt className="text-xs font-bold text-[#5c6b62]">Sobra hoje</dt><dd className={`font-bold ${total !== null && i.priceCents - total < 0 ? "text-red-700" : "text-emerald-700"}`}>{total === null ? "—" : fmt(i.priceCents - total)}</dd></div>
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Embalagem</dt><dd className="font-bold">{fmt(i.packagingCents)}</dd></div>
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Margem contrib. loja</dt><dd className={`font-bold ${(i.contributionCents ?? 0) < 0 ? "text-red-700" : "text-emerald-700"}`}>{i.contributionCents === null ? "—" : `${fmt(i.contributionCents)} (${String(i.contributionPercent ?? 0).replace(".", ",")}%)`}</dd></div>
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Margem contrib. iFood</dt><dd className={`font-bold ${(i.ifoodContributionCents ?? 0) < 0 ? "text-red-700" : "text-emerald-700"}`}>{i.ifoodContributionCents === null ? "—" : fmt(i.ifoodContributionCents)}</dd></div>
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Preço pela meta CMV</dt><dd className="font-bold">{i.priceByMetaCents === null ? "—" : fmt(i.priceByMetaCents)}</dd></div>
+                    <div><dt className="text-xs font-bold text-[#5c6b62]">Vendidos 30d · classe</dt><dd className="font-bold">{i.soldQty30} · {i.menuClass}</dd></div>
                   </dl>
                 )}
                 {i.ingredients.length > 0 && (

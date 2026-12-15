@@ -3270,15 +3270,26 @@ export type CmvSettings = {
   luzCents: number; gasCents: number; aguaCents: number;
   aluguelCents: number; funcionariosCents: number; outrosCents: number;
   produtosMes: number; margemPercent: number; ifoodPercent: number;
+  // Delivery/canal: embalagem por produto, imposto e taxa de pagamento do
+  // canal proprio (Pix/cartao), meta de CMV e fechamento do mes p/ CMV real.
+  embalagemCents: number; impostoPercent: number; pagamentoPercent: number;
+  cmvMetaPercent: number; estoqueInicialCents: number; comprasMesCents: number;
+  estoqueFinalCents: number; faturamentoMesCents: number;
 };
 export const CMV_DEFAULT: CmvSettings = {
   luzCents: 0, gasCents: 0, aguaCents: 0, aluguelCents: 0,
   funcionariosCents: 0, outrosCents: 0, produtosMes: 0, margemPercent: 30, ifoodPercent: 30,
+  embalagemCents: 0, impostoPercent: 0, pagamentoPercent: 0, cmvMetaPercent: 32,
+  estoqueInicialCents: 0, comprasMesCents: 0, estoqueFinalCents: 0, faturamentoMesCents: 0,
 };
 const cmvShape = z.object({
   luzCents: z.number(), gasCents: z.number(), aguaCents: z.number(),
   aluguelCents: z.number(), funcionariosCents: z.number(), outrosCents: z.number(),
   produtosMes: z.number(), margemPercent: z.number(), ifoodPercent: z.number().default(30),
+  embalagemCents: z.number().default(0), impostoPercent: z.number().default(0),
+  pagamentoPercent: z.number().default(0), cmvMetaPercent: z.number().default(32),
+  estoqueInicialCents: z.number().default(0), comprasMesCents: z.number().default(0),
+  estoqueFinalCents: z.number().default(0), faturamentoMesCents: z.number().default(0),
 });
 function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
   const cents = (v: unknown) => Math.min(100_000_00, Math.max(0, Math.round(Number(v) || 0)));
@@ -3289,6 +3300,12 @@ function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
     produtosMes: Math.min(1_000_000, Math.max(0, Math.round(Number(s.produtosMes) || 0))),
     margemPercent: Math.min(90, Math.max(0, Math.round(Number(s.margemPercent) || 0))),
     ifoodPercent: Math.min(90, Math.max(0, Math.round(Number(s.ifoodPercent ?? 30) || 0))),
+    embalagemCents: cents(s.embalagemCents),
+    impostoPercent: Math.min(50, Math.max(0, Math.round((Number(s.impostoPercent) || 0) * 10) / 10)),
+    pagamentoPercent: Math.min(50, Math.max(0, Math.round((Number(s.pagamentoPercent) || 0) * 10) / 10)),
+    cmvMetaPercent: Math.min(90, Math.max(1, Math.round(Number(s.cmvMetaPercent ?? 32) || 32))),
+    estoqueInicialCents: cents(s.estoqueInicialCents), comprasMesCents: cents(s.comprasMesCents),
+    estoqueFinalCents: cents(s.estoqueFinalCents), faturamentoMesCents: cents(s.faturamentoMesCents),
   };
 }
 function parseCmv(raw: string): CmvSettings {
@@ -3301,14 +3318,17 @@ export function cmvFixedTotalCents(s: CmvSettings): number {
 export function cmvOverheadPerUnitCents(s: CmvSettings): number {
   return s.produtosMes > 0 ? Math.round(cmvFixedTotalCents(s) / s.produtosMes) : 0;
 }
-export function cmvSuggestedPriceCents(totalCostCents: number, margemPercent: number): number {
-  const m = Math.min(90, Math.max(0, margemPercent));
-  return totalCostCents > 0 ? Math.ceil(totalCostCents / (1 - m / 100)) : 0;
+export function cmvSuggestedPriceCents(totalCostCents: number, margemPercent: number, extraPercent = 0): number {
+  const rest = 1 - (Math.max(0, margemPercent) + Math.max(0, extraPercent)) / 100;
+  return totalCostCents > 0 && rest > 0 ? Math.ceil(totalCostCents / rest) : 0;
+}
+export function cmvPriceByMetaCents(directCostCents: number, metaPercent: number): number | null {
+  return directCostCents > 0 && metaPercent > 0 ? Math.ceil(directCostCents / (metaPercent / 100)) : null;
 }
 // Preco no iFood para sobrar a margem DEPOIS da taxa do iFood:
 // preco = custo completo / (1 - margem - taxa iFood). Null se margem+taxa >= 100%.
-export function cmvSuggestedIfoodPriceCents(totalCostCents: number, margemPercent: number, ifoodPercent: number): number | null {
-  const rest = 1 - (Math.max(0, margemPercent) + Math.max(0, ifoodPercent)) / 100;
+export function cmvSuggestedIfoodPriceCents(totalCostCents: number, margemPercent: number, ifoodPercent: number, impostoPercent = 0): number | null {
+  const rest = 1 - (Math.max(0, margemPercent) + Math.max(0, ifoodPercent) + Math.max(0, impostoPercent)) / 100;
   return totalCostCents > 0 && rest > 0 ? Math.ceil(totalCostCents / rest) : null;
 }
 const cmvItemShape = z.object({
@@ -3318,6 +3338,10 @@ const cmvItemShape = z.object({
   cmvPercent: z.number().nullable(), totalPercent: z.number().nullable(),
   profitCents: z.number().nullable(), suggestedPriceCents: z.number().nullable(),
   suggestedIfoodPriceCents: z.number().nullable(), ifoodProfitCents: z.number().nullable(),
+  packagingCents: z.number(), deliveryCmvPercent: z.number().nullable(),
+  contributionCents: z.number().nullable(), contributionPercent: z.number().nullable(),
+  ifoodContributionCents: z.number().nullable(), priceByMetaCents: z.number().nullable(),
+  soldQty30: z.number(), revenue30Cents: z.number(), menuClass: z.string(),
   // Planilha do produto: linha de cada insumo (pacote, custo por unidade,
   // quanto entra em 1 produto e custo final da linha) para comparar.
   ingredients: z.array(z.object({
@@ -3334,13 +3358,28 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
   const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.storeId, storeId));
   const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, storeId));
   const rawById = new Map(raws.map((r) => [r.id, r]));
-  const items = rows.filter((i) => !i.deleted).map((i) => {
+  // Vendas ultimos 30 dias p/ CMV teorico e engenharia de cardapio.
+  const since = Date.now() - 30 * 24 * 60 * 60 * 1000;
+  const ords = (await db.select().from(schema.orders).where(eq(schema.orders.storeId, storeId)))
+    .filter((o) => o.createdAt.getTime() >= since && !["cancelado", "recusado", "aguardando_pagamento"].includes(o.status));
+  const ordIds = new Set(ords.map((o) => o.id));
+  const sold = new Map<number, { qty: number; revenue: number }>();
+  if (ordIds.size) {
+    for (const oi of await db.select().from(schema.orderItems)) {
+      if (!ordIds.has(oi.orderId) || !oi.itemId) continue;
+      const cur = sold.get(oi.itemId) ?? { qty: 0, revenue: 0 };
+      cur.qty += oi.qty; cur.revenue += oi.qty * oi.unitPriceCents; sold.set(oi.itemId, cur);
+    }
+  }
+  const base = rows.filter((i) => !i.deleted).map((i) => {
     const recipe = ings.filter((g) => g.itemId === i.id);
     const hasRecipe = recipe.length > 0;
     const ingredientCostCents = hasRecipe
       ? recipe.reduce((sum, g) => { const r = rawById.get(g.rawMaterialId); return sum + (r ? rawIngredientCostCents(g.quantityMilli, r) : 0); }, 0)
       : (i.costCents ?? null);
-    const totalCostCents = ingredientCostCents === null ? null : ingredientCostCents + overhead;
+    const packagingCents = ingredientCostCents === null ? 0 : settings.embalagemCents;
+    const direct = ingredientCostCents === null ? null : ingredientCostCents + packagingCents;
+    const totalCostCents = direct === null ? null : direct + overhead;
     const pct = (v: number | null) => (v === null || i.priceCents <= 0 ? null : Math.round((v / i.priceCents) * 1000) / 10);
     const ingredients = recipe.flatMap((g) => {
       const r = rawById.get(g.rawMaterialId);
@@ -3356,25 +3395,66 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
           ? Math.floor((pkgQty * (cleanYieldPercent(r.yieldPercent) / 100)) / g.quantityMilli) : null,
       }];
     });
+    const s30 = sold.get(i.id) ?? { qty: 0, revenue: 0 };
+    const contributionCents = direct === null ? null
+      : Math.round(i.priceCents * (1 - (settings.impostoPercent + settings.pagamentoPercent) / 100)) - direct;
     return {
       ingredients,
       id: i.id, name: i.name, categoryName: catName.get(i.categoryId) ?? "", available: i.available,
       priceCents: i.priceCents, ingredientCostCents, hasRecipe, overheadCents: overhead,
       totalCostCents, cmvPercent: pct(ingredientCostCents), totalPercent: pct(totalCostCents),
       profitCents: totalCostCents === null ? null : i.priceCents - totalCostCents,
-      suggestedPriceCents: totalCostCents === null ? null : cmvSuggestedPriceCents(totalCostCents, settings.margemPercent),
-      suggestedIfoodPriceCents: totalCostCents === null ? null : cmvSuggestedIfoodPriceCents(totalCostCents, settings.margemPercent, settings.ifoodPercent),
-      ifoodProfitCents: totalCostCents === null ? null : Math.round(i.priceCents * (1 - settings.ifoodPercent / 100)) - totalCostCents,
+      suggestedPriceCents: totalCostCents === null ? null : cmvSuggestedPriceCents(totalCostCents, settings.margemPercent, settings.impostoPercent + settings.pagamentoPercent),
+      suggestedIfoodPriceCents: totalCostCents === null ? null : cmvSuggestedIfoodPriceCents(totalCostCents, settings.margemPercent, settings.ifoodPercent, settings.impostoPercent),
+      ifoodProfitCents: totalCostCents === null ? null : Math.round(i.priceCents * (1 - (settings.ifoodPercent + settings.impostoPercent) / 100)) - totalCostCents,
+      packagingCents, deliveryCmvPercent: pct(direct),
+      contributionCents, contributionPercent: pct(contributionCents),
+      ifoodContributionCents: direct === null ? null : Math.round(i.priceCents * (1 - (settings.ifoodPercent + settings.impostoPercent) / 100)) - direct,
+      priceByMetaCents: direct === null ? null : cmvPriceByMetaCents(direct, settings.cmvMetaPercent),
+      soldQty30: s30.qty, revenue30Cents: s30.revenue, menuClass: "",
     };
   });
+  // Engenharia de cardapio: popularidade x margem de contribuicao (mediana).
+  const withSales = base.filter((i) => i.soldQty30 > 0 && i.contributionCents !== null);
+  const median = (xs: number[]) => { const a = [...xs].sort((x, y) => x - y); return a.length ? (a[Math.floor(a.length / 2)] ?? 0) : 0; };
+  const medQty = median(withSales.map((i) => i.soldQty30));
+  const medContrib = median(withSales.map((i) => i.contributionCents ?? 0));
+  const items = base.map((i) => ({
+    ...i,
+    menuClass: i.contributionCents === null ? "sem custo"
+      : i.soldQty30 === 0 ? "sem venda 30d"
+      : i.soldQty30 >= medQty && i.contributionCents >= medContrib ? "estrela"
+      : i.soldQty30 >= medQty ? "burro de carga"
+      : i.contributionCents >= medContrib ? "quebra-cabeca" : "cao",
+  }));
+  const theoreticalCmvCents = items.reduce((sum, i) => sum + (i.ingredientCostCents === null ? 0 : (i.ingredientCostCents + i.packagingCents) * i.soldQty30), 0);
+  const salesRevenue30Cents = items.reduce((sum, i) => sum + i.revenue30Cents, 0);
+  const realCmvCents = settings.estoqueInicialCents + settings.comprasMesCents - settings.estoqueFinalCents;
+  const hasReal = settings.estoqueInicialCents + settings.comprasMesCents + settings.estoqueFinalCents > 0;
+  const pctOf = (v: number, baseRev: number) => baseRev > 0 ? Math.round((v / baseRev) * 1000) / 10 : null;
   return {
     settings, fixedTotalCents: cmvFixedTotalCents(settings), overheadPerUnitCents: overhead,
     items, itemsWithoutCost: items.filter((i) => i.ingredientCostCents === null).length,
+    period: {
+      salesRevenue30Cents, soldUnits30: items.reduce((s, i) => s + i.soldQty30, 0),
+      theoreticalCmvCents, theoreticalPercent: pctOf(theoreticalCmvCents, salesRevenue30Cents),
+      realCmvCents: hasReal ? realCmvCents : null,
+      realPercent: hasReal ? pctOf(realCmvCents, settings.faturamentoMesCents || salesRevenue30Cents) : null,
+      diffCents: hasReal ? realCmvCents - theoreticalCmvCents : null,
+      lossItems: items.filter((i) => (i.contributionCents ?? 0) < 0).length,
+      ifoodLossItems: items.filter((i) => (i.ifoodContributionCents ?? 0) < 0).length,
+    },
   };
 }
 const cmvReportShape = z.object({
   settings: cmvShape, fixedTotalCents: z.number(), overheadPerUnitCents: z.number(),
   items: z.array(cmvItemShape), itemsWithoutCost: z.number(),
+  period: z.object({
+    salesRevenue30Cents: z.number(), soldUnits30: z.number(),
+    theoreticalCmvCents: z.number(), theoreticalPercent: z.number().nullable(),
+    realCmvCents: z.number().nullable(), realPercent: z.number().nullable(),
+    diffCents: z.number().nullable(), lossItems: z.number(), ifoodLossItems: z.number(),
+  }),
 });
 
 export const Actions = {
