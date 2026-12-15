@@ -1836,7 +1836,18 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   // Pacote incompleto (valor sem quantidade, ou quantidade sem valor) recusa.
   await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Bacon", unit: "kg", costCents: 0, packageCents: 4000, packageQuantityMilli: 0, itemId: null, quantityMilli: 0 });
   await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Bacon", unit: "kg", costCents: 0, packageCents: 0, packageQuantityMilli: 1000, itemId: null, quantityMilli: 0 });
-  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo no CMV liga na ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10";
+  // Guia CMV (PDF): carne 1 kg por R$ 45,00 = R$ 0,045/g; 90 g no lanche
+  // = R$ 4,05. Sem perda (yield 100), ligado na ficha do item sem custo.
+  const carnePdf = await call("addCmvIngredient", {
+    storeId: loja.id, name: "Carne guia", unit: "kg", costCents: 4500,
+    packageCents: 4500, packageQuantityMilli: 1000,
+    itemId: semCusto.id, quantityMilli: 90,
+  });
+  if (!carnePdf.calculation || carnePdf.calculation.unitCostCents !== 4500
+    || carnePdf.calculation.usageCostCents !== 405) {
+    throw new Error(`exemplo guia carne 90g errado: ${JSON.stringify(carnePdf.calculation)}`);
+  }
+  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo no CMV liga na ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05";
 });
 
 const failed = results.filter((r) => !r.ok);
