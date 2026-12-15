@@ -7973,16 +7973,24 @@ export function MercadoPagoPixSettings({ store }: { store: Store }) {
       </ol>
 
       <p className="mt-4 font-display font-black">Passo a passo para você ligar (parceria com o Mercado Pago)</p>
-      <ol className="mt-1 list-decimal space-y-1 pl-5">
+      <p role="status" className="mt-2 rounded-xl bg-amber-50 px-3 py-2 font-semibold text-amber-900">
+        ⚠️ Atenção — CPF ou CNPJ? O dinheiro cai na conta que estiver <strong>aberta no Mercado Pago na hora de autorizar</strong>.
+        Se a sua loja tem CNPJ, <strong>antes</strong> de tocar em Conectar, abra o app/site do Mercado Pago e troque para a
+        <strong> Conta Negócio (CNPJ)</strong>: toque no nome/ícone do perfil no topo da tela inicial e escolha a empresa.
+        Se autorizar com a conta pessoal aberta, o Pix cai no seu CPF — o MaiaFood não consegue escolher isso por você,
+        quem escolhe é a conta logada no Mercado Pago.
+      </p>
+      <ol className="mt-2 list-decimal space-y-1 pl-5">
         <li>
-          <strong>Tenha uma conta no Mercado Pago</strong> no seu nome ou no CNPJ da sua loja. Se ainda não tem,
-          crie grátis em <a className="font-semibold text-emerald-700 underline" href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">mercadopago.com.br</a> —
+          <strong>Tenha uma conta no Mercado Pago</strong> no CNPJ da sua loja (Conta Negócio) ou, se você vende como pessoa física, no seu CPF.
+          Se ainda não tem, crie grátis em <a className="font-semibold text-emerald-700 underline" href="https://www.mercadopago.com.br/" target="_blank" rel="noreferrer">mercadopago.com.br</a> —
           é a conta onde o dinheiro dos Pix vai cair.
         </li>
+        <li><strong>Confira qual conta está aberta</strong> no Mercado Pago: no topo do app tem que aparecer o nome da sua empresa (CNPJ), não o seu nome pessoal (CPF). Se estiver a pessoal, toque no perfil e troque para a Conta Negócio antes de continuar.</li>
         <li>Volte aqui e toque no botão <strong>Conectar Mercado Pago</strong> aqui embaixo.</li>
-        <li>Vai abrir a página do Mercado Pago: <strong>entre na sua conta</strong> e toque em <strong>autorizar</strong>. É só isso — não precisa colar chave, código nem senha aqui no MaiaFood, e ninguém precisa confirmar por você.</li>
+        <li>Vai abrir a página do Mercado Pago: confira se está na conta certa (empresa/CNPJ), <strong>entre nela</strong> se pedir login e toque em <strong>autorizar</strong>. É só isso — não precisa colar chave, código nem senha aqui no MaiaFood, e ninguém precisa confirmar por você.</li>
         <li>Você volta sozinho para esta tela já conectado. Deixe <strong>ligado</strong> o botão “Receber Pix automático”.</li>
-        <li>Pronto! Faça um <strong>pedido de teste</strong> no seu próprio cardápio, pague o Pix e confira: o pedido só aparece no painel depois de pago, e o valor cai na sua conta do Mercado Pago.</li>
+        <li>Pronto! Faça um <strong>pedido de teste</strong> no seu próprio cardápio, pague o Pix e confira: o pedido só aparece no painel depois de pago, e o valor cai na conta que você autorizou.</li>
       </ol>
 
       <p className="mt-4 font-display font-black">Quanto custa?</p>
@@ -7998,6 +8006,7 @@ export function MercadoPagoPixSettings({ store }: { store: Store }) {
           <li><strong>Preciso conferir comprovante?</strong> Não. Se o pedido apareceu no painel, é porque o Pix já foi pago.</li>
           <li><strong>E se o cliente não pagar?</strong> Em 15 minutos o pedido cancela sozinho e nada entra na sua cozinha.</li>
           <li><strong>Onde cai o dinheiro?</strong> Direto na sua conta do Mercado Pago, a que você autorizou no botão.</li>
+          <li><strong>Caiu no meu CPF e eu queria no CNPJ?</strong> Toque em <strong>Desconectar Mercado Pago</strong> aqui embaixo, abra o app do Mercado Pago, troque o perfil no topo para a <strong>Conta Negócio (CNPJ)</strong> e conecte de novo aqui. A partir daí os Pix novos caem na empresa.</li>
           <li><strong>Posso desligar?</strong> Pode, a qualquer hora, aqui nesta tela. Desligado, o cliente volta ao Pix manual, cartão na maquininha e dinheiro.</li>
           <li><strong>Minha senha do Mercado Pago fica no MaiaFood?</strong> Não. Você entra e autoriza na página do próprio Mercado Pago; aqui fica só a autorização de gerar os Pix da sua loja.</li>
         </ul>
@@ -8021,6 +8030,11 @@ export function MercadoPagoPixSettings({ store }: { store: Store }) {
             <input type="checkbox" aria-label="Ligar Pix automático" checked={st.enabled} disabled={toggle.isPending}
               onChange={(e) => toggle.mutate(e.target.checked)} className="h-6 w-6 shrink-0 accent-emerald-600" />
           </label>
+          <p className="mt-2 text-sm text-[var(--dim)]">
+            O Pix está caindo na conta errada (ex.: no seu CPF em vez do CNPJ da loja)? Desconecte abaixo,
+            troque para a <strong>Conta Negócio (CNPJ)</strong> no app do Mercado Pago (perfil no topo da tela inicial)
+            e toque em Conectar de novo — os Pix novos passam a cair na empresa.
+          </p>
           <button type="button" disabled={disconnect.isPending} className={`${btnGhost} mt-3 w-full`} onClick={() => disconnect.mutate()}>
             {disconnect.isPending ? "Desconectando…" : "Desconectar Mercado Pago"}
           </button>
