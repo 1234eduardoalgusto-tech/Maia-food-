@@ -1946,6 +1946,23 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   const ficha = await call("saveItemRecipe", { itemId: pizzaItem.id, storeId: pizza.id, portions: 4, packagingCents: 200,
     ingredients: [{ rawMaterialId: massa.rawMaterialId, quantityMilli: 1000 }, { rawMaterialId: queijoP.rawMaterialId, quantityMilli: 1000 }] });
   if (ficha.recipeCostCents !== 5000 || ficha.totalCostCents !== 1250 || ficha.portions !== 4) throw new Error(`ficha porcoes errada: ${JSON.stringify(ficha)}`);
+  // Terceiro painel (calculo de produtos): salvar so os insumos nao apaga
+  // rendimento/embalagem ja salvos; custo final = insumos + embalagem +
+  // rateio dos custos fixos (R$400/mes / 100 produtos = R$4/produto).
+  const fichaSimples = await call("saveItemRecipe", { itemId: pizzaItem.id, storeId: pizza.id,
+    ingredients: [{ rawMaterialId: massa.rawMaterialId, quantityMilli: 1000 }, { rawMaterialId: queijoP.rawMaterialId, quantityMilli: 1000 }] });
+  const receitaPizza = await call("getItemRecipe", { itemId: pizzaItem.id, storeId: pizza.id });
+  if (fichaSimples.portions !== 4 || receitaPizza.packagingCents !== 200) {
+    throw new Error(`salvar calculo simples apagou rendimento/embalagem: ${JSON.stringify({ fichaSimples, receitaPizza })}`);
+  }
+  const repPizza0 = await call("getCmv", { storeId: pizza.id });
+  const repPizzaFixo = await call("saveCmv", { storeId: pizza.id, settings: { ...repPizza0.settings, produtosMes: 100,
+    custosExtras: [{ grupo: "Outros", nome: "Aluguel", valorCents: 40000, observacao: "", ativo: true }] } });
+  const pizzaFinal = repPizzaFixo.items.find((i) => i.id === pizzaItem.id);
+  if (repPizzaFixo.overheadPerUnitCents !== 400 || !pizzaFinal || pizzaFinal.ingredientCostCents !== 1250
+    || pizzaFinal.packagingCents !== 200 || pizzaFinal.totalCostCents !== 1850 || pizzaFinal.profitCents !== 3150) {
+    throw new Error(`custo final do produto (insumos+fixo) errado: ${JSON.stringify(pizzaFinal)}`);
+  }
   const matsP = await call("listRawMaterials", { storeId: pizza.id });
   const massaMat = matsP.materials.find((m) => m.name === "Massa");
   if (!massaMat || massaMat.category !== "Massas" || massaMat.supplier !== "Fornecedor X" || !massaMat.priceUpdatedAt) {

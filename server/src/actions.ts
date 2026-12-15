@@ -4901,8 +4901,10 @@ export const Actions = {
         rawMaterialId: z.number().int().positive(),
         quantityMilli: z.number().int().min(1).max(1_000_000_000),
       })).max(50).default([]),
-      portions: z.number().int().min(1).max(10000).default(1),
-      packagingCents: z.number().int().min(0).max(100_000_00).default(0),
+      // Sem informar rendimento/embalagem, preserva o que ja esta salvo no
+      // produto (a tela simples de calculo nao mexe nesses campos).
+      portions: z.number().int().min(1).max(10000).nullable().default(null),
+      packagingCents: z.number().int().min(0).max(100_000_00).nullable().default(null),
     }),
     response: z.object({ ok: z.literal(true), totalCostCents: z.number(), recipeCostCents: z.number(), portions: z.number() }),
     async handler(ctx, args): Promise<{ ok: true; totalCostCents: number; recipeCostCents: number; portions: number }> {
@@ -4923,10 +4925,11 @@ export const Actions = {
       for (const ing of args.ingredients) {
         await db.insert(schema.itemIngredients).values({ storeId: args.storeId, itemId: args.itemId, rawMaterialId: ing.rawMaterialId, quantityMilli: ing.quantityMilli });
       }
-      const portions = Math.min(10000, Math.max(1, args.portions));
+      const portions = args.portions === null ? recipePortionsOf(it) : Math.min(10000, Math.max(1, args.portions));
       const portionCostCents = Math.round(totalCostCents / portions);
       await db.update(schema.items).set({
-        recipePortions: portions, packagingCents: args.packagingCents,
+        recipePortions: portions,
+        packagingCents: args.packagingCents === null ? (Number(it.packagingCents) || 0) : args.packagingCents,
         ...(args.ingredients.length > 0 ? { costCents: portionCostCents } : {}),
       }).where(eq(schema.items.id, args.itemId));
       ctx.invalidateQueries();
