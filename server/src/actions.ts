@@ -3460,6 +3460,7 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
   const pctOf = (v: number, baseRev: number) => baseRev > 0 ? Math.round((v / baseRev) * 1000) / 10 : null;
   return {
     settings, fixedTotalCents: cmvFixedTotalCents(settings), overheadPerUnitCents: overhead,
+    categories: cats.map((c) => ({ id: c.id, name: c.name })),
     items, itemsWithoutCost: items.filter((i) => i.ingredientCostCents === null).length,
     period: {
       salesRevenue30Cents, soldUnits30: items.reduce((s, i) => s + i.soldQty30, 0),
@@ -3474,6 +3475,7 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
 }
 const cmvReportShape = z.object({
   settings: cmvShape, fixedTotalCents: z.number(), overheadPerUnitCents: z.number(),
+  categories: z.array(z.object({ id: z.number(), name: z.string() })),
   items: z.array(cmvItemShape), itemsWithoutCost: z.number(),
   period: z.object({
     salesRevenue30Cents: z.number(), soldUnits30: z.number(),
@@ -4771,7 +4773,7 @@ export const Actions = {
   }),
 
   addCmvIngredient: defineAction({
-    description: "Planilha do CMV: cria um insumo pelo PACOTE (nome, valor do pacote e quanto ele traz — cheddar 120 fatias, carne 1 kg — o sistema divide e acha o custo por unidade; quantidade por hamburguer/produto, ex.: 90 g, da o custo final da linha) ou pelo custo bruto de compra por unidade e aproveitamento % do desperdicio — compra 1 kg e aproveita 900 g = 90, custo liquido = bruto/aproveitamento; cada lojista cria os seus: cheddar, bacon, pao...) e, se um produto e a quantidade por produto forem informados, ja liga o insumo na ficha tecnica desse item e recalcula o CMV com o custo liquido. Insumo com o mesmo nome e reaproveitado (atualiza custo/unidade/aproveitamento, sem duplicar).",
+    description: "Planilha do CMV: cria um insumo pelo PACOTE (nome, valor do pacote e quanto ele traz — cheddar 120 fatias, carne 1 kg — o sistema divide e acha o custo por unidade; quantidade por produto (qualquer tipo de comida), ex.: 90 g de carne ou 200 g de arroz, da o custo final da linha) ou pelo custo bruto de compra por unidade e aproveitamento % do desperdicio — compra 1 kg e aproveita 900 g = 90, custo liquido = bruto/aproveitamento; cada lojista cria os seus: queijo, arroz, massa, acai...) e, se um produto e a quantidade por produto forem informados, ja liga o insumo na ficha tecnica desse item e recalcula o CMV com o custo liquido. Insumo com o mesmo nome e reaproveitado (atualiza custo/unidade/aproveitamento, sem duplicar).",
     request: z.object({
       storeId: z.number().int().positive(),
       name: z.string().trim().min(1).max(80),
@@ -4801,7 +4803,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       if (args.packageCents > 0 !== args.packageQuantityMilli > 0) {
-        throw new Error("Pacote precisa do valor e de quanto ele traz (ex.: cheddar R$ 72,00 com 120 fatias; carne R$ 35,00 o pacote de 1 kg).");
+        throw new Error("Compra precisa do valor e de quanto veio (ex.: queijo R$ 72,00 com 120 fatias; arroz R$ 25,00 o pacote de 5 kg).");
       }
       if (args.itemId && args.quantityMilli <= 0) throw new Error("Diga quanto desse insumo entra em 1 produto.");
       // Quantidade sem produto: so para o calculo da calculadora (custo usado/rende), sem ligar em ficha.
