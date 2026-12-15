@@ -97,12 +97,16 @@ aprovação do Eduardo antes de qualquer gasto.
   direto na conta do lojista; a mensalidade continua separada (4b).
 - Uma vez só, na aplicação do Mercado Pago da plataforma (a mesma de
   Checkout Transparente/API de Orders): cadastrar em **Redirect URLs**
-  a URL `https://maiafood.com.br/oauth/mercadopago/callback` e definir
-  no serviço `MERCADOPAGO_CLIENT_ID` (App ID da aplicação) e
-  `MERCADOPAGO_CLIENT_SECRET` (Client Secret). Opcional:
-  `MERCADOPAGO_REDIRECT_URI` se a URL pública for outra (sem ela, usa
-  `PUBLIC_BASE_URL` + `/oauth/mercadopago/callback` — a mesma URL tem
-  que estar cadastrada na aplicação, senão o Mercado Pago recusa).
+  a URL `https://maiafood.com.br/oauth/mercadopago/callback`, deixar o
+  PKCE em **Não** e definir no serviço `MERCADOPAGO_CLIENT_ID` (Client ID
+  das **Credenciais de produção** — não é o "N.º da aplicação" dos dados
+  básicos) e `MERCADOPAGO_CLIENT_SECRET` (Client Secret, o par dele).
+  Opcional: `MERCADOPAGO_REDIRECT_URI` se a URL pública for outra (sem
+  ela, usa `PUBLIC_BASE_URL` + `/oauth/mercadopago/callback`, com volta
+  para `maiafood.com.br` se `PUBLIC_BASE_URL` ainda for o endereço
+  interno da Railway — redirect diferente do cadastrado faz o Mercado
+  Pago recusar com "não foi possível conectar o aplicativo à sua conta").
+  Conferir também `PUBLIC_BASE_URL=https://maiafood.com.br`.
 - O webhook é o mesmo da mensalidade (tópico `order` ->
   `/webhooks/pagamento`, `PAYMENT_WEBHOOK_SECRET`): pedido Pix pago
   libera sozinho para o painel; a tela de acompanhamento do cliente

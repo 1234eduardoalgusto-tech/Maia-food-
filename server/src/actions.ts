@@ -539,12 +539,18 @@ async function providerChargeState(chargeId: string, accessToken = ""): Promise<
    cashback. Loja sem Mercado Pago conectado segue com o Pix manual de
    antes (chave da loja), sem fingir automação.
    Credenciais da APLICAÇÃO da plataforma (uma vez só, no servidor):
-     MERCADOPAGO_CLIENT_ID=<App ID da aplicação>
-     MERCADOPAGO_CLIENT_SECRET=<Client Secret da aplicação>
+     MERCADOPAGO_CLIENT_ID=<Client ID das Credenciais de produção>
+     MERCADOPAGO_CLIENT_SECRET=<Client Secret, o par do Client ID acima>
+       (NÃO é o "N.º da aplicação" dos dados básicos: client_id/client_secret
+        são o par das Credenciais de produção — a doc do OAuth chama o
+        client_id de APP_ID, mas o valor é o Client ID desse par)
      MERCADOPAGO_REDIRECT_URI=https://maiafood.com.br/oauth/mercadopago/callback
-       (opcional: sem ela, usa PUBLIC_BASE_URL + /oauth/mercadopago/callback;
-        a mesma URL precisa estar cadastrada em "Redirect URLs" da
-        aplicação no painel de desenvolvedores do Mercado Pago)
+       (opcional: sem ela, usa PUBLIC_BASE_URL + /oauth/mercadopago/callback,
+        mas se PUBLIC_BASE_URL ainda for o endereço interno da Railway o
+        padrão volta para maiafood.com.br — redirect_uri diferente da
+        "Redirect URL" cadastrada na aplicação faz o Mercado Pago recusar
+        com "não foi possível conectar o aplicativo à sua conta".
+        PKCE fica DESLIGADO na aplicação: sem code_challenge no pedido.)
    O webhook é o mesmo da mensalidade (tópico order ->
    /webhooks/pagamento, assinatura com PAYMENT_WEBHOOK_SECRET): a cobrança
    do pedido é reconhecida pelo payment_charge_id e confirmada consultando
@@ -558,7 +564,12 @@ export const ORDER_PIX_EXPIRY_MINUTES = 15;
 export function mercadoPagoPlatformConfig(): { clientId: string; clientSecret: string; redirectUri: string; configured: boolean; stub: boolean } {
   const clientId = envVar("MERCADOPAGO_CLIENT_ID") || envVar("MP_CLIENT_ID");
   const clientSecret = envVar("MERCADOPAGO_CLIENT_SECRET") || envVar("MP_CLIENT_SECRET");
-  const base = (envVar("PUBLIC_BASE_URL") || "https://maiafood.com.br").replace(/\/$/, "");
+  const publicBase = (envVar("PUBLIC_BASE_URL") || "https://maiafood.com.br").replace(/\/$/, "");
+  // A Redirect URL cadastrada na aplicação do Mercado Pago é a do domínio
+  // público. Se PUBLIC_BASE_URL ainda apontar para o endereço interno da
+  // Railway (*.up.railway.app), o redirect_uri não bate com o cadastrado e
+  // o Mercado Pago recusa a conexão — então o padrão cai para o domínio.
+  const base = /\.up\.railway\.app$/i.test(publicBase) ? "https://maiafood.com.br" : publicBase;
   const redirectUri = envVar("MERCADOPAGO_REDIRECT_URI") || envVar("MP_REDIRECT_URI") || `${base}/oauth/mercadopago/callback`;
   return { clientId, clientSecret, redirectUri, configured: Boolean(clientId && clientSecret), stub: paymentProvider().name === "stub" };
 }
