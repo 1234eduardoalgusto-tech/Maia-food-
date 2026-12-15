@@ -1677,7 +1677,7 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   // Fixos R$ 6.000/mes / 1.000 produtos = R$ 6,00 de rateio por produto.
   const saved = await call("saveCmv", { storeId: loja.id, settings: {
     luzCents: 45000, gasCents: 30000, aguaCents: 12000, aluguelCents: 150000,
-    funcionariosCents: 300000, outrosCents: 63000, produtosMes: 1000, margemPercent: 30,
+    funcionariosCents: 300000, outrosCents: 63000, produtosMes: 1000, margemPercent: 30, ifoodPercent: 30,
   } });
   if (saved.fixedTotalCents !== 600000 || saved.overheadPerUnitCents !== 600) throw new Error(`rateio errado: ${JSON.stringify(saved)}`);
   const row = saved.items.find((i) => i.id === item.id);
@@ -1687,6 +1687,14 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   }
   // Preco sugerido p/ sobrar 30%: 1200 / 0,70 = 1714,28 -> 1715.
   if (row.suggestedPriceCents !== 1715) throw new Error(`preco sugerido errado: ${row.suggestedPriceCents}`);
+  // iFood taxa 30% + margem 30%: 1200 / (1-0,30-0,30) = R$ 30,00; a R$ 20 no
+  // iFood sobra 2000*0,70-1200 = R$ 2,00.
+  if (row.suggestedIfoodPriceCents !== 3000 || row.ifoodProfitCents !== 200) throw new Error(`preco iFood errado: ${JSON.stringify(row)}`);
+  // Taxa 45% editavel: 1200 / (1-0,30-0,45) = R$ 48,00.
+  const saved45 = await call("saveCmv", { storeId: loja.id, settings: { ...saved.settings, ifoodPercent: 45 } });
+  const row45 = saved45.items.find((i) => i.id === item.id);
+  if (saved45.settings.ifoodPercent !== 45 || row45.suggestedIfoodPriceCents !== 4800) throw new Error(`taxa iFood 45 errada: ${JSON.stringify(row45)}`);
+  await call("saveCmv", { storeId: loja.id, settings: saved.settings });
   const sem = saved.items.find((i) => i.id === semCusto.id);
   if (!sem || sem.ingredientCostCents !== null || saved.itemsWithoutCost !== 1) throw new Error(`item sem ficha devia ficar sem custo: ${JSON.stringify(sem)}`);
   // Persistiu: getCmv devolve os mesmos custos salvos.
@@ -1694,7 +1702,33 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   if (got.settings.luzCents !== 45000 || got.settings.produtosMes !== 1000 || got.overheadPerUnitCents !== 600) {
     throw new Error(`CMV nao persistiu: ${JSON.stringify(got.settings)}`);
   }
-  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15";
+  // Criar insumo direto na tela do CMV: nome + custo + quantidade no produto
+  // ja liga na ficha tecnica e recalcula (item sem ficha ganha custo).
+  const cheddar = await call("addCmvIngredient", {
+    storeId: loja.id, name: "Cheddar", unit: "un", costCents: 250,
+    itemId: semCusto.id, quantityMilli: 2000,
+  });
+  const semRow = cheddar.report.items.find((i) => i.id === semCusto.id);
+  if (!cheddar.created || !cheddar.linked || !semRow || semRow.ingredientCostCents !== 500 || cheddar.report.itemsWithoutCost !== 0) {
+    throw new Error(`insumo criado no CMV nao ligou/recalculou: ${JSON.stringify(cheddar)}`);
+  }
+  // Mesmo nome de novo: reaproveita (sem duplicar), atualiza custo e quantidade.
+  const cheddar2 = await call("addCmvIngredient", {
+    storeId: loja.id, name: "cheddar", unit: "un", costCents: 300,
+    itemId: semCusto.id, quantityMilli: 1000,
+  });
+  const mats = await call("listRawMaterials", { storeId: loja.id });
+  const semRow2 = cheddar2.report.items.find((i) => i.id === semCusto.id);
+  if (cheddar2.created || mats.materials.filter((m) => m.name.toLowerCase() === "cheddar").length !== 1 || semRow2.ingredientCostCents !== 300) {
+    throw new Error(`insumo repetido duplicou ou nao atualizou: ${JSON.stringify({ cheddar2, mats })}`);
+  }
+  // Quantidade sem produto (e produto sem quantidade) e recusada.
+  await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Bacon", unit: "kg", costCents: 4000, itemId: null, quantityMilli: 50 });
+  await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Bacon", unit: "kg", costCents: 4000, itemId: item.id, quantityMilli: 0 });
+  // So criar, sem ligar: entra na lista de insumos da loja.
+  const pao = await call("addCmvIngredient", { storeId: loja.id, name: "Pão brioche", unit: "un", costCents: 180, itemId: null, quantityMilli: 0 });
+  if (!pao.created || pao.linked) throw new Error(`insumo so-criar errado: ${JSON.stringify(pao)}`);
+  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo criado no CMV liga na ficha e recalcula";
 });
 
 const failed = results.filter((r) => !r.ok);

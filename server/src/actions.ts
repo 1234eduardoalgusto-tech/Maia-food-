@@ -3244,16 +3244,16 @@ const abandonedCartShape = z.object({
 export type CmvSettings = {
   luzCents: number; gasCents: number; aguaCents: number;
   aluguelCents: number; funcionariosCents: number; outrosCents: number;
-  produtosMes: number; margemPercent: number;
+  produtosMes: number; margemPercent: number; ifoodPercent: number;
 };
 export const CMV_DEFAULT: CmvSettings = {
   luzCents: 0, gasCents: 0, aguaCents: 0, aluguelCents: 0,
-  funcionariosCents: 0, outrosCents: 0, produtosMes: 0, margemPercent: 30,
+  funcionariosCents: 0, outrosCents: 0, produtosMes: 0, margemPercent: 30, ifoodPercent: 30,
 };
 const cmvShape = z.object({
   luzCents: z.number(), gasCents: z.number(), aguaCents: z.number(),
   aluguelCents: z.number(), funcionariosCents: z.number(), outrosCents: z.number(),
-  produtosMes: z.number(), margemPercent: z.number(),
+  produtosMes: z.number(), margemPercent: z.number(), ifoodPercent: z.number().default(30),
 });
 function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
   const cents = (v: unknown) => Math.min(100_000_00, Math.max(0, Math.round(Number(v) || 0)));
@@ -3263,6 +3263,7 @@ function cleanCmv(s: Partial<CmvSettings>): CmvSettings {
     outrosCents: cents(s.outrosCents),
     produtosMes: Math.min(1_000_000, Math.max(0, Math.round(Number(s.produtosMes) || 0))),
     margemPercent: Math.min(90, Math.max(0, Math.round(Number(s.margemPercent) || 0))),
+    ifoodPercent: Math.min(90, Math.max(0, Math.round(Number(s.ifoodPercent ?? 30) || 0))),
   };
 }
 function parseCmv(raw: string): CmvSettings {
@@ -3279,12 +3280,19 @@ export function cmvSuggestedPriceCents(totalCostCents: number, margemPercent: nu
   const m = Math.min(90, Math.max(0, margemPercent));
   return totalCostCents > 0 ? Math.ceil(totalCostCents / (1 - m / 100)) : 0;
 }
+// Preco no iFood para sobrar a margem DEPOIS da taxa do iFood:
+// preco = custo completo / (1 - margem - taxa iFood). Null se margem+taxa >= 100%.
+export function cmvSuggestedIfoodPriceCents(totalCostCents: number, margemPercent: number, ifoodPercent: number): number | null {
+  const rest = 1 - (Math.max(0, margemPercent) + Math.max(0, ifoodPercent)) / 100;
+  return totalCostCents > 0 && rest > 0 ? Math.ceil(totalCostCents / rest) : null;
+}
 const cmvItemShape = z.object({
   id: z.number(), name: z.string(), categoryName: z.string(), available: z.boolean(),
   priceCents: z.number(), ingredientCostCents: z.number().nullable(), hasRecipe: z.boolean(),
   overheadCents: z.number(), totalCostCents: z.number().nullable(),
   cmvPercent: z.number().nullable(), totalPercent: z.number().nullable(),
   profitCents: z.number().nullable(), suggestedPriceCents: z.number().nullable(),
+  suggestedIfoodPriceCents: z.number().nullable(), ifoodProfitCents: z.number().nullable(),
 });
 async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineAction>[0]["handler"]>[0]["db"]>, storeId: number, settings: CmvSettings) {
   const overhead = cmvOverheadPerUnitCents(settings);
@@ -3308,6 +3316,8 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
       totalCostCents, cmvPercent: pct(ingredientCostCents), totalPercent: pct(totalCostCents),
       profitCents: totalCostCents === null ? null : i.priceCents - totalCostCents,
       suggestedPriceCents: totalCostCents === null ? null : cmvSuggestedPriceCents(totalCostCents, settings.margemPercent),
+      suggestedIfoodPriceCents: totalCostCents === null ? null : cmvSuggestedIfoodPriceCents(totalCostCents, settings.margemPercent, settings.ifoodPercent),
+      ifoodProfitCents: totalCostCents === null ? null : Math.round(i.priceCents * (1 - settings.ifoodPercent / 100)) - totalCostCents,
     };
   });
   return {
@@ -4582,6 +4592,69 @@ export const Actions = {
       await db.update(schema.stores).set({ cmvJson: JSON.stringify(clean) }).where(eq(schema.stores.id, args.storeId));
       ctx.invalidateQueries();
       return cmvReport(db, args.storeId, clean);
+    },
+  }),
+
+  addCmvIngredient: defineAction({
+    description: "Cria um insumo direto na tela do CMV (nome, unidade e custo por unidade — cada lojista cria os seus: cheddar, bacon, pao...) e, se um produto e a quantidade por produto forem informados, ja liga o insumo na ficha tecnica desse item e recalcula o CMV. Insumo com o mesmo nome e reaproveitado (atualiza custo/unidade, sem duplicar).",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      name: z.string().trim().min(1).max(80),
+      unit: z.string().trim().min(1).max(10).default("un"),
+      costCents: z.number().int().min(0).max(100_000_00),
+      itemId: z.number().int().positive().nullable().default(null),
+      quantityMilli: z.number().int().min(0).max(1_000_000_000).default(0),
+    }),
+    response: z.object({
+      rawMaterialId: z.number(), created: z.boolean(), linked: z.boolean(),
+      report: cmvReportShape,
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if (args.itemId && args.quantityMilli <= 0) throw new Error("Diga quanto desse insumo entra em 1 produto.");
+      if (!args.itemId && args.quantityMilli > 0) throw new Error("Escolha o produto onde esse insumo entra.");
+      let item: typeof schema.items.$inferSelect | undefined;
+      if (args.itemId) {
+        [item] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId));
+        if (!item || item.storeId !== args.storeId || item.deleted) throw new Error("Este produto pertence a outra loja.");
+      }
+      const norm = (s: string) => s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      const existing = (await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId)))
+        .find((r) => norm(r.name) === norm(args.name));
+      let rawId: number;
+      if (existing) {
+        await db.update(schema.rawMaterials)
+          .set({ name: args.name, unit: args.unit, costCents: args.costCents })
+          .where(eq(schema.rawMaterials.id, existing.id));
+        rawId = existing.id;
+      } else {
+        const [row] = await db.insert(schema.rawMaterials)
+          .values({ storeId: args.storeId, name: args.name, unit: args.unit, costCents: args.costCents, stockMilli: null, minStockMilli: 0 })
+          .returning();
+        if (!row) throw new Error("Não foi possível criar o insumo.");
+        rawId = row.id;
+      }
+      let linked = false;
+      if (item) {
+        await db.delete(schema.itemIngredients).where(and(
+          eq(schema.itemIngredients.itemId, item.id),
+          eq(schema.itemIngredients.rawMaterialId, rawId),
+        ));
+        await db.insert(schema.itemIngredients)
+          .values({ storeId: args.storeId, itemId: item.id, rawMaterialId: rawId, quantityMilli: args.quantityMilli });
+        // Recalcula o custo do item a partir da ficha inteira (lucratividade).
+        const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, item.id));
+        const raws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
+        const total = ings.reduce((sum, g) => sum + Math.round((g.quantityMilli / 1000) * (raws.find((r) => r.id === g.rawMaterialId)?.costCents ?? 0)), 0);
+        await db.update(schema.items).set({ costCents: total }).where(eq(schema.items.id, item.id));
+        linked = true;
+      }
+      ctx.invalidateQueries();
+      return {
+        rawMaterialId: rawId, created: !existing, linked,
+        report: await cmvReport(db, args.storeId, parseCmv(store.cmvJson ?? "")),
+      };
     },
   }),
 
