@@ -1746,7 +1746,10 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     throw new Error(`insumo repetido duplicou ou nao atualizou: ${JSON.stringify({ cheddar2, mats })}`);
   }
   // Quantidade sem produto (e produto sem quantidade) e recusada.
-  await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Bacon", unit: "kg", costCents: 4000, itemId: null, quantityMilli: 50 });
+  // Calculadora: quantidade sem produto so calcula (nao liga em ficha):
+  // bacon R$ 40/kg, 50 g no lanche = R$ 2,00.
+  const baconCalc = await call("addCmvIngredient", { storeId: loja.id, name: "Bacon calculadora", unit: "kg", costCents: 4000, packageCents: 4000, packageQuantityMilli: 1000, itemId: null, quantityMilli: 50 });
+  if (baconCalc.linked || baconCalc.calculation.usageCostCents !== 200) throw new Error(`calculadora sem produto errada: ${JSON.stringify(baconCalc)}`);
   await callExpectError("addCmvIngredient", { storeId: loja.id, name: "Bacon", unit: "kg", costCents: 4000, itemId: item.id, quantityMilli: 0 });
   // So criar, sem ligar: entra na lista de insumos da loja.
   const pao = await call("addCmvIngredient", { storeId: loja.id, name: "Pão brioche", unit: "un", costCents: 180, itemId: null, quantityMilli: 0 });

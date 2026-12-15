@@ -4804,7 +4804,7 @@ export const Actions = {
         throw new Error("Pacote precisa do valor e de quanto ele traz (ex.: cheddar R$ 72,00 com 120 fatias; carne R$ 35,00 o pacote de 1 kg).");
       }
       if (args.itemId && args.quantityMilli <= 0) throw new Error("Diga quanto desse insumo entra em 1 produto.");
-      if (!args.itemId && args.quantityMilli > 0) throw new Error("Escolha o produto onde esse insumo entra.");
+      // Quantidade sem produto: so para o calculo da calculadora (custo usado/rende), sem ligar em ficha.
       let item: typeof schema.items.$inferSelect | undefined;
       if (args.itemId) {
         [item] = await db.select().from(schema.items).where(eq(schema.items.id, args.itemId));
