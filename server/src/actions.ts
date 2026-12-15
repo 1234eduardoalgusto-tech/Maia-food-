@@ -4776,6 +4776,9 @@ export const Actions = {
     description: "Planilha do CMV: cria um insumo pelo PACOTE (nome, valor do pacote e quanto ele traz — cheddar 120 fatias, carne 1 kg — o sistema divide e acha o custo por unidade; quantidade por produto (qualquer tipo de comida), ex.: 90 g de carne ou 200 g de arroz, da o custo final da linha) ou pelo custo bruto de compra por unidade e aproveitamento % do desperdicio — compra 1 kg e aproveita 900 g = 90, custo liquido = bruto/aproveitamento; cada lojista cria os seus: queijo, arroz, massa, acai...) e, se um produto e a quantidade por produto forem informados, ja liga o insumo na ficha tecnica desse item e recalcula o CMV com o custo liquido. Insumo com o mesmo nome e reaproveitado (atualiza custo/unidade/aproveitamento, sem duplicar).",
     request: z.object({
       storeId: z.number().int().positive(),
+      // Editar um ingrediente da lista: atualiza ESTE registro (mesmo se o
+      // nome mudar), sem criar outro igual. Sem id, reaproveita pelo nome.
+      rawMaterialId: z.number().int().positive().nullable().default(null),
       name: z.string().trim().min(1).max(80),
       unit: z.string().trim().min(1).max(10).default("un"),
       costCents: z.number().int().min(0).max(100_000_00),
@@ -4813,8 +4816,14 @@ export const Actions = {
         if (!item || item.storeId !== args.storeId || item.deleted) throw new Error("Este produto pertence a outra loja.");
       }
       const norm = (s: string) => s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-      const existing = (await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId)))
-        .find((r) => norm(r.name) === norm(args.name));
+      const allRaws = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
+      const existing = args.rawMaterialId
+        ? allRaws.find((r) => r.id === args.rawMaterialId)
+        : allRaws.find((r) => norm(r.name) === norm(args.name));
+      if (args.rawMaterialId && !existing) throw new Error("Este ingrediente não existe nesta loja.");
+      if (existing && allRaws.some((r) => r.id !== existing.id && norm(r.name) === norm(args.name))) {
+        throw new Error(`Já existe um ingrediente chamado ${args.name} na lista. Edite ele ou use outro nome.`);
+      }
       // Com pacote, o custo por unidade e derivado (valor / quantidade do
       // pacote); costCents fica sincronizado p/ telas antigas/estoque.
       const pkg = { packageCents: args.packageCents, packageQuantityMilli: args.packageQuantityMilli };

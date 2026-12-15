@@ -1867,6 +1867,20 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     || carne150Mat.unitCostCents !== 3000) {
     throw new Error(`pacote carne 150/5kg nao persistiu: ${JSON.stringify(carne150Mat)}`);
   }
+  // Editar da lista: mesmo ingrediente (rawMaterialId), nome e preco novos,
+  // sem duplicar: carne R$ 160/5kg = R$ 32/kg; 100 g = R$ 3,20 no produto.
+  const carneEditada = await call("addCmvIngredient", {
+    storeId: loja.id, rawMaterialId: carne150Mat.id, name: "Carne bovina editada", unit: "kg",
+    costCents: 3200, packageCents: 16000, packageQuantityMilli: 5000,
+    itemId: semCusto.id, quantityMilli: 100,
+  });
+  const mats7 = await call("listRawMaterials", { storeId: loja.id });
+  const editadas = mats7.materials.filter((m) => m.name.startsWith("Carne bovina"));
+  if (!carneEditada || carneEditada.rawMaterialId !== carne150Mat.id || carneEditada.created
+    || carneEditada.calculation.usageCostCents !== 320
+    || editadas.length !== 1 || editadas[0].name !== "Carne bovina editada" || editadas[0].packageCents !== 16000) {
+    throw new Error(`editar ingrediente duplicou/nao salvou: ${JSON.stringify({ carneEditada, editadas })}`);
+  }
   return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo no CMV liga na ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05; carne R$150/5kg=R$30/kg, 90g=R$2,70";
 });
 

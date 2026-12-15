@@ -6314,6 +6314,7 @@ function CmvTab({ storeId }: { storeId: number }) {
   const materials = useQuery({ queryKey: ["raw-materials", storeId], queryFn: () => api.listRawMaterials({ storeId }) });
   const data = cmv.data;
   const [f, setF] = useState({ nome: "", itemId: "", valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" });
+  const [editingId, setEditingId] = useState<number | null>(null);
   const [msg, setMsg] = useState("");
   const [erro, setErro] = useState("");
   const num = (v: string) => Number(v.replace(",", ".")) || 0;
@@ -6348,7 +6349,7 @@ function CmvTab({ storeId }: { storeId: number }) {
   };
   const adicionar = useMutation({
     mutationFn: async () => api.addCmvIngredient({
-      storeId, name: f.nome.trim(), unit: f.unidade,
+      storeId, rawMaterialId: editingId, name: f.nome.trim(), unit: f.unidade,
       costCents: num(f.qtdCompra) > 0 ? Math.round(valorCents / num(f.qtdCompra)) : 0,
       yieldPercent: Math.max(1, 100 - Math.round(perda)),
       packageCents: valorCents,
@@ -6361,9 +6362,12 @@ function CmvTab({ storeId }: { storeId: number }) {
       invalidar();
       const produto = data?.items.find((i) => i.id === Number(f.itemId))?.name;
       setErro("");
-      setMsg(produto
-        ? `${f.nome.trim()} adicionado no ${produto} — custo final dele já atualizou na lista abaixo.`
-        : `${f.nome.trim()} adicionado à lista de ingredientes abaixo.`);
+      setMsg(editingId
+        ? `${f.nome.trim()} atualizado — o custo final dos produtos já recalculou na lista abaixo.`
+        : produto
+          ? `${f.nome.trim()} adicionado no ${produto} — custo final dele já atualizou na lista abaixo.`
+          : `${f.nome.trim()} adicionado à lista de ingredientes abaixo.`);
+      setEditingId(null);
       setF({ ...f, nome: "", valor: "", qtdCompra: "", uso: "", perda: "" });
     },
     onError: (e) => { setMsg(""); setErro(e instanceof Error ? e.message : "Não foi possível adicionar. Tente de novo."); },
@@ -6387,8 +6391,57 @@ function CmvTab({ storeId }: { storeId: number }) {
     if (valorCents <= 0) { setErro("Coloque quanto você pagou na compra."); return; }
     if (!(num(f.qtdCompra) > 0)) { setErro("Coloque a quantidade que veio na compra."); return; }
     if (familia(f.unidadeUso) !== familia(f.unidade)) { setErro("A unidade do uso tem que combinar com a da compra (compra em quilo → uso em grama ou quilo)."); return; }
-    if (!(num(f.uso) > 0)) { setErro("Coloque quanto você utiliza em cada produto."); return; }
+    if (f.itemId && !(num(f.uso) > 0)) { setErro("Coloque quanto você utiliza em cada produto."); return; }
     setErro(""); adicionar.mutate();
+  };
+  // Editar da lista: abre a calculadora já preenchida com os valores salvos
+  // (nome, valor e quantidade da compra, unidade, perda e quanto usa no
+  // produto onde ele entra). Salvar atualiza o mesmo ingrediente.
+  type MaterialCmv = { id: number; name: string; unit: string; costCents: number; yieldPercent: number; packageCents: number; packageQuantityMilli: number };
+  const irParaCalculadora = () => {
+    document.getElementById("cmv-calculadora")?.scrollIntoView({ behavior: "smooth", block: "start" });
+    window.setTimeout(() => document.getElementById("cmv-nome")?.focus(), 350);
+  };
+  const editarIngrediente = (m: MaterialCmv, produtoId?: number, usoMilli?: number) => {
+    const ligado = produtoId !== undefined
+      ? { itemId: produtoId, quantityMilli: usoMilli ?? 0 }
+      : (() => {
+          for (const i of data?.items ?? []) {
+            const g = i.ingredients.find((x) => x.rawMaterialId === m.id);
+            if (g) return { itemId: i.id, quantityMilli: g.quantityMilli };
+          }
+          return null;
+        })();
+    const usoBaseSalvo = ligado ? (ligado.quantityMilli / 1000) * fator(m.unit) : 0;
+    const fam = familia(m.unit);
+    const uso = usoBaseSalvo > 0
+      ? fam === "peso"
+        ? usoBaseSalvo < 1000 ? { valor: usoBaseSalvo, unidade: "g" } : { valor: usoBaseSalvo / 1000, unidade: "kg" }
+        : fam === "volume"
+          ? usoBaseSalvo < 1000 ? { valor: usoBaseSalvo, unidade: "ml" } : { valor: usoBaseSalvo / 1000, unidade: "L" }
+          : { valor: usoBaseSalvo, unidade: "un" }
+      : { valor: 0, unidade: m.unit === "kg" ? "g" : m.unit === "L" ? "ml" : m.unit };
+    const semPacote = !(m.packageCents > 0 && m.packageQuantityMilli > 0);
+    setEditingId(m.id);
+    setErro("");
+    setMsg(semPacote
+      ? `Editando ${m.name}: falta a quantidade da compra — você pagou ${fmt(m.costCents)} em quanto? Coloque no passo 2 e salve.`
+      : `Editando ${m.name} — mude o que precisar e toque em Salvar edição.`);
+    setF({
+      nome: m.name,
+      itemId: ligado ? String(ligado.itemId) : "",
+      valor: ((semPacote ? m.costCents : m.packageCents) / 100).toFixed(2).replace(".", ","),
+      qtdCompra: semPacote ? "" : String(m.packageQuantityMilli / 1000).replace(".", ","),
+      unidade: m.unit,
+      uso: uso.valor > 0 ? String(uso.valor).replace(".", ",") : "",
+      unidadeUso: uso.unidade,
+      perda: m.yieldPercent < 100 ? String(100 - m.yieldPercent) : "",
+    });
+    irParaCalculadora();
+  };
+  const cancelarEdicao = () => {
+    setEditingId(null); setMsg(""); setErro("");
+    setF({ nome: "", itemId: f.itemId, valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" });
   };
   if (cmv.isPending) return <p className="mt-5 text-[var(--dim)]">Carregando o CMV…</p>;
   if (!data) return <p className="mt-5 text-[var(--dim)]">Não foi possível carregar o CMV.</p>;
@@ -6409,10 +6462,10 @@ function CmvTab({ storeId }: { storeId: number }) {
   return (
     <div className="mt-4 space-y-4">
       {/* Calculadora igual aos prints */}
-      <section className={card}>
+      <section id="cmv-calculadora" className={`${card} scroll-mt-4`}>
         <div className="flex items-center justify-between gap-2">
           <h2 className="font-display text-xl font-black">Calculadora de CMV</h2>
-          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-black text-emerald-800">Ativa</span>
+          <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-black text-emerald-800">{editingId ? "Editando" : "Ativa"}</span>
         </div>
 
         <h3 className={`${tituloPasso} mt-4`}>1. Identificação do ingrediente</h3>
@@ -6459,11 +6512,11 @@ function CmvTab({ storeId }: { storeId: number }) {
         {msg && <p className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{msg}</p>}
         <button type="button" onClick={submit} disabled={adicionar.isPending}
           className="mt-3 flex w-full items-center justify-center gap-2 rounded-full bg-[#171310] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
-          <Plus size={19} /> Adicionar ingrediente à lista
+          {editingId ? <><Pencil size={18} /> Salvar edição</> : <><Plus size={19} /> Adicionar ingrediente à lista</>}
         </button>
-        <button type="button" onClick={() => { setF({ nome: "", itemId: f.itemId, valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" }); setMsg(""); setErro(""); }}
+        <button type="button" onClick={cancelarEdicao}
           className="mt-2 w-full rounded-full border border-[var(--border)] px-4 py-3 font-display text-base font-black">
-          Limpar calculadora
+          {editingId ? "Cancelar edição" : "Limpar calculadora"}
         </button>
       </section>
 
@@ -6486,6 +6539,10 @@ function CmvTab({ storeId }: { storeId: number }) {
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <strong>{fmtPreciso(m.effectiveCostCents / fator(m.unit))}<span className="text-xs font-semibold text-[#6b6252]">/{baseLabel(m.unit)}</span></strong>
+                    <button type="button" aria-label={`Editar ${m.name}`} onClick={() => editarIngrediente(m)}
+                      className="flex items-center gap-1 rounded-full bg-[#171310] px-3 py-1.5 text-sm font-black text-white">
+                      <Pencil size={14} /> Editar
+                    </button>
                     <button type="button" aria-label={`Apagar ${m.name}`} onClick={() => apagarIngrediente.mutate(m.id)}
                       className="rounded-lg bg-[#f1ead9] p-2 text-[#6b6252]"><Trash2 size={16} /></button>
                   </div>
@@ -6506,7 +6563,24 @@ function CmvTab({ storeId }: { storeId: number }) {
                 return (
                   <li key={i.id} className="rounded-2xl bg-[#f7f3ea] p-3.5">
                     <div className="flex items-start justify-between gap-2">
-                      <p className="font-display font-black">{i.name}</p>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <p className="font-display font-black">{i.name}</p>
+                        <button type="button" aria-label={`Editar ${i.name}`}
+                          onClick={() => {
+                            const primeiro = i.ingredients[0];
+                            const material = primeiro
+                              ? (materials.data?.materials ?? []).find((m) => m.id === primeiro.rawMaterialId)
+                              : undefined;
+                            if (primeiro && material) { editarIngrediente(material, i.id, primeiro.quantityMilli); return; }
+                            setEditingId(null); setErro("");
+                            setMsg(`Produto ${i.name} escolhido na calculadora — adicione os ingredientes dele e o custo final aparece aqui.`);
+                            setF({ nome: "", itemId: String(i.id), valor: "", qtdCompra: "", unidade: "kg", uso: "", unidadeUso: "g", perda: "" });
+                            irParaCalculadora();
+                          }}
+                          className="flex shrink-0 items-center gap-1 rounded-full bg-[#171310] px-3 py-1.5 text-sm font-black text-white">
+                          <Pencil size={14} /> Editar
+                        </button>
+                      </div>
                       {i.ingredients.length > 0 && (
                         <p className="text-right">
                           <span className="block text-xs font-bold text-[#6b6252]">CUSTO FINAL</span>
@@ -6523,6 +6597,12 @@ function CmvTab({ storeId }: { storeId: number }) {
                                 <span>{g.name} · {qtdUsoLabel(g.quantityMilli, g.unit)}</span>
                                 <span className="flex items-center gap-1.5">
                                   <strong>{fmt(g.costCents)}</strong>
+                                  <button type="button" aria-label={`Editar ${g.name} do ${i.name}`}
+                                    onClick={() => {
+                                      const material = (materials.data?.materials ?? []).find((m) => m.id === g.rawMaterialId);
+                                      if (material) editarIngrediente(material, i.id, g.quantityMilli);
+                                    }}
+                                    className="rounded-md bg-white p-1 text-[#6b6252]"><Pencil size={13} /></button>
                                   <button type="button" aria-label={`Tirar ${g.name} do ${i.name}`}
                                     onClick={() => tirarDoProduto.mutate({ itemId: i.id, rawMaterialId: g.rawMaterialId })}
                                     className="rounded-md bg-white p-1 text-[#6b6252]"><X size={13} /></button>
