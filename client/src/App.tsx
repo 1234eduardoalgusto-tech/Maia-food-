@@ -2081,7 +2081,7 @@ function HomeView({
       {!referralLanding && (
       <section className="mx-auto mt-4 max-w-md rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-6 sm:p-8" aria-label="Entrar no MaiaFood">
         <MaiaFoodLogo large />
-        <p className="mt-3 text-center font-display text-lg font-bold leading-snug">O sistema PDV/delivery<br />da sua loja, sem taxa por pedido.</p>
+        <p className="mt-3 text-center font-display text-lg font-bold leading-snug">O sistema PDV/delivery<br />que mais cresce no Brasil!</p>
         <div className="mt-5">
           <EnterStoreForm
             onEnter={onPainel}
