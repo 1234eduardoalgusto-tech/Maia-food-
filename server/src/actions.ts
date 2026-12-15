@@ -407,18 +407,24 @@ async function createProviderPixCharge(args: {
     const amountStr = amount.toFixed(2);
     const expiration = args.expiresAt ?? new Date(`${args.dueDate}T23:59:59-03:00`);
     if (!args.expiresAt && !Number.isNaN(expiration.getTime())) expiration.setDate(expiration.getDate() + 60);
-    // Pix no Mercado Pago exige validade entre 30 minutos e 30 dias a
-    // partir da emissão (doc Pix): pedir 15 min devolve HTTP 400. O
-    // pedido continua expirando em 15 min no MaiaFood; o QR vai com
-    // pelo menos 31 min (se pagar depois do cancelamento, o pedido
-    // revive porque o dinheiro já caiu). Formato com fuso -03:00,
-    // como no exemplo da referência da API de Orders.
-    const minExpiration = new Date(Date.now() + 31 * 60 * 1000);
-    const effectiveExpiration = Number.isNaN(expiration.getTime()) || expiration < minExpiration ? minExpiration : expiration;
-    const expirationStr = new Date(effectiveExpiration.getTime() - 3 * 60 * 60 * 1000).toISOString().replace("Z", "-03:00");
-    // first_name é só o primeiro nome (last_name o resto); nome completo
-    // com espaços/caracteres pode ser recusado no padrão do campo.
-    const nameParts = (args.payerName || "Cliente").trim().split(/\s+/).filter(Boolean);
+    // Validade do QR na API de Orders vai em
+    // transactions.payments.expiration_time, duração ISO 8601
+    // (ex.: "PT31M") — é o campo condicionalmente obrigatório do Pix
+    // no schema oficial. date_of_expiration é campo de RESPOSTA:
+    // enviá-lo na criação devolve HTTP 400 unsupported_properties
+    // (confirmado no teste real de 2026-12-14). Pix exige validade
+    // entre 30 minutos e 30 dias: o pedido continua expirando em
+    // 15 min no MaiaFood, mas o QR vai com pelo menos 31 min (se
+    // pagar depois do cancelamento, o pedido revive porque o
+    // dinheiro já caiu) e no máximo 30 dias.
+    const minMinutes = 31;
+    const maxMinutes = 30 * 24 * 60;
+    const rawMinutes = Number.isNaN(expiration.getTime()) ? minMinutes : Math.ceil((expiration.getTime() - Date.now()) / 60000);
+    const totalMinutes = Math.min(maxMinutes, Math.max(minMinutes, rawMinutes));
+    const days = Math.floor(totalMinutes / 1440);
+    const hours = Math.floor((totalMinutes % 1440) / 60);
+    const minutes = totalMinutes % 60;
+    const expirationTime = `P${days ? `${days}D` : ""}T${hours ? `${hours}H` : ""}${minutes || (!days && !hours) ? `${minutes}M` : ""}`;
     const res = await fetch("https://api.mercadopago.com/v1/orders", {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${key}`, "x-idempotency-key": args.externalReference },
@@ -428,15 +434,14 @@ async function createProviderPixCharge(args: {
         external_reference: args.externalReference.slice(0, 64),
         total_amount: amountStr,
         description: args.description.replace(/[^\p{L}\p{N} .,_-]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 120) || "Pedido MaiaFood",
-        payer: {
-          email: args.payerEmail || "cliente@maiafood.com.br",
-          first_name: nameParts[0] || "Cliente",
-          ...(nameParts.length > 1 ? { last_name: nameParts.slice(1).join(" ") } : {}),
-        },
+        // Pix: payer só com email, como no exemplo oficial de Pix da
+        // API de Orders (first_name/last_name são de cartão/boleto e
+        // entram no unsupported_properties do Pix).
+        payer: { email: args.payerEmail || "cliente@maiafood.com.br" },
         transactions: {
           payments: [{
             amount: amountStr,
-            date_of_expiration: expirationStr,
+            expiration_time: expirationTime,
             payment_method: { id: "pix", type: "bank_transfer" },
           }],
         },
@@ -446,7 +451,8 @@ async function createProviderPixCharge(args: {
     if (!res.ok) {
       // Detalhe do erro (código/mensagem do MP, sem segredo) no log do
       // servidor e resumido na mensagem — HTTP 400 sozinho não diz nada.
-      const detail = [body?.code, body?.message, body?.error, ...(Array.isArray(body?.errors) ? body.errors.map((e: any) => e?.code || e?.message || e?.description) : []), ...(Array.isArray(body?.cause) ? body.cause.map((c: any) => c?.code || c?.description) : [])]
+      const errText = (e: any): string => [e?.code, e?.property, e?.path, e?.message, e?.description, ...(Array.isArray(e?.details) ? e.details.map((d: any) => typeof d === "string" ? d : errText(d)) : [])].filter(Boolean).join(" ");
+      const detail = [body?.code, body?.message, body?.error, ...(Array.isArray(body?.errors) ? body.errors.map(errText) : []), ...(Array.isArray(body?.cause) ? body.cause.map(errText) : [])]
         .filter(Boolean).join(" · ").slice(0, 300);
       console.error(`[pix] Mercado Pago HTTP ${res.status} ref=${args.externalReference} detalhe=${detail || JSON.stringify(body).slice(0, 300)}`);
       throw new Error(`Mercado Pago respondeu HTTP ${res.status} ao gerar o PIX${detail ? ` (${detail})` : ""}.`);
