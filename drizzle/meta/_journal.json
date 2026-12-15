@@ -267,6 +267,13 @@
       "when": 1797154000000,
       "tag": "0038_mensalidade_gratis_dono",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "6",
+      "when": 1797155000000,
+      "tag": "0039_acompanhamento_cliente_6h",
+      "breakpoints": true
     }
   ]
 }

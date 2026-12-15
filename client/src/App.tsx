@@ -2116,7 +2116,10 @@ const EMPTY_SEL: ItemSelections = { sizeName: "", flavorNames: [], extraNames: [
 
 /* Último pedido do cliente nesta loja, guardado no aparelho: ao reabrir o
    link, o acompanhamento volta sozinho já mostrando o status atual
-   (saiu para entrega / entregue), sem precisar digitar número e telefone. */
+   (saiu para entrega / entregue), sem precisar digitar número e telefone.
+   Pedido finalizado (entregue/cancelado) fica ~6 horas e depois some da
+   tela do cliente: o servidor marca trackingExpired e o aparelho apaga o
+   pedido salvo, para o cardápio abrir limpo na próxima vez. */
 function lastOrderKey(storeId: number) { return `maia-food:last-order:${storeId}`; }
 function readLastOrder(storeId: number): { orderId: number; phone: string } | null {
   try {
@@ -2128,6 +2131,9 @@ function readLastOrder(storeId: number): { orderId: number; phone: string } | nu
 }
 function saveLastOrder(storeId: number, orderId: number, phone: string) {
   try { window.localStorage.setItem(lastOrderKey(storeId), JSON.stringify({ orderId, phone })); } catch { /* sem armazenamento: acompanhamento manual continua */ }
+}
+function clearLastOrder(storeId: number) {
+  try { window.localStorage.removeItem(lastOrderKey(storeId)); } catch { /* sem armazenamento: nada a limpar */ }
 }
 
 function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; onAtendimento: () => void; onLojaStore: (id: number) => void }) {
@@ -2173,7 +2179,10 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
   const [couponMsg, setCouponMsg] = useState("");
   const [trackId, setTrackId] = useState("");
   const [trackPhone, setTrackPhone] = useState("");
-  const [tracking, setTracking] = useState<{ orderId: number; phone: string } | null>(() => readLastOrder(storeId));
+  // manual=true quando o cliente digitou nº/telefone agora: se já passou
+  // das ~6h, ele vê o aviso; o acompanhamento que voltou sozinho do
+  // aparelho simplesmente some, sem aviso, e limpa o pedido salvo.
+  const [tracking, setTracking] = useState<{ orderId: number; phone: string; manual?: boolean } | null>(() => readLastOrder(storeId));
   const [menuSearch, setMenuSearch] = useState("");
   const [loyalty, setLoyalty] = useState<ApiResponse<typeof api, "getCustomerLoyalty"> | null>(null);
   const [loyaltyMsg, setLoyaltyMsg] = useState("");
@@ -2558,13 +2567,20 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
 
       <section className="mt-8 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
         <h2 className="font-display text-xl font-black">Acompanhar meu pedido</h2>
-        <p className="mt-1 text-sm text-[var(--dim)]">Digite o número do pedido e o telefone usado na compra. O status atualiza sozinho.</p>
+        <p className="mt-1 text-sm text-[var(--dim)]">Digite o número do pedido e o telefone usado na compra. O status atualiza sozinho. Depois de entregue ou cancelado, o pedido fica aqui por 6 horas e depois sai do acompanhamento.</p>
         <div className="mt-3 flex flex-wrap gap-2">
           <input aria-label="Número do pedido para acompanhar" className={inputCls + " max-w-40"} value={trackId} onChange={(e) => setTrackId(e.target.value)} placeholder="Nº do pedido" inputMode="numeric" />
           <input aria-label="Telefone usado no pedido" className={inputCls + " max-w-52"} value={trackPhone} onChange={(e) => setTrackPhone(e.target.value)} placeholder="Seu telefone" inputMode="tel" />
-          <button type="button" className={btnPrimary} onClick={() => { const id = Number(trackId); if (id > 0) { setTracking({ orderId: id, phone: trackPhone.trim() }); saveLastOrder(storeId, id, trackPhone.trim()); } }}>Acompanhar</button>
+          <button type="button" className={btnPrimary} onClick={() => { const id = Number(trackId); if (id > 0) { setTracking({ orderId: id, phone: trackPhone.trim(), manual: true }); saveLastOrder(storeId, id, trackPhone.trim()); } }}>Acompanhar</button>
         </div>
-        {tracking && <OrderTracking orderId={tracking.orderId} phone={tracking.phone} />}
+        {tracking && (
+          <OrderTracking
+            orderId={tracking.orderId}
+            phone={tracking.phone}
+            showExpiredNotice={Boolean(tracking.manual)}
+            onExpired={() => { clearLastOrder(storeId); if (!tracking.manual) setTracking(null); }}
+          />
+        )}
       </section>
 
       {store && store.aiSupportEnabled && (
@@ -2729,7 +2745,7 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
                 <button type="button" className={`${btnGhost} mt-3 w-full`} onClick={() => { setPlaced(null); setCartOpen(false); }}>
                   Voltar ao cardápio
                 </button>
-                <OrderTracking orderId={placed.orderId} phone={placed.phone} />
+                <OrderTracking orderId={placed.orderId} phone={placed.phone} showExpiredNotice onExpired={() => clearLastOrder(storeId)} />
               </div>
             ) : lines.length === 0 ? (
               <p className="py-6 text-center text-[var(--dim)]">Sua sacola está vazia.</p>
@@ -11170,7 +11186,7 @@ export function AiChatView({ storeId, onBack }: { storeId: number; onBack: () =>
   );
 }
 
-export function OrderTracking({ orderId, phone }: { orderId: number; phone: string }) {
+export function OrderTracking({ orderId, phone, showExpiredNotice = false, onExpired }: { orderId: number; phone: string; showExpiredNotice?: boolean; onExpired?: () => void }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["order-status", orderId, phone], queryFn: () => api.getOrderStatus({ orderId, phone }), refetchInterval: 4000, refetchIntervalInBackground: true, refetchOnWindowFocus: true, staleTime: 0 });
   const [notice, setNotice] = useState("");
@@ -11191,9 +11207,26 @@ export function OrderTracking({ orderId, phone }: { orderId: number; phone: stri
     }
     if (st) prevStatus.current = st;
   }, [q.data?.status]);
+  // ~6h depois de entregue/cancelado, o pedido sai do acompanhamento:
+  // avisa o pai para limpar o pedido salvo no aparelho (e sumir da tela).
+  const trackingExpired = q.data?.trackingExpired ?? false;
+  useEffect(() => {
+    if (trackingExpired) onExpired?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trackingExpired, orderId]);
   if (q.isPending) return <p className="mt-3 text-sm text-[var(--dim)]">Buscando seu pedido…</p>;
   if (q.error || !q.data) return <p className="mt-3 text-sm font-semibold text-red-600">Não encontramos esse pedido com esse telefone. Confira o número do pedido e o telefone usado na compra.</p>;
   const data = q.data;
+  if (data.trackingExpired) {
+    // Busca manual de pedido antigo: explica sem mostrar os detalhes.
+    // Acompanhamento automático: some em silêncio (o pai limpa a tela).
+    if (!showExpiredNotice) return null;
+    return (
+      <p role="status" className="mt-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3 text-sm font-semibold text-[var(--dim)]">
+        O pedido #{data.id} já saiu do acompanhamento — depois de entregue ou cancelado, ele fica visível aqui por 6 horas. Se precisar de alguma coisa sobre esse pedido, fale com a {data.storeName} pelo WhatsApp.
+      </p>
+    );
+  }
   const steps: Order["status"][] = ["novo", "preparando", "pronto", "saiu", "entregue"];
   const currentIdx = steps.indexOf(data.status as Order["status"]);
   const finalBad = data.status === "cancelado" || data.status === "recusado";
@@ -11260,7 +11293,7 @@ export function OrderTracking({ orderId, phone }: { orderId: number; phone: stri
           {data.reviewStars !== null && rateMsg && <p role="status" className="text-sm font-bold">{rateMsg}</p>}
         </div>
       )}
-      <p className="mt-3 text-xs text-[var(--dim)]">Esta tela atualiza sozinha a cada poucos segundos — não precisa recarregar. Notificação push fora do aplicativo ainda não está ativa; o aviso aparece aqui dentro, na hora da mudança.</p>
+      <p className="mt-3 text-xs text-[var(--dim)]">Esta tela atualiza sozinha a cada poucos segundos — não precisa recarregar. Notificação push fora do aplicativo ainda não está ativa; o aviso aparece aqui dentro, na hora da mudança.{(data.status === "entregue" || data.status === "cancelado" || data.status === "recusado") ? " Este pedido fica no acompanhamento por 6 horas e depois sai daqui." : ""}</p>
     </div>
   );
 }

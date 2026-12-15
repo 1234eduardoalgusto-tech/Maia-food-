@@ -736,7 +736,7 @@ export async function releasePaidPixOrder(db: Db, order: typeof schema.orders.$i
   }
   const status = optionalFeaturesOf(store).autoAcceptOrders ? "preparando" as const : "novo" as const;
   const [updated] = await db.update(schema.orders)
-    .set({ status, paid: true, paymentStatus: "pago" as const, paidAt: new Date(), refusalReason: "" })
+    .set({ status, paid: true, paymentStatus: "pago" as const, paidAt: new Date(), refusalReason: "", finishedAt: null })
     .where(eq(schema.orders.id, order.id)).returning();
   const released = updated ?? { ...order, status, paid: true, paymentStatus: "pago" as const };
   const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
@@ -748,6 +748,7 @@ export async function cancelUnpaidPixOrder(db: Db, order: typeof schema.orders.$
   if (order.status !== "aguardando_pagamento") return order;
   const [updated] = await db.update(schema.orders).set({
     status: "cancelado" as const,
+    finishedAt: new Date(),
     paymentStatus: reason,
     refusalReason: reason === "expirado" ? "Pix não pago no prazo — pedido cancelado automaticamente." : "Cliente cancelou antes de pagar o Pix.",
   }).where(eq(schema.orders.id, order.id)).returning();
@@ -1478,6 +1479,40 @@ export function isOrderVisibleInPanel(
   const finishedAt = order.status === "entregue" ? (order.deliveredAt ?? order.createdAt) : order.createdAt;
   const cutoff = now.getTime() - ORDER_PANEL_RETENTION_DAYS * 24 * 60 * 60 * 1000;
   return finishedAt.getTime() >= cutoff;
+}
+
+/**
+ * Acompanhamento do cliente (regra do Eduardo, 2026-12-14): pedido
+ * finalizado (entregue/cancelado/recusado) fica na tela do cliente por
+ * ~6 horas depois de finalizado e depois some de lá — ao reabrir o link
+ * da loja, o cardápio abre limpo, sem o pedido velho. Nada é apagado:
+ * painel (30 dias), relatórios e histórico do lojista não mudam. Pedido
+ * ainda em andamento nunca some do acompanhamento.
+ */
+export const ORDER_CUSTOMER_TRACKING_HOURS = 6;
+
+export function orderFinishedAt(
+  order: { status: string; createdAt: Date; deliveredAt: Date | null; finishedAt?: Date | null },
+): Date | null {
+  if (!FINAL_ORDER_STATUSES.has(order.status)) return null;
+  // Pedido antigo, de antes do carimbo: entregue conta da entrega;
+  // cancelado/recusado, da criação (mesmo critério da retenção do painel).
+  return order.finishedAt ?? (order.status === "entregue" ? (order.deliveredAt ?? order.createdAt) : order.createdAt);
+}
+
+export function customerTrackingVisibleUntil(
+  order: { status: string; createdAt: Date; deliveredAt: Date | null; finishedAt?: Date | null },
+): Date | null {
+  const finishedAt = orderFinishedAt(order);
+  return finishedAt ? new Date(finishedAt.getTime() + ORDER_CUSTOMER_TRACKING_HOURS * 60 * 60 * 1000) : null;
+}
+
+export function isOrderVisibleToCustomer(
+  order: { status: string; createdAt: Date; deliveredAt: Date | null; finishedAt?: Date | null },
+  now = new Date(),
+): boolean {
+  const until = customerTrackingVisibleUntil(order);
+  return until === null || now.getTime() < until.getTime();
 }
 
 const orderShape = z.object({
@@ -3593,9 +3628,9 @@ export const Actions = {
   }),
 
   getOrderStatus: defineAction({
-    description: "Acompanhamento do pedido pelo cliente: retorna o status atual do pedido (conferindo o telefone do pedido) para a tela de acompanhamento em tempo real.",
+    description: "Acompanhamento do pedido pelo cliente: retorna o status atual do pedido (conferindo o telefone do pedido) para a tela de acompanhamento em tempo real. Pedido finalizado (entregue/cancelado/recusado) fica visível por ~6 horas depois de finalizado; depois trackingExpired=true e os detalhes não voltam mais para a tela do cliente (o histórico do lojista continua intacto).",
     request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().max(30).default("") }),
-    response: z.object({ id: z.number(), status: z.enum(["aguardando_pagamento", "novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), paymentStatus: z.string(), pixCode: z.string(), pixQrCode: z.string(), paymentExpiresAt: z.string().nullable(), paid: z.boolean(), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), deliveryCode: z.string(), dispatchedAt: z.string().nullable(), deliveredAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
+    response: z.object({ id: z.number(), status: z.enum(["aguardando_pagamento", "novo", "preparando", "pronto", "saiu", "entregue", "cancelado", "recusado"]), trackingExpired: z.boolean(), trackingVisibleUntil: z.string().nullable(), finishedAt: z.string().nullable(), paymentStatus: z.string(), pixCode: z.string(), pixQrCode: z.string(), paymentExpiresAt: z.string().nullable(), paid: z.boolean(), refusalReason: z.string(), storeName: z.string(), totalCents: z.number(), createdAt: z.string(), courierName: z.string(), deliveryCode: z.string(), dispatchedAt: z.string().nullable(), deliveredAt: z.string().nullable(), reviewStars: z.number().nullable(), lines: z.array(z.object({ itemName: z.string(), qty: z.number(), optionsText: z.string() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const [found] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
@@ -3605,9 +3640,17 @@ export const Actions = {
       // mesmo se o webhook atrasar, pagou -> libera aqui na hora.
       const order = found.status === "aguardando_pagamento" ? await syncPixOrderPayment(db, found).catch(() => found) : found;
       const store = await requireStore(db, order.storeId);
+      const visibleUntil = customerTrackingVisibleUntil(order);
+      const finishedAt = orderFinishedAt(order);
+      // ~6h depois de finalizado, some da tela do cliente: volta só o
+      // aviso de expirado, sem itens/total/código. Nada é apagado — o
+      // lojista continua vendo o pedido no painel e no histórico.
+      if (!isOrderVisibleToCustomer(order)) {
+        return { reviewStars: null, id: order.id, status: order.status, trackingExpired: true, trackingVisibleUntil: visibleUntil ? visibleUntil.toISOString() : null, finishedAt: finishedAt ? finishedAt.toISOString() : null, paymentStatus: "", pixCode: "", pixQrCode: "", paymentExpiresAt: null, paid: false, refusalReason: "", storeName: store.name, totalCents: 0, createdAt: order.createdAt.toISOString(), courierName: "", deliveryCode: "", dispatchedAt: null, deliveredAt: null, lines: [] };
+      }
       const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
       const [review] = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.orderId, order.id));
-      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, paymentStatus: order.paymentStatus ?? "", pixCode: order.status === "aguardando_pagamento" ? (order.pixCode ?? "") : "", pixQrCode: order.status === "aguardando_pagamento" ? (order.pixQrCode ?? "") : "", paymentExpiresAt: order.paymentExpiresAt ? order.paymentExpiresAt.toISOString() : null, paid: order.paid ?? false, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", deliveryCode: deliveryCodeOf(order.customerPhone), dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
+      return { reviewStars: review ? review.stars : null, id: order.id, status: order.status, trackingExpired: false, trackingVisibleUntil: visibleUntil ? visibleUntil.toISOString() : null, finishedAt: finishedAt ? finishedAt.toISOString() : null, paymentStatus: order.paymentStatus ?? "", pixCode: order.status === "aguardando_pagamento" ? (order.pixCode ?? "") : "", pixQrCode: order.status === "aguardando_pagamento" ? (order.pixQrCode ?? "") : "", paymentExpiresAt: order.paymentExpiresAt ? order.paymentExpiresAt.toISOString() : null, paid: order.paid ?? false, refusalReason: order.refusalReason ?? "", storeName: store.name, totalCents: order.totalCents, createdAt: order.createdAt.toISOString(), courierName: (store.showCourierName ?? true) && order.courierId ? (order.courier ?? "") : "", deliveryCode: deliveryCodeOf(order.customerPhone), dispatchedAt: order.dispatchedAt ? order.dispatchedAt.toISOString() : null, deliveredAt: order.deliveredAt ? order.deliveredAt.toISOString() : null, lines: lines.map((l) => ({ itemName: l.itemName, qty: l.qty, optionsText: l.optionsText ?? "" })) };
     },
   }),
 
@@ -3808,7 +3851,16 @@ export const Actions = {
           throw new Error("Senha de cancelamento incorreta — peça a senha ao responsável para cancelar.");
         }
       }
-      await db.update(schema.orders).set({ status: args.status, refusalReason: args.status === "recusado" || args.status === "cancelado" ? args.refusalReason : (order.refusalReason ?? "") }).where(eq(schema.orders.id, args.orderId));
+      // Carimbo de finalização p/ o acompanhamento do cliente (6h):
+      // finalizou agora -> carimba; já estava finalizado -> mantém o
+      // carimbo original (não estica); voltou p/ andamento -> limpa.
+      const wasFinal = order.status === "entregue" || order.status === "cancelado" || order.status === "recusado";
+      const isFinal = args.status === "entregue" || args.status === "cancelado" || args.status === "recusado";
+      await db.update(schema.orders).set({
+        status: args.status,
+        refusalReason: args.status === "recusado" || args.status === "cancelado" ? args.refusalReason : (order.refusalReason ?? ""),
+        finishedAt: isFinal ? (wasFinal ? (order.finishedAt ?? null) : new Date()) : null,
+      }).where(eq(schema.orders.id, args.orderId));
       const store = await requireStore(db, order.storeId);
       const phone = order.customerPhone.replace(/\D/g, "");
       // Fidelidade: credita pontos quando o pedido é entregue
@@ -5663,7 +5715,7 @@ export const Actions = {
       const open = await db.select().from(schema.orders).where(eq(schema.orders.tableId, args.tableId));
       const mine = open.filter((o) => o.status !== "entregue" && o.status !== "cancelado" && o.status !== "aguardando_pagamento");
       for (const o of mine) {
-        await db.update(schema.orders).set({ status: "entregue", paid: true }).where(eq(schema.orders.id, o.id));
+        await db.update(schema.orders).set({ status: "entregue", paid: true, deliveredAt: o.deliveredAt ?? new Date(), finishedAt: new Date() }).where(eq(schema.orders.id, o.id));
       }
       await db.update(schema.tablesStore).set({ status: "livre", customerName: "", openedAt: null }).where(eq(schema.tablesStore.id, args.tableId));
       ctx.invalidateQueries();
@@ -7480,7 +7532,7 @@ export const Actions = {
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order || order.courierId !== courier.id) throw new Error("Esta entrega não está atribuída a você.");
       if (order.status !== "saiu") throw new Error("Esta entrega já foi concluída ou saiu da sua lista.");
-      await db.update(schema.orders).set({ status: "entregue", deliveredAt: new Date() }).where(eq(schema.orders.id, args.orderId));
+      await db.update(schema.orders).set({ status: "entregue", deliveredAt: new Date(), finishedAt: new Date() }).where(eq(schema.orders.id, args.orderId));
       const store = await requireStore(db, order.storeId);
       await creditLoyaltyOnDelivery(db, order, store);
       ctx.invalidateQueries();

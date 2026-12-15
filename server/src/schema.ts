@@ -262,6 +262,10 @@ export const orders = sqliteTable("orders", {
   readyAt: integer("ready_at", { mode: "timestamp_ms" }),
   dispatchedAt: integer("dispatched_at", { mode: "timestamp_ms" }),
   deliveredAt: integer("delivered_at", { mode: "timestamp_ms" }),
+  // Carimbo da finalização (entregue/cancelado/recusado): o acompanhamento
+  // do cliente mostra o pedido finalizado por ~6 horas e depois some da
+  // tela dele. Nada é apagado — painel/histórico do lojista continuam.
+  finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
   deliveryProblem: text("delivery_problem").notNull().default(""),
   // Cidade de entrega escolhida pelo cliente (Multi Cidades), ex.: "Rolândia/PR".
   deliveryCity: text("delivery_city").notNull().default(""),

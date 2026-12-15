@@ -1603,6 +1603,48 @@ await check("equipe/permissoes: dono principal em todas as lojas, gerente so na 
 });
 
 
+await check("acompanhamento cliente 6h: entregue/cancelado some da tela do cliente, historico do lojista fica", async () => {
+  const dbPath = process.env.MAIA_TEST_DB_PATH;
+  if (!dbPath) return "sem MAIA_TEST_DB_PATH (rodar contra banco descartável para exercitar)";
+  const mk = async (name) => (await call("placeOrder", { storeId, customerName: name, customerPhone: "43999999999", address: "Rua Teste, 6h", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] })).orderId;
+  const delivered = await mk("Cliente Acompanhamento Entregue");
+  await call("updateOrderStatus", { orderId: delivered, status: "entregue" });
+  const cancelled = await mk("Cliente Acompanhamento Cancelado");
+  await call("updateOrderStatus", { orderId: cancelled, status: "cancelado", refusalReason: "teste" });
+  const recent = await mk("Cliente Acompanhamento Recente");
+  await call("updateOrderStatus", { orderId: recent, status: "cancelado", refusalReason: "teste" });
+  const active = await mk("Cliente Acompanhamento Andamento");
+  // Recem-finalizado: cliente ainda ve, com prazo de ~6h.
+  const fresh = await call("getOrderStatus", { orderId: recent, phone: "43999999999" });
+  if (fresh.trackingExpired || !fresh.trackingVisibleUntil || fresh.lines.length === 0) throw new Error(`recem-cancelado tinha que estar visivel: ${JSON.stringify(fresh)}`);
+  const freshHours = (new Date(fresh.trackingVisibleUntil).getTime() - new Date(fresh.finishedAt).getTime()) / 3600000;
+  if (Math.abs(freshHours - 6) > 0.01) throw new Error(`prazo do acompanhamento nao e 6h: ${freshHours}`);
+  // Envelhece a finalizacao p/ 7h atras direto no banco descartavel.
+  const { Database } = await import("bun:sqlite");
+  const sqlite = new Database(dbPath);
+  const oldMs = Date.now() - 7 * 60 * 60 * 1000;
+  sqlite.query("UPDATE orders SET created_at = ?, delivered_at = ?, finished_at = ? WHERE id = ?").run(oldMs, oldMs, oldMs, delivered);
+  sqlite.query("UPDATE orders SET created_at = ?, finished_at = ? WHERE id = ?").run(oldMs, oldMs, cancelled);
+  sqlite.query("UPDATE orders SET created_at = ? WHERE id = ?").run(oldMs, active);
+  const stillThere = sqlite.query("SELECT COUNT(*) AS n FROM orders WHERE id IN (?, ?)").get(delivered, cancelled).n;
+  sqlite.close();
+  if (stillThere !== 2) throw new Error("pedido expirado p/ cliente foi apagado do banco");
+  for (const [id, status] of [[delivered, "entregue"], [cancelled, "cancelado"]]) {
+    const st = await call("getOrderStatus", { orderId: id, phone: "43999999999" });
+    if (!st.trackingExpired || st.status !== status || st.lines.length !== 0 || st.totalCents !== 0 || st.deliveryCode !== "") {
+      throw new Error(`pedido ${status} de 7h atras tinha que sumir do cliente sem detalhes: ${JSON.stringify(st)}`);
+    }
+  }
+  // Em andamento antigo nunca some do acompanhamento.
+  const activeSt = await call("getOrderStatus", { orderId: active, phone: "43999999999" });
+  if (activeSt.trackingExpired || activeSt.lines.length === 0) throw new Error(`pedido em andamento sumiu do cliente: ${JSON.stringify(activeSt)}`);
+  // Lojista continua vendo os dois no painel (historico intacto).
+  const list = await call("listOrders", { storeId, limit: 200 });
+  const ids = new Set(list.orders.map((o) => o.id));
+  if (!ids.has(delivered) || !ids.has(cancelled)) throw new Error("pedido expirado p/ cliente sumiu do painel do lojista");
+  return `entregue #${delivered} e cancelado #${cancelled} fora do cliente apos 6h, ainda no painel; em andamento #${active} continua`;
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {
