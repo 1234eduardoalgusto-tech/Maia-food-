@@ -1850,7 +1850,24 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     || carnePdf.calculation.usageCostCents !== 405) {
     throw new Error(`exemplo guia carne 90g errado: ${JSON.stringify(carnePdf.calculation)}`);
   }
-  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo no CMV liga na ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05";
+  // Print do Eduardo: carne R$ 150,00 a compra de 5 kg, 90 g no lanche:
+  // 150/5 = R$ 30,00/kg = R$ 0,03/g; 90 g = R$ 2,70 (nao R$ 150/kg).
+  const carne150 = await call("addCmvIngredient", {
+    storeId: loja.id, name: "Carne bovina", unit: "kg", costCents: 3000,
+    packageCents: 15000, packageQuantityMilli: 5000,
+    itemId: null, quantityMilli: 90,
+  });
+  if (!carne150.calculation || carne150.calculation.unitCostCents !== 3000
+    || carne150.calculation.usageCostCents !== 270 || carne150.calculation.servingsPerPackage !== 55) {
+    throw new Error(`carne R$150/5kg 90g errada: ${JSON.stringify(carne150.calculation)}`);
+  }
+  const mats6 = await call("listRawMaterials", { storeId: loja.id });
+  const carne150Mat = mats6.materials.find((m) => m.name === "Carne bovina");
+  if (!carne150Mat || carne150Mat.packageCents !== 15000 || carne150Mat.packageQuantityMilli !== 5000
+    || carne150Mat.unitCostCents !== 3000) {
+    throw new Error(`pacote carne 150/5kg nao persistiu: ${JSON.stringify(carne150Mat)}`);
+  }
+  return "insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; insumo no CMV liga na ficha; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05; carne R$150/5kg=R$30/kg, 90g=R$2,70";
 });
 
 const failed = results.filter((r) => !r.ok);
