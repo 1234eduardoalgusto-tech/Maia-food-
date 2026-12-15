@@ -1959,7 +1959,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
         e.preventDefault();
         setError("");
         if (!name.trim()) { setError("Digite o nome da sua loja."); return; }
-        if (!city.trim() || !state) { setError("Informe a cidade e a UF onde a loja fica — é assim que o cliente da sua cidade acha sua loja, sem misturar com loja de outra cidade."); return; }
+        if (!city.trim() || !state) { setError("Informe a cidade e a UF onde a loja fica — ela já vira a cidade de entrega padrão automática, sem recadastro depois."); return; }
         if (!email.trim() || !email.includes("@")) { setError("Digite um e-mail válido — é com ele que você acessa a loja."); return; }
         const taxDigits = taxId.replace(/\D/g, "");
         if (taxDigits.length !== 11 && taxDigits.length !== 14) { setError("Digite o CPF (11 números) ou o CNPJ (14 números) da loja."); return; }
@@ -1978,7 +1978,7 @@ export function CreateStoreForm({ onCreated, compact, byOwner, initial }: {
         <input id="cs-name" {...FIELDS.createStore.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Pizzaria do Bairro" autoComplete="organization" />
       </div>
       <CityFields idPrefix="cs" city={city} state={state} onCity={setCity} onState={setState} required />
-      <p className="-mt-1 text-xs text-[var(--dim)]">O cliente escolhe a cidade dele e vê só as lojas de lá. Tem loja em mais de uma cidade? Crie uma para cada cidade, com o mesmo e-mail e a mesma senha — você gerencia todas juntas em Minhas lojas.</p>
+      <p className="-mt-1 text-xs text-[var(--dim)]">Cidade onde a loja fica: ela já vira sua cidade de entrega padrão automática — não precisa cadastrar de novo depois. O cliente da sua cidade acha sua loja sem misturar com outra cidade. Tem loja em mais de uma cidade? Crie uma para cada cidade, com o mesmo e-mail e a mesma senha — você gerencia todas juntas em Minhas lojas.</p>
       <div>
         <label htmlFor="cs-email" className={labelCls}>E-mail *</label>
         <input id="cs-email" {...FIELDS.createStore.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@sualoja.com.br" autoComplete="email" />
@@ -2213,7 +2213,10 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
   const needsSchedule = lines.some((l) => l.item.requiresSchedule);
   const multiCityOn = Boolean(store?.multiCityEnabled) && (storeCitiesQ.data?.enabled ?? store?.multiCityEnabled ?? false);
   const deliveryCities = (storeCitiesQ.data?.cities ?? []).filter((c) => c.active);
-  const chosenDeliveryCity = !isPickup && multiCityOn ? (deliveryCities.find((c) => c.id === deliveryCityId) ?? null) : null;
+  // Cidade da loja = entrega padrão automática: já vem escolhida no checkout,
+  // cliente só troca se for receber em outra cidade cadastrada (opcional).
+  const defaultDeliveryCity = deliveryCities.find((c) => c.isDefault) ?? null;
+  const chosenDeliveryCity = !isPickup && multiCityOn ? (deliveryCities.find((c) => c.id === deliveryCityId) ?? defaultDeliveryCity) : null;
   const cityDeliveryFee = chosenDeliveryCity?.deliveryFeeCents ?? store?.deliveryFeeCents ?? 0;
   const cityMinOrder = chosenDeliveryCity?.minOrderCents ?? store?.minOrderCents ?? 0;
   const deliveryFee = finalAddress && store && !feat?.freeDelivery && !hasFreeShippingItem ? cityDeliveryFee : 0;
@@ -2375,10 +2378,8 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
     if (feat?.requireCpf && customerCpf.replace(/\D/g, "").length !== 11) { setFormError("Informe o CPF (11 números) para fechar o pedido."); return; }
     if (!isPickup && feat?.cepMode === "obrigatorio" && cep.replace(/\D/g, "").length !== 8) { setFormError("Informe o CEP de entrega (8 números)."); return; }
     if (!isPickup && feat?.deliveryMinOrderEnabled && subtotal < feat.deliveryMinOrderCents) { setFormError(`O pedido mínimo para delivery é ${fmt(feat.deliveryMinOrderCents)}.`); return; }
-    if (!isPickup && multiCityOn && !chosenDeliveryCity) {
-      setFormError(deliveryCities.length > 0
-        ? "Escolha a cidade de entrega para enviar o pedido."
-        : "Esta loja ainda não cadastrou as cidades de entrega. Fale com a loja pelo WhatsApp para fechar o pedido.");
+    if (!isPickup && multiCityOn && !chosenDeliveryCity && !store?.city) {
+      setFormError("Esta loja ainda não informou a cidade onde fica. Fale com a loja pelo WhatsApp para fechar o pedido.");
       return;
     }
     if (!isPickup && (!street.trim() || !addrNumber.trim() || !neighborhood.trim())) {
@@ -2827,8 +2828,10 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
                   {!isPickup && multiCityOn && (
                     <div>
                       <span className={labelCls}>Cidade de entrega *</span>
-                      {deliveryCities.length === 0 ? (
-                        <p role="status" className="rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">Esta loja ainda não cadastrou as cidades de entrega. Fale com a loja pelo WhatsApp para fechar o pedido.</p>
+                      {deliveryCities.length === 0 && !store?.city ? (
+                        <p role="status" className="rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">Esta loja ainda não informou a cidade onde fica. Fale com a loja pelo WhatsApp para fechar o pedido.</p>
+                      ) : deliveryCities.length === 0 ? (
+                        <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-900">Entrega em {store!.cityLabel || store!.city} (cidade da loja).</p>
                       ) : (
                         <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Escolher a cidade de entrega">
                           {deliveryCities.map((c) => (
@@ -2836,13 +2839,13 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
                               key={c.id}
                               type="button"
                               role="radio"
-                              aria-checked={deliveryCityId === c.id}
+                              aria-checked={chosenDeliveryCity?.id === c.id}
                               onClick={() => setDeliveryCityId(c.id)}
-                              className={deliveryCityId === c.id
+                              className={chosenDeliveryCity?.id === c.id
                                 ? "rounded-full bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]"
                                 : "rounded-full border border-[var(--border)] bg-[var(--surface)] px-4 py-2.5 font-display text-sm font-bold text-[var(--text)]"}
                             >
-                              {c.label}
+                              {c.label}{c.isDefault ? " · cidade da loja" : ""}
                               <span className="block text-xs font-semibold opacity-80">
                                 Entrega {(c.deliveryFeeCents ?? store!.deliveryFeeCents) === 0 ? "grátis" : fmt(c.deliveryFeeCents ?? store!.deliveryFeeCents)}
                                 {(c.minOrderCents ?? store!.minOrderCents) > 0 ? ` · mínimo ${fmt(c.minOrderCents ?? store!.minOrderCents)}` : ""}
@@ -2852,7 +2855,7 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
                           ))}
                         </div>
                       )}
-                      <p className="mt-1 text-xs text-[var(--dim)]">Escolha a cidade onde você vai receber o pedido.</p>
+                      <p className="mt-1 text-xs text-[var(--dim)]">Já vem na cidade da loja — troque só se for receber em outra cidade.</p>
                     </div>
                   )}
                   {!isPickup && (
@@ -7893,7 +7896,7 @@ function MultiCitiesSettings({ store }: { store: Store }) {
   };
   const toggle = useMutation({
     mutationFn: async (enabled: boolean) => api.setMultiCityEnabled({ storeId: store.id, enabled }),
-    onSuccess: (r) => { setErr(""); setMsg(r.enabled ? "Multi Cidades ativado: o cliente escolhe a cidade de entrega ao enviar o pedido." : "Multi Cidades desativado: o pedido volta ao normal, sem escolha de cidade."); invalidate(); },
+    onSuccess: (r) => { setErr(""); setMsg(r.enabled ? "Multi Cidades ativado: a cidade da sua loja já é a entrega padrão automática; outras cidades são opcionais." : "Multi Cidades desativado: o pedido volta ao normal, sem escolha de cidade."); invalidate(); },
     onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível mudar a função."),
   });
   const saveCity = useMutation({
@@ -7938,7 +7941,7 @@ function MultiCitiesSettings({ store }: { store: Store }) {
       <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border-2 border-[var(--border)] bg-white px-4 py-3">
         <span className="font-display font-black">
           Ativar Multi Cidades
-          <span className="block text-sm font-semibold text-[#5c6b62]">O cliente escolhe a cidade de entrega ao enviar o pedido, entre as cidades cadastradas aqui.</span>
+          <span className="block text-sm font-semibold text-[#5c6b62]">A cidade onde sua loja fica já entra automática como entrega padrão — sem recadastrar. Aqui você só adiciona OUTRAS cidades, se quiser.</span>
         </span>
         <input
           type="checkbox"
@@ -7949,18 +7952,18 @@ function MultiCitiesSettings({ store }: { store: Store }) {
           className="h-7 w-7 shrink-0 accent-emerald-600"
         />
       </label>
-      {enabled && cities.filter((c) => c.active).length === 0 && (
+      {enabled && cities.filter((c) => c.active).length === 0 && !store.city && (
         <p role="status" className="rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">
-          Função ativada, mas nenhuma cidade ativa cadastrada: o cliente não consegue enviar pedido de delivery até você cadastrar a primeira cidade abaixo.
+          Informe acima a cidade e a UF onde a loja fica e salve — ela vira a entrega padrão automática, sem cadastrar de novo aqui.
         </p>
       )}
       <div className="rounded-2xl border border-[var(--border)] bg-white p-4">
-        <p className="font-display font-black">{editingId ? "Editar cidade" : "Cadastrar nova cidade"}</p>
+        <p className="font-display font-black">{editingId ? "Editar cidade" : "Adicionar outra cidade (opcional)"}</p>
         <div className="mt-3 grid gap-3">
           <div className="grid grid-cols-[1fr_110px] gap-3">
             <div>
               <label htmlFor="mc-city" className={labelCls}>Cidade *</label>
-              <input id="mc-city" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Rolândia" maxLength={60} />
+              <input id="mc-city" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Cambé" maxLength={60} />
             </div>
             <div>
               <label htmlFor="mc-uf" className={labelCls}>UF *</label>
@@ -8009,17 +8012,17 @@ function MultiCitiesSettings({ store }: { store: Store }) {
       <div>
         <p className="font-display font-black">Cidades cadastradas ({cities.length})</p>
         {citiesQ.isPending && <p className="mt-2 text-sm text-[#5c6b62]">Carregando cidades…</p>}
-        {!citiesQ.isPending && cities.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">Nenhuma cidade cadastrada ainda. Cadastre a primeira acima — ex.: a cidade da sua loja.</p>}
+        {!citiesQ.isPending && cities.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">A cidade da sua loja entra aqui automática assim que cidade/UF estiverem salvos acima — não precisa cadastrar de novo. Outras cidades são opcionais.</p>}
         <div className="mt-2 divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[var(--border)] bg-white">
           {cities.map((c) => (
             <div key={c.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
               <span className="min-w-0 flex-1">
-                <span className="block font-display font-bold">{c.label} {!c.active && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-800">Pausada</span>}</span>
+                <span className="block font-display font-bold">{c.label} {c.isDefault && <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-black text-emerald-800">Cidade da loja · automática</span>} {!c.active && <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-black text-red-800">Pausada</span>}</span>
                 <span className="block text-sm text-[#5c6b62]">{cityLine(c)}</span>
               </span>
               <button type="button" onClick={() => { setEditingId(c.id); setName(c.name); setUf(c.state); setFee(c.deliveryFeeCents === null ? "" : (c.deliveryFeeCents / 100).toFixed(2).replace(".", ",")); setMinOrder(c.minOrderCents === null ? "" : (c.minOrderCents / 100).toFixed(2).replace(".", ",")); setTime(c.deliveryTimeMin ? String(c.deliveryTimeMin) : ""); }} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-bold">Editar</button>
-              <button type="button" disabled={cityAction.isPending} onClick={() => cityAction.mutate({ kind: "active", city: c })} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-bold">{c.active ? "Pausar" : "Ativar"}</button>
-              <button type="button" disabled={cityAction.isPending} onClick={() => cityAction.mutate({ kind: "delete", city: c })} className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-bold text-red-700">Excluir</button>
+              {!c.isDefault && <button type="button" disabled={cityAction.isPending} onClick={() => cityAction.mutate({ kind: "active", city: c })} className="rounded-lg border border-[var(--border)] px-3 py-1.5 text-sm font-bold">{c.active ? "Pausar" : "Ativar"}</button>}
+              {!c.isDefault && <button type="button" disabled={cityAction.isPending} onClick={() => cityAction.mutate({ kind: "delete", city: c })} className="rounded-lg border border-red-200 px-3 py-1.5 text-sm font-bold text-red-700">Excluir</button>}
             </div>
           ))}
         </div>
@@ -8386,9 +8389,9 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
           <MercadoPagoPixSettings store={store} />
         </>)}
         {sub === "multicidades" && (<>
-          <p className="text-sm text-[var(--dim)]">Duas coisas aqui: a <strong>cidade onde a sua loja fica</strong> (para o cliente da sua cidade achar você no marketplace, sem misturar com outra cidade) e as <strong>cidades de entrega</strong> que o cliente escolhe ao enviar o pedido.</p>
+          <p className="text-sm text-[var(--dim)]">A <strong>cidade onde a sua loja fica</strong> — informada na abertura da loja — já é a <strong>cidade de entrega padrão automática</strong>: não cadastre de novo. Em Multi Cidades você só adiciona <strong>outras cidades</strong>, se entregar nelas também.</p>
           <CityFields idPrefix="mc-loja" city={city} state={state} onCity={setCity} onState={setState} />
-          <p className="-mt-1 text-xs text-[var(--dim)]">Toque em Salvar no fim da tela para guardar a cidade da loja. Tem loja em outra cidade também? Gerencie todas em Minhas lojas.</p>
+          <p className="-mt-1 text-xs text-[var(--dim)]">Se mudar aqui, toque em Salvar no fim da tela — a nova cidade vira a entrega padrão automática. Tem loja em outra cidade também? Gerencie todas em Minhas lojas.</p>
           {navBtn("minhaslojas", "Abrir Minhas lojas")}
           <MultiCitiesSettings store={store} />
           <div><label htmlFor="set-neigh2" className={labelCls}>Bairros atendidos (com taxa, um por linha)</label><textarea id="set-neigh2" {...FIELDS.updateStoreSettingsFull.neighborhoodFees} className={inputCls} rows={4} value={neighborhoodFees} onChange={(e) => setNeighborhoodFees(e.target.value)} placeholder={"Ex.:\nCentro — R$ 5,00\nJardim América — R$ 7,00"} /></div>

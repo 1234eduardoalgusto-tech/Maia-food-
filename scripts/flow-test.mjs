@@ -9,7 +9,14 @@ const BASE = (process.env.MAIA_URL ?? "http://localhost:3000").replace(/\/$/, ""
 const stamp = Date.now().toString(36);
 const results = [];
 
+function withCity(action, args) {
+  // Abertura da loja exige cidade/UF (vira entrega padrão automática):
+  // testes antigos sem cidade ganham Rolândia/PR, como no cadastro real.
+  if (action === "createStore" && args.city === undefined) return { city: "Rolândia", state: "PR", ...args };
+  return args;
+}
 async function call(action, args = {}) {
+  args = withCity(action, args);
   const res = await fetch(`${BASE}/actions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -21,6 +28,7 @@ async function call(action, args = {}) {
 }
 
 async function callExpectError(action, args = {}) {
+  args = withCity(action, args);
   const res = await fetch(`${BASE}/actions`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1458,9 +1466,18 @@ await check("multicidade: dono com varias lojas, marketplace por cidade e Multi 
   if (!rolandia.some((x) => x.id === a.id) || rolandia.some((x) => x.id === b.id)) throw new Error("filtro de cidade misturou lojas");
   const bySlug = await call("getStoreBySlug", { slug: b.slug });
   if (!bySlug.found || bySlug.storeId !== b.id || bySlug.cityLabel !== "São Paulo/SP") throw new Error(`link direto 2a loja: ${JSON.stringify(bySlug)}`);
-  // Multi Cidades (tela): ativar, cadastrar, duplicada, excluir/restaurar/apagar
+  // Abertura sem cidade/UF recusa (cidade da loja é obrigatória na criação)
+  if (!/cidade e a UF/i.test(await callExpectError("createStore", { name: "Loja Sem Cidade", email: `semcidade-${stamp}@exemplo.com`, taxId: "30340450566", whatsapp: `43910${String(Date.now() % 1000000).padStart(6, "0")}`, city: "", state: "", password: "multi1234", createdByOwner: false }))) throw new Error("loja sem cidade nao recusou");
+  // Cidade da abertura já é entrega padrão automática, sem recadastro
+  let auto = await call("getStoreCities", { storeId: a.id });
+  const padrao = auto.cities.find((c) => c.isDefault);
+  if (!padrao || padrao.label !== "Rolândia/PR" || !padrao.active) throw new Error(`padrao automatica: ${JSON.stringify(auto.cities)}`);
+  const autoB = await call("getStoreCities", { storeId: b.id });
+  if (!autoB.cities.some((c) => c.isDefault && c.label === "São Paulo/SP")) throw new Error(`padrao 2a loja: ${JSON.stringify(autoB.cities)}`);
+  if (!/padrão automática/i.test(await callExpectError("deleteStoreCity", { id: padrao.id, storeId: a.id }))) throw new Error("excluir padrao nao recusou");
+  // Multi Cidades (tela): ativar, editar taxa da padrão, outra opcional, duplicada, excluir/restaurar/apagar
   await call("setMultiCityEnabled", { storeId: a.id, enabled: true });
-  const c1 = await call("saveStoreCity", { storeId: a.id, name: "Rolândia", state: "PR", deliveryFeeCents: 700, minOrderCents: 2000, deliveryTimeMin: 40 });
+  const c1 = await call("saveStoreCity", { id: padrao.id, storeId: a.id, name: "Rolândia", state: "PR", deliveryFeeCents: 700, minOrderCents: 2000, deliveryTimeMin: 40 });
   const c2 = await call("saveStoreCity", { storeId: a.id, name: "Cambé", state: "PR" });
   if (!/já está cadastrada/i.test(await callExpectError("saveStoreCity", { storeId: a.id, name: "rolandia", state: "PR" }))) throw new Error("cidade duplicada nao recusou");
   if (!/não encontrada nesta loja/i.test(await callExpectError("deleteStoreCity", { id: c1.id, storeId: b.id }))) throw new Error("isolamento: excluir cidade de outra loja passou");
@@ -1472,11 +1489,12 @@ await check("multicidade: dono com varias lojas, marketplace por cidade e Multi 
   await call("purgeStoreCity", { id: c2.id, storeId: a.id });
   cities = await call("getStoreCities", { storeId: a.id });
   if (cities.deletedCities.length !== 0) throw new Error("apagar de vez nao apagou");
-  // Pedido: sem escolher cidade recusa; abaixo do minimo da cidade recusa; com cidade usa taxa dela
+  // Pedido: sem escolher cidade usa a padrão automática; abaixo do minimo recusa; com cidade usa taxa dela
   const cat = await call("saveCategory", { storeId: a.id, name: "Multi" });
   const item = await call("saveItem", { storeId: a.id, categoryId: cat.id, name: "Burger Multi", priceCents: 1500 });
   const orderArgs = { storeId: a.id, orderType: "delivery", customerName: "Cliente Multi", customerPhone: "43999999999", address: "Rua Teste, 123 — Centro", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 2 }] };
-  if (!/Escolha a cidade/i.test(await callExpectError("placeOrder", orderArgs))) throw new Error("pedido sem cidade nao recusou");
+  const placedPadrao = await call("placeOrder", orderArgs);
+  if (placedPadrao.totalCents !== 3000 + 700) throw new Error(`pedido na padrao automatica: ${placedPadrao.totalCents}`);
   if (!/mínimo para entrega em Rolândia\/PR/i.test(await callExpectError("placeOrder", { ...orderArgs, deliveryCityId: c1.id, lines: [{ itemId: item.id, qty: 1 }] }))) throw new Error("minimo da cidade nao recusou");
   const placed = await call("placeOrder", { ...orderArgs, deliveryCityId: c1.id });
   if (placed.totalCents !== 3000 + 700) throw new Error(`total com taxa da cidade: ${placed.totalCents}`);

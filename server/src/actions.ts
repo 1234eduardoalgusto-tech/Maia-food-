@@ -2381,8 +2381,12 @@ const storeCityShape = z.object({
   id: z.number(), name: z.string(), state: z.string(), label: z.string(),
   deliveryFeeCents: z.number().nullable(), minOrderCents: z.number().nullable(),
   deliveryTimeMin: z.number().nullable(), active: z.boolean(), deleted: z.boolean(),
+  isDefault: z.boolean(),
 });
-function storeCityRow(row: typeof schema.storeCities.$inferSelect) {
+function isStoreHomeCity(row: { name: string; state: string }, store?: { city?: string | null; state?: string | null } | null) {
+  return Boolean(store?.city) && foldKey(row.name) === foldKey(store!.city) && normalizeUf(row.state) === normalizeUf(store!.state);
+}
+function storeCityRow(row: typeof schema.storeCities.$inferSelect, store?: { city?: string | null; state?: string | null } | null) {
   return {
     id: row.id, name: row.name, state: normalizeUf(row.state),
     label: cityLabelOf({ city: row.name, state: row.state }),
@@ -2390,19 +2394,47 @@ function storeCityRow(row: typeof schema.storeCities.$inferSelect) {
     minOrderCents: row.minOrderCents ?? null,
     deliveryTimeMin: row.deliveryTimeMin ?? null,
     active: row.active ?? true, deleted: row.deleted ?? false,
+    isDefault: isStoreHomeCity(row, store),
   };
 }
 /**
- * Multi Cidades no pedido: função ligada + delivery = cliente escolhe a
- * cidade entre as cadastradas/ativas da loja. Sem id (ex.: Atendimento IA),
- * tenta achar UMA cidade cadastrada citada no endereço; sem achar, recusa
- * pedindo a escolha — nunca entrega em cidade fora da lista em silêncio.
+ * Cidade da loja = cidade de entrega PADRÃO, automática: informada uma vez
+ * na criação da loja (cidade/UF), ela já entra aqui sem o lojista recadastrar
+ * em Multi Cidades. Loja antiga (criada antes disso) ganha a padrão na
+ * primeira leitura/pedido. Outras cidades são opcionais. Se a padrão estava
+ * pausada/excluída, volta ativa — checkout nunca trava por falta dela.
+ */
+export async function ensureDefaultDeliveryCity(db: Db, store: { id: number; city?: string | null; state?: string | null }) {
+  const city = normalizeCity(store.city);
+  const state = normalizeUf(store.state);
+  if (!city || !state) return null;
+  const rows = await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, store.id));
+  const match = rows.find((r) => foldKey(r.name) === foldKey(city) && normalizeUf(r.state) === state);
+  if (match) {
+    if ((match.deleted ?? false) || !(match.active ?? true) || match.name !== city || normalizeUf(match.state) !== state) {
+      await db.update(schema.storeCities).set({ name: city, state, active: true, deleted: false }).where(eq(schema.storeCities.id, match.id));
+      return { ...match, name: city, state, active: true, deleted: false };
+    }
+    return match;
+  }
+  const [row] = await db.insert(schema.storeCities)
+    .values({ storeId: store.id, name: city, state, active: true, deleted: false, sortOrder: -1 })
+    .returning();
+  return row ?? null;
+}
+/**
+ * Multi Cidades no pedido: a cidade da loja é a entrega padrão automática
+ * (sem recadastro). Função ligada + delivery: cliente pode trocar para outra
+ * cidade cadastrada (opcional); sem escolha, vale a padrão. Sem id (ex.:
+ * Atendimento IA), cidade citada no endereço vence; senão, a padrão.
+ * Só recusa se a loja nem cidade/UF tem cadastrada.
  */
 export async function resolveDeliveryCity(db: Db, store: typeof schema.stores.$inferSelect, orderType: string, cityId: number | null | undefined, address: string) {
   if (orderType !== "delivery" || !(store.multiCityEnabled ?? false)) return null;
+  const home = await ensureDefaultDeliveryCity(db, store);
   const cities = (await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, store.id)))
     .filter((c) => (c.active ?? true) && !(c.deleted ?? false));
-  if (cities.length === 0) throw new Error(`A ${store.name} ainda não cadastrou as cidades de entrega. Fale com a loja pelo WhatsApp para fechar o pedido.`);
+  if (cities.length === 0) throw new Error(`A ${store.name} ainda não informou a cidade onde fica. Fale com a loja pelo WhatsApp para fechar o pedido.`);
   if (cityId) {
     const found = cities.find((c) => c.id === cityId);
     if (!found) throw new Error("Escolha uma cidade de entrega da lista da loja para enviar o pedido.");
@@ -2411,6 +2443,7 @@ export async function resolveDeliveryCity(db: Db, store: typeof schema.stores.$i
   const addr = foldKey(address);
   const cited = cities.filter((c) => addr.includes(foldKey(c.name)));
   if (cited.length === 1) return cited[0]!;
+  if (home) return cities.find((c) => c.id === home.id) ?? home;
   throw new Error(`Escolha a cidade de entrega ao enviar o pedido: ${cities.map((c) => cityLabelOf({ city: c.name, state: c.state })).join(", ")}.`);
 }
 
@@ -3394,28 +3427,30 @@ export const Actions = {
   }),
 
   getStoreCities: defineAction({
-    description: "Multi Cidades da loja: se a função está ativada, as cidades de entrega cadastradas (ativas e pausadas) e as excluídas (lixeira, para restaurar). O cliente escolhe entre as ativas ao enviar o pedido de delivery.",
+    description: "Multi Cidades da loja: a cidade onde a loja fica (informada na criação) já é a cidade de entrega padrão automática, sem recadastro; outras cidades cadastradas são opcionais. Devolve também as excluídas (lixeira, para restaurar).",
     request: z.object({ storeId: z.number().int().positive() }),
     response: z.object({ enabled: z.boolean(), cities: z.array(storeCityShape), deletedCities: z.array(storeCityShape) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
+      await ensureDefaultDeliveryCity(db, store);
       const rows = await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, args.storeId)).orderBy(asc(schema.storeCities.sortOrder), asc(schema.storeCities.id));
       return {
         enabled: store.multiCityEnabled ?? false,
-        cities: rows.filter((r) => !(r.deleted ?? false)).map(storeCityRow),
-        deletedCities: rows.filter((r) => r.deleted ?? false).map(storeCityRow),
+        cities: rows.filter((r) => !(r.deleted ?? false)).map((r) => storeCityRow(r, store)),
+        deletedCities: rows.filter((r) => r.deleted ?? false).map((r) => storeCityRow(r, store)),
       };
     },
   }),
 
   setMultiCityEnabled: defineAction({
-    description: "Ativa ou desativa a função Multi Cidades da loja. Ativada, o cliente escolhe a cidade de entrega ao enviar o pedido, entre as cidades cadastradas; desativada, o pedido segue como antes, sem escolha de cidade.",
+    description: "Ativa ou desativa a função Multi Cidades da loja. Ativada, a cidade da loja já é a entrega padrão automática e o cliente pode trocar para outra cidade cadastrada (opcional); desativada, o pedido segue como antes, sem escolha de cidade.",
     request: z.object({ storeId: z.number().int().positive(), enabled: z.boolean() }),
     response: z.object({ ok: z.literal(true), enabled: z.boolean() }),
     async handler(ctx, args): Promise<{ ok: true; enabled: boolean }> {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
+      const store = await requireStore(db, args.storeId);
+      if (args.enabled) await ensureDefaultDeliveryCity(db, store);
       await db.update(schema.stores).set({ multiCityEnabled: args.enabled }).where(eq(schema.stores.id, args.storeId));
       ctx.invalidateQueries();
       return { ok: true, enabled: args.enabled };
@@ -3423,7 +3458,7 @@ export const Actions = {
   }),
 
   saveStoreCity: defineAction({
-    description: "Cadastra ou edita uma cidade de entrega da loja (Multi Cidades): nome, UF e, se quiser, taxa de entrega, pedido mínimo e tempo próprios daquela cidade (vazio usa os da loja). Cidade repetida na mesma loja é recusada.",
+    description: "Cadastra ou edita uma cidade de entrega OPCIONAL da loja (Multi Cidades), além da cidade da loja que já é a padrão automática: nome, UF e, se quiser, taxa, mínimo e tempo próprios (vazio usa os da loja). Na padrão só taxa/mínimo/tempo editam. Cidade repetida é recusada.",
     request: z.object({
       id: z.number().int().positive().nullable().default(null),
       storeId: z.number().int().positive(),
@@ -3437,16 +3472,21 @@ export const Actions = {
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
-      const { city: name, state } = checkedCityUf(args.name, args.state);
+      const store = await requireStore(db, args.storeId);
+      await ensureDefaultDeliveryCity(db, store);
+      let { city: name, state } = checkedCityUf(args.name, args.state);
+      let active = args.active;
       if (!name) throw new Error("Digite o nome da cidade.");
       const rows = await db.select().from(schema.storeCities).where(eq(schema.storeCities.storeId, args.storeId));
       const dup = rows.find((r) => r.id !== args.id && !(r.deleted ?? false) && foldKey(r.name) === foldKey(name) && normalizeUf(r.state) === state);
       if (dup) throw new Error(`A cidade ${cityLabelOf({ city: name, state })} já está cadastrada nesta loja.`);
-      const fields = { name, state, deliveryFeeCents: args.deliveryFeeCents, minOrderCents: args.minOrderCents, deliveryTimeMin: args.deliveryTimeMin, active: args.active };
       if (args.id) {
         const [old] = await db.select().from(schema.storeCities).where(eq(schema.storeCities.id, args.id));
         if (!old || old.storeId !== args.storeId) throw new Error("Cidade não encontrada nesta loja.");
+        if (isStoreHomeCity(old, store)) { name = normalizeCity(store.city); state = normalizeUf(store.state); active = true; }
+      }
+      const fields = { name, state, deliveryFeeCents: args.deliveryFeeCents, minOrderCents: args.minOrderCents, deliveryTimeMin: args.deliveryTimeMin, active };
+      if (args.id) {
         await db.update(schema.storeCities).set({ ...fields, deleted: false }).where(eq(schema.storeCities.id, args.id));
         ctx.invalidateQueries();
         return { id: args.id };
@@ -3459,13 +3499,15 @@ export const Actions = {
   }),
 
   deleteStoreCity: defineAction({
-    description: "Exclui uma cidade de entrega da loja (vai para Cidades excluídas, some para o cliente na hora e pode ser restaurada).",
+    description: "Exclui uma cidade de entrega opcional da loja (vai para Cidades excluídas). A cidade da loja, padrão automática, não exclui.",
     request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive() }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
       const [old] = await db.select().from(schema.storeCities).where(eq(schema.storeCities.id, args.id));
       if (!old || old.storeId !== args.storeId) throw new Error("Cidade não encontrada nesta loja.");
+      const store = await requireStore(db, args.storeId);
+      if (isStoreHomeCity(old, store)) throw new Error(`${cityLabelOf(store)} é a cidade da sua loja e a entrega padrão automática — ela não precisa de recadastro e não pode ser excluída. Outras cidades são opcionais.`);
       await db.update(schema.storeCities).set({ deleted: true }).where(eq(schema.storeCities.id, args.id));
       ctx.invalidateQueries();
       return { ok: true };
@@ -4514,6 +4556,7 @@ export const Actions = {
           isOpen: args.isOpen,
         })
         .where(eq(schema.stores.id, args.storeId));
+      await ensureDefaultDeliveryCity(db, { id: args.storeId, city: cityUf.city, state: cityUf.state });
       ctx.invalidateQueries();
       return { ok: true };
     },
@@ -4531,7 +4574,7 @@ export const Actions = {
   }),
 
   createStore: defineAction({
-    description: "Cadastra uma nova loja no Maia Food de forma simples: nome da loja, cidade/UF onde ela fica, e-mail, CPF ou CNPJ, WhatsApp/telefone da loja e, opcionalmente, o segmento/tipo de comida escolhido pelo dono (padrão: Outro). A loja nasce aprovada automaticamente, pronta no plano Grátis, já podendo vender, e cai direto no painel dela. Multicidade: o mesmo dono pode criar várias lojas (outra cidade ou outro nome) com o mesmo e-mail/CPF/CNPJ/WhatsApp, usando a mesma senha — elas ficam agrupadas em Minhas lojas no painel.",
+    description: "Cadastra uma nova loja no Maia Food de forma simples: nome da loja, cidade/UF onde ela fica (obrigatório na abertura — já vira a cidade de entrega padrão automática, sem recadastro em Multi Cidades), e-mail, CPF ou CNPJ, WhatsApp/telefone e, opcionalmente, o segmento. A loja nasce aprovada automaticamente e cai direto no painel dela. Multicidade: o mesmo dono pode criar várias lojas com o mesmo e-mail/CPF/CNPJ/WhatsApp e a mesma senha — agrupadas em Minhas lojas.",
     request: z.object({
       name: z.string().trim().min(1).max(80),
       email: z.string().trim().email("Digite um e-mail válido.").max(120),
@@ -4558,6 +4601,7 @@ export const Actions = {
       const allStores = await db.select().from(schema.stores);
       const emailNorm = args.email.trim().toLowerCase();
       const cityUf = checkedCityUf(args.city, args.state);
+      if (!cityUf.city || !cityUf.state) throw new Error("Informe a cidade e a UF onde a loja fica na abertura da loja — ela já vira a cidade de entrega padrão automática, sem precisar cadastrar de novo.");
       // Multicidade: mesmo dono, várias lojas. E-mail/CPF/CNPJ/WhatsApp iguais
       // NÃO bloqueiam outra loja do mesmo dono (outra cidade ou outro nome) —
       // bloqueia só o cadastro repetido da MESMA loja (mesmo nome e mesma
@@ -4626,6 +4670,8 @@ export const Actions = {
         })
         .returning();
       if (!row) throw new Error("Não foi possível cadastrar a loja.");
+      // Cidade informada na abertura já é a entrega padrão (Multi Cidades).
+      await ensureDefaultDeliveryCity(db, row);
       // Mensalidade grátis pendente para este e-mail/telefone/CPF-CNPJ
       // (concedida pelo dono antes do cadastro): amarra nesta loja agora.
       // Só a primeira loja que casa pega a concessão pendente.
@@ -5615,6 +5661,7 @@ export const Actions = {
         openingHoursJson: normalizeOpeningHoursJson(args.openingHoursJson), scheduledPause: args.scheduledPause, loyaltyEnabled: args.loyaltyEnabled, cashbackPercent: args.cashbackPercent,
         acceptsDelivery: nextAcceptsDelivery, acceptsPickup: nextAcceptsPickup,
       }).where(eq(schema.stores.id, args.storeId));
+      await ensureDefaultDeliveryCity(db, { id: args.storeId, city: cityUf.city, state: cityUf.state });
       if ((currentStore.paymentMethods ?? "") !== args.paymentMethods) {
         await storeAuditLog(db, args.storeId, "pagamento", "formas de pagamento alteradas", `${currentStore.paymentMethods || "—"} → ${args.paymentMethods || "—"}`);
       }
