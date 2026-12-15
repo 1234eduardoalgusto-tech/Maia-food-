@@ -1739,6 +1739,10 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   // So criar, sem ligar: entra na lista de insumos da loja.
   const pao = await call("addCmvIngredient", { storeId: loja.id, name: "Pão brioche", unit: "un", costCents: 180, itemId: null, quantityMilli: 0 });
   if (!pao.created || pao.linked) throw new Error(`insumo so-criar errado: ${JSON.stringify(pao)}`);
+  // So-criar tambem mostra o preco: 1 un = R$ 1,80, uso ainda nao ligado.
+  if (!pao.calculation || pao.calculation.effectiveUnitCostCents !== 180 || pao.calculation.usageCostCents !== null) {
+    throw new Error(`calculation pao so-criar errada: ${JSON.stringify(pao.calculation)}`);
+  }
   // Desperdicio/aproveitamento: carne bruto R$ 35/kg, aproveita 90% (1 kg ->
   // 900 g limpos) => liquido R$ 38,89/kg (R$ 0,0389/g). 150 g no lanche =
   // 0,15 * 3500/0,90 = R$ 5,83 (sem desperdicio seriam R$ 5,25).
@@ -1778,6 +1782,14 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     packageCents: 7200, packageQuantityMilli: 120000,
     itemId: semCusto.id, quantityMilli: 2000,
   });
+  // Conta pronta logo depois de adicionar (cartao na tela): pacote / custo
+  // por unidade / custo no uso, sem esconder.
+  const calc = cheddarPkg.calculation;
+  if (!calc || calc.name !== "Cheddar" || calc.packageCents !== 7200 || calc.packageQuantityMilli !== 120000
+    || calc.unitCostCents !== 60 || calc.effectiveUnitCostCents !== 60
+    || calc.usageQuantityMilli !== 2000 || calc.usageCostCents !== 120 || calc.servingsPerPackage !== 60) {
+    throw new Error(`calculation cheddar errada: ${JSON.stringify(calc)}`);
+  }
   const semPkgRow = cheddarPkg.report.items.find((i) => i.id === semCusto.id);
   const cheddarLine = semPkgRow?.ingredients.find((g) => g.name === "Cheddar");
   if (!semPkgRow || semPkgRow.ingredientCostCents !== 120 || !cheddarLine
@@ -1794,6 +1806,10 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
     packageCents: 3500, packageQuantityMilli: 1000,
     itemId: item.id, quantityMilli: 90,
   });
+  const carneCalc = carnePkg.calculation;
+  if (!carneCalc || carneCalc.effectiveUnitCostCents !== 3888.89 || carneCalc.usageCostCents !== 350 || carneCalc.servingsPerPackage !== 10) {
+    throw new Error(`calculation carne errada: ${JSON.stringify(carneCalc)}`);
+  }
   const itemPkgRow = carnePkg.report.items.find((i) => i.id === item.id);
   const carneLine = itemPkgRow?.ingredients.find((g) => g.name === "Carne");
   if (!itemPkgRow || itemPkgRow.ingredientCostCents !== 950 || !carneLine

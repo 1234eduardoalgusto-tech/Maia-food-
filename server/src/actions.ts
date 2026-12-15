@@ -3345,6 +3345,7 @@ const cmvItemShape = z.object({
   // Planilha do produto: linha de cada insumo (pacote, custo por unidade,
   // quanto entra em 1 produto e custo final da linha) para comparar.
   ingredients: z.array(z.object({
+    rawMaterialId: z.number(),
     name: z.string(), unit: z.string(), quantityMilli: z.number(),
     packageCents: z.number(), packageQuantityMilli: z.number(), yieldPercent: z.number(),
     unitCostCents: z.number(), costCents: z.number(), servingsPerPackage: z.number().nullable(),
@@ -3386,6 +3387,7 @@ async function cmvReport(db: ReturnType<Parameters<Parameters<typeof defineActio
       if (!r) return [];
       const pkgQty = Number(r.packageQuantityMilli) || 0;
       return [{
+        rawMaterialId: r.id,
         name: r.name, unit: r.unit, quantityMilli: g.quantityMilli,
         packageCents: Number(r.packageCents) || 0, packageQuantityMilli: pkgQty,
         yieldPercent: cleanYieldPercent(r.yieldPercent),
@@ -4759,6 +4761,16 @@ export const Actions = {
     }),
     response: z.object({
       rawMaterialId: z.number(), created: z.boolean(), linked: z.boolean(),
+      // Conta pronta p/ mostrar logo depois de adicionar, sem esconder:
+      // pacote (valor / quanto traz) = custo por unidade; quantidade usada
+      // x custo por unidade = custo do insumo em 1 produto.
+      calculation: z.object({
+        name: z.string(), unit: z.string(),
+        packageCents: z.number(), packageQuantityMilli: z.number(), yieldPercent: z.number(),
+        unitCostCents: z.number(), effectiveUnitCostCents: z.number(),
+        usageQuantityMilli: z.number(), usageCostCents: z.number().nullable(),
+        servingsPerPackage: z.number().nullable(), itemName: z.string().nullable(),
+      }),
       report: cmvReportShape,
     }),
     async handler(ctx, args) {
@@ -4811,8 +4823,21 @@ export const Actions = {
         linked = true;
       }
       ctx.invalidateQueries();
+      const rawCost = { costCents: unitCostCents, yieldPercent: cleanYieldPercent(args.yieldPercent), packageCents: args.packageCents, packageQuantityMilli: args.packageQuantityMilli };
       return {
         rawMaterialId: rawId, created: !existing, linked,
+        calculation: {
+          name: args.name, unit: args.unit,
+          packageCents: args.packageCents, packageQuantityMilli: args.packageQuantityMilli,
+          yieldPercent: cleanYieldPercent(args.yieldPercent),
+          unitCostCents: Math.round(rawUnitCostCents(rawCost) * 100) / 100,
+          effectiveUnitCostCents: Math.round(rawEffectiveCostCents(rawCost) * 100) / 100,
+          usageQuantityMilli: args.quantityMilli,
+          usageCostCents: args.quantityMilli > 0 ? rawIngredientCostCents(args.quantityMilli, rawCost) : null,
+          servingsPerPackage: args.packageQuantityMilli > 0 && args.quantityMilli > 0
+            ? Math.floor((args.packageQuantityMilli * (cleanYieldPercent(args.yieldPercent) / 100)) / args.quantityMilli) : null,
+          itemName: item?.name ?? null,
+        },
         report: await cmvReport(db, args.storeId, parseCmv(store.cmvJson ?? "")),
       };
     },
