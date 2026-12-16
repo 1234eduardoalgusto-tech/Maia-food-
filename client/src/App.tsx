@@ -115,7 +115,9 @@ type View =
 
 /* Equipe/permissões: o DONO tem o acesso principal e entra em todas as
    lojas dele; gerente/funcionário tem login próprio, só na loja dele, e só
-   abre o que o dono liberou. Financeiro/mensalidade nascem desligados. */
+   abre o que o dono liberou. Financeiro, relatórios, mensalidade e Pix são
+   SÓ DO DONO (Eduardo, 2026-12-16): nenhuma marcação libera para a equipe,
+   nem sessão antiga com a permissão gravada. O resto funciona normal. */
 type StaffAccess = ApiResponse<typeof api, "listStoreStaff">["staff"][number];
 type StaffPermission = StaffAccess["permissions"][number];
 type StaffRole = StaffAccess["role"];
@@ -139,8 +141,11 @@ export function staffDefaultPermissionsClient(role: StaffRole): StaffPermission[
     case "caixa": return ["caixa", "pedidos", "pdv"];
   }
 }
+export const OWNER_ONLY_PERMISSIONS: readonly StaffPermission[] = ["financeiro", "relatorios", "mensalidade"];
 export function hasStaffPermission(access: PanelAccess, permission: StaffPermission): boolean {
-  return access.kind === "dono" || access.staff.permissions.includes(permission);
+  if (access.kind === "dono") return true;
+  if (OWNER_ONLY_PERMISSIONS.includes(permission)) return false;
+  return access.staff.permissions.includes(permission);
 }
 const LS_STAFF_SESSION_KEY = "maia-food:staff-session";
 export function readStaffSession(): { staffId: number; token: string } | null {
@@ -3047,11 +3052,11 @@ export function canAccessScreen(access: PanelAccess, screen: PanelScreen): boole
     // CMV/Estoque numa janela so (Eduardo, 2026-12-15): financeiro abre os
     // paineis de custo, estoque abre a aba Estoque; dentro, cada um ve so
     // as abas que o dono liberou.
-    case "cmv": return has("financeiro") || has("estoque");
+    case "cmv": return has("estoque"); // custos do CMV são financeiro: só dono; equipe vê só a aba Estoque
     case "disparos": case "cupons": case "fidelidade": case "marketing": case "social": case "parceiros": case "meulink": return has("marketing");
-    case "relatorios": case "consultor": return has("relatorios");
-    case "contas": case "indicacoes": return has("financeiro");
-    case "mensalidade": return has("mensalidade");
+    // Financeiro/Pix só do dono: contas, indicações (Pix de comissão),
+    // relatórios/consultor e mensalidade nunca abrem para a equipe.
+    case "relatorios": case "consultor": case "contas": case "indicacoes": case "mensalidade": return false;
     case "config": case "impressoras": case "integracoes": case "fechar": case "saude": return has("configuracoes");
     case "equipe": return has("equipe");
   }
@@ -4081,7 +4086,7 @@ function StaffLoginView({ onEnter }: { onEnter: (staff: StaffAccess, token: stri
   return (
     <section className="mx-auto mt-6 max-w-xl rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
       <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Users size={26} className="text-[var(--accent)]" /> Sou da equipe — entrar</h1>
-      <p className="mt-1 text-sm text-[var(--dim)]">Gerente ou funcionário: entre com o <strong>seu</strong> e-mail ou telefone e a <strong>sua</strong> senha, cadastrados pelo dono em Equipe e permissões. Você cai só na sua loja e só abre o que o dono liberou — financeiro e mensalidade ficam com o dono, a menos que ele libere.</p>
+      <p className="mt-1 text-sm text-[var(--dim)]">Gerente ou funcionário: entre com o <strong>seu</strong> e-mail ou telefone e a <strong>sua</strong> senha, cadastrados pelo dono em Equipe e permissões. Você cai só na sua loja e só abre o que o dono liberou — financeiro, relatórios, mensalidade e Pix ficam só com o dono — não tem como liberar para a equipe.</p>
       <form className="mt-4 grid gap-3" onSubmit={(e) => { e.preventDefault(); void login(); }}>
         <div>
           <label htmlFor="staff-id" className={labelCls}>Seu e-mail ou telefone</label>
@@ -4168,12 +4173,14 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
   });
   const startEdit = (person: StaffAccess) => {
     setEditingId(person.id); setName(person.name); setEmail(person.email); setPhone(person.phone);
-    setRole(person.role); setPermissions(person.permissions); setPassword(""); setActive(person.active);
+    setRole(person.role); setPermissions(person.permissions.filter((perm) => !OWNER_ONLY_PERMISSIONS.includes(perm))); setPassword(""); setActive(person.active);
     setError(""); setOkMsg("");
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
-  const togglePermission = (perm: StaffPermission, on: boolean) =>
+  const togglePermission = (perm: StaffPermission, on: boolean) => {
+    if (OWNER_ONLY_PERMISSIONS.includes(perm)) return; // financeiro/Pix: só dono
     setPermissions((cur) => on ? [...new Set([...cur, perm])] : cur.filter((x) => x !== perm));
+  };
 
   return (
     <section className="mt-5 max-w-2xl space-y-4">
@@ -4182,7 +4189,7 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
         <ul className="mt-2 list-disc space-y-1 pl-5">
           <li><strong>Dono (acesso principal):</strong> entra com o e-mail/WhatsApp/CPF-CNPJ e a senha principal e acessa <strong>todas as suas lojas</strong> em Minhas lojas. Essa senha é só sua — não passe para gerente nem funcionário.</li>
           <li><strong>Gerente/funcionário:</strong> cada um tem <strong>login próprio</strong> (e-mail ou telefone + senha dele) e entra só <strong>nesta loja</strong>, pelo botão “Sou da equipe — entrar” na tela inicial.</li>
-          <li><strong>Permissões:</strong> você liga só o que cada um pode abrir. <strong>Financeiro, Relatórios, Mensalidade e Equipe nascem desligados</strong> — só aparecem se você marcar aqui.</li>
+          <li><strong>Permissões:</strong> você liga só o que cada um pode abrir. <strong>Financeiro, Relatórios, Mensalidade e Pix são só seus, no seu acesso principal (Minhas lojas)</strong> — gerente e funcionário não abrem essa parte de jeito nenhum, nem marcando aqui. As outras ferramentas funcionam normal para eles.</li>
           <li>Desativar, excluir ou trocar a senha derruba a sessão da pessoa na hora.</li>
         </ul>
       </div>
@@ -4228,7 +4235,7 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
                     </span>
                   )}
                 </div>
-                <p className="mt-1.5 text-xs text-[#5c6b62]">Pode abrir: {person.permissions.length ? person.permissions.map((perm) => STAFF_PERMISSION_LABELS[perm]).join(", ") : "nada ainda — ligue as permissões na edição"}.</p>
+                <p className="mt-1.5 text-xs text-[#5c6b62]">Pode abrir: {person.permissions.filter((perm) => !OWNER_ONLY_PERMISSIONS.includes(perm)).length ? person.permissions.filter((perm) => !OWNER_ONLY_PERMISSIONS.includes(perm)).map((perm) => STAFF_PERMISSION_LABELS[perm]).join(", ") : "nada ainda — ligue as permissões na edição"}. Financeiro/Pix: só o dono.</p>
               </li>
             ))}
           </ul>
@@ -4261,13 +4268,14 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
           <fieldset>
             <legend className="text-sm font-semibold">O que ele pode abrir nesta loja</legend>
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
-              {(Object.keys(STAFF_PERMISSION_LABELS) as StaffPermission[]).map((perm) => (
-                <label key={perm} className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${["financeiro", "mensalidade", "relatorios", "equipe"].includes(perm) ? "border-amber-300 bg-amber-50" : "border-[#e7e7e0] bg-white"}`}>
-                  <span className="text-sm font-semibold">{STAFF_PERMISSION_LABELS[perm]}{["financeiro", "mensalidade"].includes(perm) && <span className="block text-xs font-normal text-amber-800">Só ligue se você confiar — é dinheiro da loja.</span>}</span>
+              {(Object.keys(STAFF_PERMISSION_LABELS) as StaffPermission[]).filter((perm) => !OWNER_ONLY_PERMISSIONS.includes(perm)).map((perm) => (
+                <label key={perm} className={`flex cursor-pointer items-center justify-between gap-3 rounded-xl border px-3 py-2.5 ${perm === "equipe" ? "border-amber-300 bg-amber-50" : "border-[#e7e7e0] bg-white"}`}>
+                  <span className="text-sm font-semibold">{STAFF_PERMISSION_LABELS[perm]}</span>
                   <input type="checkbox" aria-label={`Permitir ${STAFF_PERMISSION_LABELS[perm]}`} checked={permissions.includes(perm)} onChange={(e) => togglePermission(perm, e.target.checked)} className="h-6 w-6 shrink-0 accent-teal-700" />
                 </label>
               ))}
             </div>
+            <p className="mt-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">🔒 Financeiro, Relatórios, Mensalidade e Pix (chave Pix e conectar/desconectar o Mercado Pago): só você, dono, no seu acesso principal. Não aparece aqui porque não tem como liberar para gerente nem funcionário.</p>
           </fieldset>
           <div>
             <label htmlFor="staff-new-pass" className={labelCls}>{editingId ? "Senha nova (vazio = mantém a atual)" : "Senha dele *"}</label>
@@ -4621,7 +4629,7 @@ function PainelView({
       {screen !== "inicio" && !canAccessScreen(access, screen) && (
         <div className="mt-5 rounded-2xl border-2 border-amber-300 bg-amber-50 p-5" role="status">
           <p className="font-display text-lg font-black">Esta parte não foi liberada para o seu acesso</p>
-          <p className="mt-1 text-sm text-[#5c6b62]">Você entra só na sua loja e só no que o dono liberou. Financeiro e mensalidade ficam com o dono, a menos que ele libere para você em Equipe e permissões.</p>
+          <p className="mt-1 text-sm text-[#5c6b62]">Você entra só na sua loja e só no que o dono liberou. Financeiro, relatórios, mensalidade e Pix são só do dono, no acesso principal dele — as outras ferramentas liberadas funcionam normal.</p>
           <button type="button" onClick={() => go("inicio")} className="mt-3 rounded-xl bg-[#14201b] px-4 py-2.5 font-display font-black text-white">Voltar ao Início</button>
         </div>
       )}
@@ -4646,19 +4654,19 @@ function PainelView({
       {screen === "cupons" && store && <CuponsTab key={store.id} storeId={storeId} store={store} />}
       {screen === "fidelidade" && store && <FidelidadeTab key={store.id} storeId={storeId} store={store} />}
       {screen === "marketing" && store && <MarketingTab storeId={storeId} store={store} openKey={marketingOpen} setOpenKey={setMarketingOpen} />}
-      {screen === "relatorios" && <RelatoriosTab storeId={storeId} view={relView} setView={setRelView} />}
-      {screen === "contas" && <ContasTab storeId={storeId} />}
-      {screen === "mensalidade" && store && <MensalidadeTab storeId={storeId} store={store} />}
+      {screen === "relatorios" && canAccessScreen(access, "relatorios") && <RelatoriosTab storeId={storeId} view={relView} setView={setRelView} />}
+      {screen === "contas" && canAccessScreen(access, "contas") && <ContasTab storeId={storeId} />}
+      {screen === "mensalidade" && store && canAccessScreen(access, "mensalidade") && <MensalidadeTab storeId={storeId} store={store} />}
       {screen === "config" && store && <SettingsTab key={store.id} store={store} onNavigate={go} sub={configSub} setSub={setConfigSub} access={access} />}
       {screen === "config" && !store && <p className="mt-5 text-[var(--dim)]">Carregando configurações…</p>}
       {screen === "impressoras" && store && <ImpressorasTab key={store.id} store={store} />}
       {screen === "integracoes" && store && <IntegracoesTab key={store.id} store={store} />}
-      {screen === "suporte" && store && <MaisTab storeId={storeId} store={store} only="suporte" />}
-      {screen === "treinamento" && store && <MaisTab storeId={storeId} store={store} only="treinamento" />}
-      {screen === "sugestoes" && store && <MaisTab storeId={storeId} store={store} only="sugestoes" />}
-      {screen === "parceiros" && store && <MaisTab storeId={storeId} store={store} only="parceiros" />}
-      {screen === "indicacoes" && store && <MaisTab storeId={storeId} store={store} only="indicacoes" />}
-      {screen === "consultor" && store && <ConsultorTab store={store} menu={menu.data} onNavigate={go} />}
+      {screen === "suporte" && store && <MaisTab storeId={storeId} store={store} only="suporte" access={access} />}
+      {screen === "treinamento" && store && <MaisTab storeId={storeId} store={store} only="treinamento" access={access} />}
+      {screen === "sugestoes" && store && <MaisTab storeId={storeId} store={store} only="sugestoes" access={access} />}
+      {screen === "parceiros" && store && <MaisTab storeId={storeId} store={store} only="parceiros" access={access} />}
+      {screen === "indicacoes" && store && canAccessScreen(access, "indicacoes") && <MaisTab storeId={storeId} store={store} only="indicacoes" access={access} />}
+      {screen === "consultor" && store && canAccessScreen(access, "consultor") && <ConsultorTab store={store} menu={menu.data} onNavigate={go} />}
       {screen === "fechar" && store && <FecharTab key={store.id} store={store} />}
       {screen === "perfil" && store && <PerfilTab key={store.id} store={store} onExit={onExit} onConfig={() => go("config")} />}
       {screen === "social" && store && <SocialStoreTab key={store.id} storeId={storeId} store={store} menu={menu.data} />}
@@ -8979,9 +8987,11 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
     { key: "mapamesas", label: "Mapa de Mesas", icon: <LayoutDashboard size={19} /> },
   ] as { key: ConfigSub; label: string; icon: ReactNode }[])
     .filter((i) => i.key !== "usuarios" || hasStaffPermission(access, "equipe"))
+    // Formas de Pagamento (chave Pix + Mercado Pago) é financeiro: só dono.
+    .filter((i) => i.key !== "pagamento" || access.kind === "dono")
     .map((i) => ({ ...i, label: CONFIG_SUB_TITLES[i.key] }));
   const current = items.find((i) => i.key === sub);
-  const hasFields = sub !== null && ["gerais", "tipos", "horarios", "agendamento", "descontos", "taxa", "pagamento"].includes(sub);
+  const hasFields = sub !== null && ["gerais", "tipos", "horarios", "agendamento", "descontos", "taxa", "pagamento"].includes(sub) && !(sub === "pagamento" && access.kind !== "dono");
   const navBtn = (target: PanelScreen, label: string) => onNavigate ? (
     <button type="button" onClick={() => onNavigate(target)} className={`${btnPrimary} mt-3`}>{label}</button>
   ) : null;
@@ -9068,7 +9078,13 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
           </div>
           <div><label htmlFor="set-neigh" className={labelCls}>Taxa por bairro</label><textarea id="set-neigh" {...FIELDS.updateStoreSettingsFull.neighborhoodFees} className={inputCls} rows={3} value={neighborhoodFees} onChange={(e) => setNeighborhoodFees(e.target.value)} placeholder={"Uma linha por bairro — Ex.:\nCentro — R$ 5,00\nJardim América — R$ 7,00"} /></div>
         </>)}
-        {sub === "pagamento" && (<>
+        {sub === "pagamento" && access.kind !== "dono" && (
+          <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-sm leading-relaxed" role="status">
+            <p className="font-display font-black">🔒 Formas de Pagamento e Pix são só do dono</p>
+            <p className="mt-1">Chave Pix, formas de pagamento e conectar/desconectar o Pix automático (Mercado Pago) ficam no acesso principal do dono. Gerente e funcionário não abrem esta parte — o resto das configurações liberadas funciona normal.</p>
+          </div>
+        )}
+        {sub === "pagamento" && access.kind === "dono" && (<>
           <div><label htmlFor="set-pix" className={labelCls}>Chave Pix da loja</label><input id="set-pix" {...FIELDS.updateStoreSettingsFull.pixKey} className={inputCls} value={pixKey} onChange={(e) => setPixKey(e.target.value)} placeholder="E-mail, telefone, CPF/CNPJ ou chave aleatória" /></div>
           <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no PDV e nos pedidos manuais. Cartão é na maquininha, na entrega/retirada.</p></div>
           <MercadoPagoPixSettings store={store} />
@@ -11204,11 +11220,11 @@ function SugestoesAtualizacoes({ storeId, newsGroupUrl }: { storeId: number; new
   );
 }
 
-function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only?: "suporte" | "parceiros" | "indicacoes" | "treinamento" | "sugestoes" }) {
+function MaisTab({ storeId, store, only, access = OWNER_ACCESS }: { storeId: number; store: Store; only?: "suporte" | "parceiros" | "indicacoes" | "treinamento" | "sugestoes"; access?: PanelAccess }) {
   const platform = useQuery({ queryKey: ["platform"], queryFn: () => api.getPlatformSettings({}) });
   const partners = useQuery({ queryKey: ["partners"], queryFn: () => api.listPartners({}) });
   const [refMonthSel, setRefMonthSel] = useState(() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`; });
-  const refs = useQuery({ queryKey: ["referrals", storeId, refMonthSel], queryFn: () => api.listReferrals({ storeId, month: refMonthSel }) });
+  const refs = useQuery({ queryKey: ["referrals", storeId, refMonthSel], queryFn: () => api.listReferrals({ storeId, month: refMonthSel }), enabled: access.kind === "dono" }); // comissões/Pix: só dono, nem busca p/ equipe
   const qc = useQueryClient();
   const s = platform.data?.settings ?? {};
   const [pixKey, setPixKey] = useState(""); const [bankName, setBankName] = useState(""); const [holder, setHolder] = useState(""); const [bankLoaded, setBankLoaded] = useState(false);
@@ -11267,12 +11283,12 @@ function MaisTab({ storeId, store, only }: { storeId: number; store: Store; only
           {supportWa ? <a href={`https://wa.me/${waIntlPhone(supportWa)}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name} e preciso de suporte no Maia Food.`)}`} target="_blank" rel="noreferrer" className="mt-3 flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3.5 text-lg font-bold text-white"><MessageCircle size={22} /> Abrir o WhatsApp de Suporte</a> : <p className="mt-3 text-sm text-[var(--dim)]">WhatsApp de suporte ainda não configurado pelo dono do Maia Food.</p>}
         </div>
         <div className="mt-3 rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5">
-          <p className="text-center font-display text-xl font-black">Números de WhatsApp do financeiro/comercial:</p>
+          <p className="text-center font-display text-xl font-black">{access.kind === "dono" ? "Números de WhatsApp do financeiro/comercial:" : "Número de WhatsApp comercial:"}</p>
           <div className="mt-4 space-y-4">
-            <div>
+            {access.kind === "dono" && (<div>
               <p className="text-base">Financeiro: {(s.finance_whatsapp ?? "").replace(/\D/g, "") ? fmtPhoneIntl(s.finance_whatsapp ?? "") : "ainda não configurado pelo dono"}</p>
               {(s.finance_whatsapp ?? "").replace(/\D/g, "") ? <a href={`https://wa.me/${waIntlPhone(s.finance_whatsapp ?? "")}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name}, assunto financeiro.`)}`} target="_blank" rel="noreferrer" className="mt-1.5 flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3.5 text-lg font-bold text-white"><MessageCircle size={22} /> Abrir o WhatsApp do Financeiro</a> : null}
-            </div>
+            </div>)}
             <div>
               <p className="text-base">Comercial: {(s.commercial_whatsapp ?? "").replace(/\D/g, "") ? fmtPhoneIntl(s.commercial_whatsapp ?? "") : "ainda não configurado pelo dono"}</p>
               {(s.commercial_whatsapp ?? "").replace(/\D/g, "") ? <a href={`https://wa.me/${waIntlPhone(s.commercial_whatsapp ?? "")}?text=${encodeURIComponent(`Olá! Sou da loja ${store.name}, assunto comercial.`)}`} target="_blank" rel="noreferrer" className="mt-1.5 flex items-center justify-center gap-2 rounded-xl bg-[#22c55e] px-4 py-3.5 text-lg font-bold text-white"><MessageCircle size={22} /> Abrir o WhatsApp do Comercial</a> : null}

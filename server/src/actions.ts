@@ -2260,13 +2260,20 @@ export async function requireCourier(db: Db, courierId: number, password: string
      (vale a senha de qualquer loja do mesmo dono).
    - EQUIPE: cada pessoa tem login próprio (e-mail ou telefone + senha
      dela), amarrado a UMA loja. Não troca de loja, não vê Minhas lojas e
-     só abre o que o dono liberou nas permissões. Financeiro, Relatórios,
-     Mensalidade e Equipe nascem DESLIGADOS para todo mundo da equipe. */
+     só abre o que o dono liberou nas permissões. Financeiro, Relatórios e
+     Mensalidade são SÓ DO DONO (Eduardo, 2026-12-16): não existe marcação
+     que libere para gerente/funcionário — a barreira vale mesmo para
+     cadastro antigo que já tenha essas permissões gravadas. Equipe nasce
+     desligada. O resto das ferramentas segue liberável uma a uma. */
 export const STAFF_PERMISSIONS = [
   "pedidos", "pdv", "mesas", "caixa", "cardapio", "estoque",
   "marketing", "configuracoes", "relatorios", "financeiro", "mensalidade", "equipe",
 ] as const;
 export type StaffPermission = (typeof STAFF_PERMISSIONS)[number];
+/** Parte financeira/Pix: só o dono, no acesso principal (Minhas lojas).
+    Continuam no enum por compatibilidade com cadastros antigos, mas são
+    arrancadas de qualquer lista de permissões da equipe. */
+export const OWNER_ONLY_STAFF_PERMISSIONS: readonly StaffPermission[] = ["financeiro", "relatorios", "mensalidade"];
 export const STAFF_ROLES = ["gerente", "atendente", "garcom", "cozinha", "caixa"] as const;
 export type StaffRole = (typeof STAFF_ROLES)[number];
 export const STAFF_ROLE_LABELS: Record<StaffRole, string> = {
@@ -2286,7 +2293,7 @@ export function normalizeStaffPermissions(raw: unknown, role: StaffRole): StaffP
   const list = Array.isArray(raw) ? raw : null;
   if (!list) return staffDefaultPermissions(role);
   const wanted = new Set(list.map((v) => String(v)));
-  return STAFF_PERMISSIONS.filter((perm) => wanted.has(perm));
+  return STAFF_PERMISSIONS.filter((perm) => wanted.has(perm) && !OWNER_ONLY_STAFF_PERMISSIONS.includes(perm));
 }
 export function staffPermissionsOf(row: { role: string; permissionsJson: string }): StaffPermission[] {
   const role = (STAFF_ROLES as readonly string[]).includes(row.role) ? (row.role as StaffRole) : "atendente";
@@ -2334,6 +2341,9 @@ export async function requireStaff(db: Db, staffId: number, token: string, permi
   if (!row || !(row.active ?? true)) throw new Error("Acesso da equipe não encontrado ou desativado pelo dono.");
   if (!token || !row.sessionTokenHash || !sameHash(await hashSessionToken(token), row.sessionTokenHash)) {
     throw new Error("Sessão da equipe encerrada. Entre de novo com seu e-mail e sua senha.");
+  }
+  if (permission && OWNER_ONLY_STAFF_PERMISSIONS.includes(permission)) {
+    throw new Error("Financeiro, relatórios e mensalidade são só do dono, no acesso principal dele. Gerente e funcionário não abrem esta parte.");
   }
   if (permission && !staffPermissionsOf(row).includes(permission)) {
     throw new Error("O dono não liberou esta parte para o seu acesso. Fale com o dono da loja se precisar.");
@@ -3709,7 +3719,7 @@ export const Actions = {
   }),
 
   saveStoreStaff: defineAction({
-    description: "Só o dono cadastra/edita uma pessoa da equipe da loja: nome, e-mail/telefone e senha próprios dela, função (gerente, atendente, garçom, cozinha, caixa) e permissões uma a uma. Financeiro, relatórios, mensalidade e equipe nascem desligados — só ligam se o dono marcar. Trocar a senha ou desativar encerra a sessão dela na hora.",
+    description: "Só o dono cadastra/edita uma pessoa da equipe da loja: nome, e-mail/telefone e senha próprios dela, função (gerente, atendente, garçom, cozinha, caixa) e permissões uma a uma. Financeiro, relatórios, mensalidade e Pix são só do dono e nunca liberam para a equipe; equipe nasce desligada. Trocar a senha ou desativar encerra a sessão dela na hora.",
     request: z.object({
       id: z.number().int().positive().nullable().default(null),
       storeId: z.number().int().positive(),

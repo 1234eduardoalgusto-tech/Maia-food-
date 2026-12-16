@@ -1648,9 +1648,13 @@ await check("equipe/permissoes: dono principal em todas as lojas, gerente so na 
   // Sem permissao Equipe, ele nao lista a equipe; e o acesso dele nao abre a outra loja
   if (!/não liberou/i.test(await callExpectError("listStoreStaff", { storeId: a.id, staffId: created.staff.id, staffToken: login.token }))) throw new Error("gerente sem permissao listou a equipe");
   if (!/outra loja/i.test(await callExpectError("listStoreStaff", { storeId: b.id, staffId: created.staff.id, staffToken: login.token }))) throw new Error("gerente abriu equipe da outra loja");
-  // Dono libera financeiro+mensalidade so para ele; sessao reflete na hora
-  const freed = await call("saveStoreStaff", { id: created.staff.id, storeId: a.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, phone: "43988887777", role: "gerente", permissions: [...perms, "financeiro", "mensalidade"], active: true });
-  if (!freed.staff.permissions.includes("financeiro") || !freed.staff.permissions.includes("mensalidade")) throw new Error("dono nao conseguiu liberar financeiro/mensalidade");
+  // Barreira do Eduardo (2026-12-16): financeiro/relatorios/mensalidade/Pix
+  // sao SO do dono — nem o dono marcando libera p/ gerente; o resto fica.
+  const freed = await call("saveStoreStaff", { id: created.staff.id, storeId: a.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, phone: "43988887777", role: "gerente", permissions: [...perms, "financeiro", "mensalidade", "relatorios"], active: true });
+  for (const no of ["financeiro", "mensalidade", "relatorios"]) if (freed.staff.permissions.includes(no)) throw new Error(`barreira falhou: gerente ficou com ${no}`);
+  for (const yes of ["pedidos", "pdv", "caixa", "cardapio", "estoque", "configuracoes"]) if (!freed.staff.permissions.includes(yes)) throw new Error(`outra ferramenta caiu junto: ${yes}`);
+  const resumed2 = await call("resumeStaffSession", { staffId: created.staff.id, token: login.token });
+  if (!resumed2.access || resumed2.access.permissions.some((x) => ["financeiro", "mensalidade", "relatorios"].includes(x))) throw new Error("sessao do gerente reabriu com financeiro");
   // Desativar derruba a sessao e o login; excluir some de vez
   await call("saveStoreStaff", { id: created.staff.id, storeId: a.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, phone: "43988887777", role: "gerente", permissions: freed.staff.permissions, active: false });
   const dead = await call("resumeStaffSession", { staffId: created.staff.id, token: login.token });
@@ -1659,7 +1663,7 @@ await check("equipe/permissoes: dono principal em todas as lojas, gerente so na 
   await call("deleteStoreStaff", { id: createdB.staff.id, storeId: b.id, ownerPassword: "dono1234" });
   const list = await call("listStoreStaff", { storeId: a.id, ownerPassword: "dono1234" });
   if (list.staff.length !== 0 || !list.canManage) throw new Error(`equipe apos excluir: ${JSON.stringify(list)}`);
-  return "gerente padrao sem financeiro/mensalidade, dono gerencia as 2 lojas com a senha principal";
+  return "gerente sem financeiro/relatorios/mensalidade nem marcando (so dono), outras ferramentas normais, dono gerencia as 2 lojas";
 });
 
 
