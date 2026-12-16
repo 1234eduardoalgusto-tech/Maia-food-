@@ -130,7 +130,7 @@ const OWNER_ACCESS: PanelAccess = { kind: "dono" };
 export const STAFF_PERMISSION_LABELS: Record<StaffPermission, string> = {
   pedidos: "Pedidos", pdv: "PDV (lançar pedido)", mesas: "Mesas / Comandas", caixa: "Caixa",
   cardapio: "Cardápio (editar/pausar)", estoque: "Estoque / Insumos", marketing: "Marketing e cupons",
-  configuracoes: "Configurações da loja", relatorios: "Relatórios", financeiro: "Financeiro (contas)",
+  configuracoes: "Configurações da loja", relatorios: "Relatórios gerais", financeiro: "Financeiro (contas)",
   mensalidade: "Mensalidade do MaiaFood", equipe: "Ver a equipe",
 };
 export const STAFF_ROLE_LABELS_CLIENT: Record<StaffRole, string> = {
@@ -3047,7 +3047,7 @@ export const PANEL_TITLES: Record<PanelScreen, string> = {
   cupons: "Cupons de Desconto",
   fidelidade: "Fidelidade/Cashback",
   marketing: "Marketing",
-  relatorios: "Relatórios",
+  relatorios: "Relatórios gerais",
   contas: "Contas a Pagar e Receber",
   mensalidade: "Pagamento Mensalidade",
   config: "Configurações",
@@ -3215,7 +3215,7 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
       // dentro de Minhas lojas, no espacinho do dono. A busca por
       // "equipe" acha este botão mesmo sem o nome na grade.
       { key: "minhaslojas", label: "Minhas lojas", icon: <MapPin size={22} />, bg: "#0e7490", search: "equipe gerente funcionario permissoes dono" },
-      { key: "relatorios", label: "Relatórios", icon: <TrendingUp size={22} />, bg: "#808080" },
+      { key: "relatorios", label: "Relatórios gerais", icon: <TrendingUp size={22} />, bg: "#808080" },
       { key: "consultor", label: "Consultor IA", icon: <Bot size={22} />, bg: "#14b8a6" },
       { key: "saude", label: "Saúde do Sistema", icon: <HeartPulse size={22} />, bg: "#0e7490", badge: healthOpen > 0 ? String(healthOpen) : undefined },
       { key: "contas", label: "Contas a Pagar e Receber", icon: <Calculator size={22} />, bg: "#f59e0b" },
@@ -3635,8 +3635,8 @@ function ConsultorTab({ store, menu, onNavigate }: { store: Store; menu: Menu | 
           <button type="button" onClick={() => onNavigate(t.go)} className="rounded-lg bg-[#14b8a6] px-3 py-2 text-sm font-bold text-white">{t.cta}</button>
         </div>
       ))}
-      <p className="text-xs text-[#5c6b62]">O consultor completo com conversa por IA entra num próximo módulo. Por enquanto, os relatórios completos estão na tela Relatórios.</p>
-      <button type="button" onClick={() => onNavigate("relatorios")} className={btnGhost}>Abrir Relatórios</button>
+      <p className="text-xs text-[#5c6b62]">O consultor completo com conversa por IA entra num próximo módulo. Por enquanto, os relatórios completos estão na tela Relatórios gerais.</p>
+      <button type="button" onClick={() => onNavigate("relatorios")} className={btnGhost}>Abrir Relatórios gerais</button>
     </section>
   );
 }
@@ -4221,7 +4221,7 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
         <ul className="mt-2 list-disc space-y-1 pl-5">
           <li><strong>Dono (acesso principal):</strong> entra com o e-mail/WhatsApp/CPF-CNPJ e a senha principal e acessa <strong>todas as suas lojas</strong> em Minhas lojas. Essa senha é só sua — não passe para gerente nem funcionário.</li>
           <li><strong>Gerente/funcionário:</strong> cada um tem <strong>login próprio</strong> (e-mail ou telefone + senha dele) e entra só <strong>nesta loja</strong>, pelo botão “Sou da equipe — entrar” na tela inicial.</li>
-          <li><strong>Permissões:</strong> você liga só o que cada um pode abrir. <strong>Financeiro, Relatórios, Mensalidade e Pix são só seus, no seu acesso principal (Minhas lojas)</strong> — gerente e funcionário não abrem essa parte de jeito nenhum, nem marcando aqui. As outras ferramentas funcionam normal para eles.</li>
+          <li><strong>Permissões:</strong> você liga só o que cada um pode abrir. <strong>Financeiro, Relatórios gerais, Mensalidade e Pix são só seus, no seu acesso principal (Minhas lojas)</strong> — gerente e funcionário não abrem essa parte de jeito nenhum, nem marcando aqui. As outras ferramentas funcionam normal para eles.</li>
           <li>Desativar, excluir ou trocar a senha derruba a sessão da pessoa na hora.</li>
         </ul>
         <div className="mt-3 grid gap-2 sm:grid-cols-2">
@@ -4317,7 +4317,7 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
                 </label>
               ))}
             </div>
-            <p className="mt-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">🔒 Financeiro, Relatórios, Mensalidade, Pix (chave Pix e conectar/desconectar o Mercado Pago), taxa de entrega, senha principal e apagar produto/grupo/loja: só você, dono, no seu acesso principal. Não aparece aqui porque não tem como liberar para gerente nem funcionário — ele só pausa/desliga o produto que acabou.</p>
+            <p className="mt-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">🔒 Financeiro, Relatórios gerais, Mensalidade, Pix (chave Pix e conectar/desconectar o Mercado Pago), taxa de entrega, senha principal e apagar produto/grupo/loja: só você, dono, no seu acesso principal. Não aparece aqui porque não tem como liberar para gerente nem funcionário — ele só pausa/desliga o produto que acabou.</p>
           </fieldset>
           <div>
             <label htmlFor="staff-new-pass" className={labelCls}>{editingId ? "Senha nova (vazio = mantém a atual)" : "Senha dele *"}</label>
@@ -4356,7 +4356,7 @@ function PainelView({
 }) {
   const [screen, setScreen] = useState<PanelScreen>("inicio");
   // Navegação do painel (PC e celular): histórico de telas para o botão
-  // Voltar voltar UM nível por vez, e sub-telas (Configurações, Relatórios,
+  // Voltar voltar UM nível por vez, e sub-telas (Configurações, Relatórios gerais,
   // Marketing) controladas aqui para o mesmo Voltar fechar a sub-tela antes
   // de sair da tela — sem botão Voltar duplicado dentro de cada tela.
   const [history, setHistory] = useState<PanelScreen[]>([]);
@@ -4499,11 +4499,11 @@ function PainelView({
     setScreen(prev && prev !== screen ? prev : "inicio");
   };
   const backLabel = screen === "config" && configSub ? "Voltar para Configurações"
-    : screen === "relatorios" && relView !== "menu" ? "Voltar para Relatórios"
+    : screen === "relatorios" && relView !== "menu" ? "Voltar para Relatórios gerais"
     : screen === "marketing" && marketingOpen ? "Voltar para Marketing"
     : `Voltar para ${PANEL_TITLES[history[history.length - 1] ?? "inicio"]}`;
   const screenTitle = screen === "config" && configSub ? `Configurações › ${CONFIG_SUB_TITLES[configSub]}`
-    : screen === "relatorios" && relView !== "menu" ? `Relatórios › ${RELATORIO_TITLES[relView] ?? "Relatórios"}`
+    : screen === "relatorios" && relView !== "menu" ? `Relatórios gerais › ${RELATORIO_TITLES[relView] ?? "Relatórios gerais"}`
     : screen === "equipe" && access.kind === "dono" ? "Minhas lojas › Equipe"
     : PANEL_TITLES[screen];
 
@@ -5823,7 +5823,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               <button type="button" onClick={() => onGo("caixa")} className={acaoBtn}><Wallet size={16} /> Caixa</button>
               <button type="button" onClick={() => onGo("cardapio")} className={acaoBtn}><Pencil size={16} /> Cardápio</button>
               <button type="button" onClick={() => onGo("marketing")} className={acaoBtn}><Megaphone size={16} /> Marketing</button>
-              <button type="button" onClick={() => onGo("relatorios")} className={acaoBtn}><TrendingUp size={16} /> Relatórios</button>
+              <button type="button" onClick={() => onGo("relatorios")} className={acaoBtn}><TrendingUp size={16} /> Relatórios gerais</button>
               <button type="button" aria-pressed={view === "cozinha"} onClick={() => setView(view === "cozinha" ? "quadro" : "cozinha")} className={acaoBtn}><Monitor size={16} /> {view === "cozinha" ? "Voltar ao quadro" : "Tela da Cozinha"}</button>
               <button type="button" onClick={() => onGo("config")} className={acaoBtn}><Settings size={16} /> Configurações</button>
               <button type="button" disabled={channels.isPending} onClick={() => channels.mutate({ isOpen: !store.isOpen, deliveryOpen: store.isOpen ? false : store.deliveryOpen })} className={acaoBtn}><Power size={16} /> {store.isOpen ? "Fechar loja" : "Abrir loja"}</button>
@@ -9145,7 +9145,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
         </div>)}
         {sub === "food99" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
           <p><strong>Ainda não conectado.</strong> A conexão real com a 99Food depende da conta de parceiro e das credenciais oficiais da 99 para a sua loja — sem elas, nenhuma integração fica ativa de verdade.</p>
-          <p className="mt-2 text-[var(--dim)]">Enquanto isso, pedidos que chegarem pela 99Food podem ser lançados pelo PDV do Maia Food para entrarem em Pedidos, Caixa e Relatórios.</p>
+          <p className="mt-2 text-[var(--dim)]">Enquanto isso, pedidos que chegarem pela 99Food podem ser lançados pelo PDV do Maia Food para entrarem em Pedidos, Caixa e Relatórios gerais.</p>
           {navBtn("pdv", "Abrir o PDV")}
         </div>)}
         {sub === "entregas99" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
@@ -9263,7 +9263,7 @@ function NovoPedidoTab({ storeId, menu, loading, onVerPedidos }: { storeId: numb
   const effectiveOrderType = pdvTypes.includes(orderType) ? orderType : (pdvTypes[0] ?? "mesa");
   const create = useMutation({
     mutationFn: async () => api.createManualOrder({ storeId, customerName: customerName.trim() || "Cliente balcão", customerPhone: customerPhone.trim(), address: [street, streetNumber].filter(Boolean).join(", "), notes: notes.trim(), paymentMethod, source, orderType: effectiveOrderType, scheduledAt: scheduledAt.trim(), neighborhood: neighborhood.trim(), street: street.trim(), streetNumber: streetNumber.trim(), complement: complement.trim(), email: email.trim(), birthday: birthday.trim(), setDefaultAddress, tableId: tableId ? Number(tableId) : null, couponCode: couponCode.trim(), manualDiscountCents: parseBRL(discount) ?? 0, discountPassword, includeDeliveryFee: includeFee, lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })) }),
-    onSuccess: (r) => { if (menu?.store.optionalFeatures.notifyPdvOrder) { try { if ("Notification" in window && Notification.permission === "granted") new Notification(`Novo pedido PDV #${r.orderId}`); } catch { /* notificação opcional */ } } setMsg(`Pedido #${r.orderId} criado — total ${fmt(r.totalCents)}${r.discountCents > 0 ? ` (desconto ${fmt(r.discountCents)})` : ""}. Ele já aparece em Pedidos.${isFiadoPay ? " No fiado: já entrou na lista do Fiado (Relatórios > Fiado / À Receber) com nome, telefone e valor — baixe lá quando receber." : ""}`); setCart({}); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onSuccess: (r) => { if (menu?.store.optionalFeatures.notifyPdvOrder) { try { if ("Notification" in window && Notification.permission === "granted") new Notification(`Novo pedido PDV #${r.orderId}`); } catch { /* notificação opcional */ } } setMsg(`Pedido #${r.orderId} criado — total ${fmt(r.totalCents)}${r.discountCents > 0 ? ` (desconto ${fmt(r.discountCents)})` : ""}. Ele já aparece em Pedidos.${isFiadoPay ? " No fiado: já entrou na lista do Fiado (Relatórios gerais > Fiado / À Receber) com nome, telefone e valor — baixe lá quando receber." : ""}`); setCart({}); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
     onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível criar o pedido."),
   });
   if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando cardápio…</p>;
@@ -9388,7 +9388,7 @@ function NovoPedidoTab({ storeId, menu, loading, onVerPedidos }: { storeId: numb
           <ul className="mt-2 space-y-1 text-sm">{lines.map((l) => (<li key={l.key} className="flex items-center justify-between gap-2"><span className="min-w-0"><span className="block font-semibold">{l.item.name}</span>{l.optionsText && <span className="block text-xs text-[var(--dim)]">{l.optionsText}</span>}</span><span className="flex items-center gap-1"><button type="button" aria-label={`Diminuir ${l.item.name}`} onClick={() => setLineQty(l, l.qty - 1)} className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border)]"><Minus size={14} /></button><strong>{l.qty}</strong><button type="button" aria-label={`Aumentar ${l.item.name}`} onClick={() => setLineQty(l, l.qty + 1)} className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]"><Plus size={14} /></button></span><span className="font-semibold">{fmt(l.unitPriceCents * l.qty)}</span></li>))}{lines.length === 0 && <li className="text-[var(--dim)]">Nenhum item ainda.</li>}</ul>
           <div className="mt-3 space-y-2">
             <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-source" className={labelCls}>Origem</label><select id="pdv-source" className={inputCls} value={source} onChange={(e) => setSource(e.target.value as typeof source)}><option value="balcao">Balcão</option><option value="mesa">Mesa</option><option value="telefone">Telefone</option><option value="ifood">iFood</option></select></div><div><label htmlFor="pdv-pay" className={labelCls}>Pagamento</label><select id="pdv-pay" className={inputCls} value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>{payOptions.map((o) => <option key={o}>{o}</option>)}</select></div></div>
-            {isFiadoPay && <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">Fiado: o valor deste pedido vai direto para a lista do Fiado com o nome e o telefone do cliente, para baixar depois em Relatórios &gt; Fiado / À Receber.</p>}
+            {isFiadoPay && <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">Fiado: o valor deste pedido vai direto para a lista do Fiado com o nome e o telefone do cliente, para baixar depois em Relatórios gerais &gt; Fiado / À Receber.</p>}
             {(source === "mesa" || effectiveOrderType === "mesa") && (<div><label htmlFor="pdv-table" className={labelCls}>Mesa</label><select id="pdv-table" className={inputCls} value={tableId} onChange={(e) => setTableId(e.target.value)}><option value="">Selecione…</option>{(tables.data?.tables ?? []).map((tb) => <option key={tb.id} value={tb.id}>{tb.name}</option>)}</select></div>)}
             <div className="grid grid-cols-2 gap-2">{menu.store.couponsTextEnabled && (<div><label htmlFor="pdv-coupon" className={labelCls}>Cupom</label><input id="pdv-coupon" {...FIELDS.createManualOrder.couponCode} className={inputCls} value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="Ex.: BEMVINDO10" /></div>)}{!menu.store.couponsTextEnabled && <p className="self-end pb-2 text-sm text-[var(--dim)]">Cupons de texto desligados em Cupons de Desconto.</p>}<div><label htmlFor="pdv-disc" className={labelCls}>Desconto manual (R$)</label><input id="pdv-disc" className={inputCls} value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" inputMode="decimal" /></div></div>
             {(parseBRL(discount) ?? 0) > 0 && menu.store.optionalFeatures.discountPasswordEnabled && (
@@ -9757,11 +9757,11 @@ function RelatorioAnual({ storeId }: { storeId: number }) {
   );
 }
 
-// Relatórios > Fiado / À Receber: pedido pago no Fiado entra sozinho aqui
+// Relatórios gerais > Fiado / À Receber: pedido pago no Fiado entra sozinho aqui
 // (nome, telefone e valor do pedido) e o lojista também pode lançar na mão
 // (telefone, nome e valor). Baixar quando receber — baixar o fiado do
 // pedido marca o pedido pago. Vira conta a receber categoria Fiado, então
-// aparece também em Contas a Pagar e Receber. Só o dono abre Relatórios.
+// aparece também em Contas a Pagar e Receber. Só o dono abre Relatórios gerais.
 function FiadoReport({ storeId, det }: { storeId: number; det: Awaited<ReturnType<typeof api.getReportsDetail>> }) {
   const qc = useQueryClient();
   const [name, setName] = useState("");
@@ -9880,7 +9880,7 @@ function RelatoriosTab({ storeId, view, setView }: { storeId: number; view: stri
   // TODAS as consultas ficam ANTES de qualquer retorno condicional: com os
   // hooks depois do `if (q.isPending) return`, o React chamava mais hooks na
   // renderização seguinte à chegada dos dados e derrubava o app inteiro
-  // (tela branca ao abrir Relatórios — achado na revisão botão por botão).
+  // (tela branca ao abrir Relatórios gerais — achado na revisão botão por botão).
   const [search, setSearch] = useState("");
   const q = useQuery({ queryKey: ["reports", storeId], queryFn: () => api.getReports({ storeId }) });
   const detailQ = useQuery({ queryKey: ["reports-detail", storeId], queryFn: () => api.getReportsDetail({ storeId }) });
