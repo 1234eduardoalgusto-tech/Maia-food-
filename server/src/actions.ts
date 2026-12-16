@@ -6331,6 +6331,33 @@ export const Actions = {
     },
   }),
 
+  updateDeliveryFee: defineAction({
+    description: "Salva SÓ a taxa de entrega da loja (e, se vierem, pedido mínimo, raio e taxa por bairro) — sem depender de motoboy cadastrado nem das outras configurações. Taxa maior que zero desliga a Entrega gratuita, para a taxa valer de verdade no cardápio e no pedido.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      deliveryFeeCents: z.number().int().min(0).max(100000),
+      minOrderCents: z.number().int().min(0).max(10000000).optional(),
+      deliveryRadiusKm: z.number().int().min(0).max(100).optional(),
+      neighborhoodFees: z.string().trim().max(2000).optional(),
+    }),
+    response: z.object({ ok: z.literal(true), deliveryFeeCents: z.number(), freeDeliveryTurnedOff: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; deliveryFeeCents: number; freeDeliveryTurnedOff: boolean }> {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const feat = optionalFeaturesOf(store);
+      const freeDeliveryTurnedOff = args.deliveryFeeCents > 0 && feat.freeDelivery;
+      await db.update(schema.stores).set({
+        deliveryFeeCents: args.deliveryFeeCents,
+        ...(args.minOrderCents !== undefined ? { minOrderCents: args.minOrderCents } : {}),
+        ...(args.deliveryRadiusKm !== undefined ? { deliveryRadiusKm: args.deliveryRadiusKm } : {}),
+        ...(args.neighborhoodFees !== undefined ? { neighborhoodFees: args.neighborhoodFees } : {}),
+        ...(freeDeliveryTurnedOff ? { optionalFeaturesJson: JSON.stringify({ ...feat, freeDelivery: false }) } : {}),
+      }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true, deliveryFeeCents: args.deliveryFeeCents, freeDeliveryTurnedOff };
+    },
+  }),
+
   listTables: defineAction({
     description: "Lista as mesas de uma loja.",
     request: z.object({ storeId: z.number().int().positive() }),

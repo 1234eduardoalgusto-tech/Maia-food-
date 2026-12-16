@@ -3152,7 +3152,7 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
   const doneCount = checklist.filter((c) => c.done).length;
   const allDone = doneCount === checklist.length;
 
-  type ColorBtn = { key: PanelScreen; label: string; icon: ReactNode; bg: string; text?: string; badge?: string; desktopOnly?: boolean };
+  type ColorBtn = { key: PanelScreen; label: string; icon: ReactNode; bg: string; text?: string; badge?: string; desktopOnly?: boolean; search?: string };
   const groups: { title: string; desktopTitle: string; buttons: ColorBtn[] }[] = [
     { title: "Pedidos", desktopTitle: "Pedidos", buttons: [
       { key: "pedidos", label: "Pedidos", icon: <ShoppingBag size={22} />, bg: "#25b2be", badge: store.pendingOrders > 0 ? String(store.pendingOrders) : undefined },
@@ -3174,8 +3174,10 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
       { key: "pausar", label: "Pausar Itens", icon: <PauseCircle size={22} />, bg: "#333333" },
       { key: "cmv", label: "CMV/Estoque", icon: <Calculator size={22} />, bg: "#b45309", badge: lowStockCount > 0 ? String(lowStockCount) : undefined },
       { key: "config", label: "Configurações", icon: <Settings size={22} />, bg: "#3b9eff" },
-      { key: "minhaslojas", label: "Minhas lojas", icon: <MapPin size={22} />, bg: "#0e7490" },
-      { key: "equipe", label: "Equipe", icon: <Users size={22} />, bg: "#0f766e" },
+      // Sem botão Equipe na grade (Eduardo, 2026-12-16): a equipe mora
+      // dentro de Minhas lojas, no espacinho do dono. A busca por
+      // "equipe" acha este botão mesmo sem o nome na grade.
+      { key: "minhaslojas", label: "Minhas lojas", icon: <MapPin size={22} />, bg: "#0e7490", search: "equipe gerente funcionario permissoes dono" },
       { key: "relatorios", label: "Relatórios", icon: <TrendingUp size={22} />, bg: "#808080" },
       { key: "consultor", label: "Consultor IA", icon: <Bot size={22} />, bg: "#14b8a6" },
       { key: "saude", label: "Saúde do Sistema", icon: <HeartPulse size={22} />, bg: "#0e7490", badge: healthOpen > 0 ? String(healthOpen) : undefined },
@@ -3198,7 +3200,7 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
   // botões juntos na mesma janela, na mesma ordem e cores de antes.
   // O título do grupo continua só por dentro, para a busca achar
   // "gestão"/"marketing" mesmo sem o nome na tela.
-  const visibleButtons = groups.flatMap((g) => g.buttons.filter((b) => canAccessScreen(access, b.key) && (!q || norm(b.label).includes(q) || norm(g.title).includes(q))));
+  const visibleButtons = groups.flatMap((g) => g.buttons.filter((b) => canAccessScreen(access, b.key) && (!q || norm(b.label).includes(q) || norm(g.title).includes(q) || (b.search ? norm(b.search).includes(q) : false))));
   const totalVisible = visibleButtons.length;
 
   const shareText = storeShareText(store.name, store.slug);
@@ -3920,15 +3922,22 @@ function MensalidadeBanner({ storeId, onOpen }: { storeId: number; onOpen: () =>
  * Minhas lojas (multicidade): todas as lojas do mesmo dono num lugar só —
  * achar pela busca/cidade, ver aberta/fechada, pendentes e vendas, trocar
  * de loja com um toque e criar outra loja (outra cidade) já com os dados dele.
+ * A Equipe mora aqui dentro, no espacinho do dono (Eduardo, 2026-12-16):
+ * sem botão próprio na grade, aba ao lado das lojas, escolhendo de qual
+ * loja é a equipe quando o dono tem mais de uma.
  */
-function MinhasLojasTab({ store, onSelectStore, onLoja }: {
+function MinhasLojasTab({ store, onSelectStore, onLoja, access = OWNER_ACCESS, initialTab = "lojas" }: {
   store: Store;
   onSelectStore: (id: number) => void;
   onLoja: (id: number) => void;
+  access?: PanelAccess;
+  initialTab?: "lojas" | "equipe";
 }) {
   const mine = useQuery({ queryKey: ["my-stores", store.id], queryFn: () => api.listMyStores({ storeId: store.id }) });
   const [search, setSearch] = useState("");
   const [creating, setCreating] = useState(false);
+  const [aba, setAba] = useState<"lojas" | "equipe">(initialTab);
+  const [equipeStoreId, setEquipeStoreId] = useState<number | null>(null);
   const all = mine.data?.stores ?? [store];
   const q = foldText(search.trim());
   const visible = all.filter((st) => !q || foldText(st.name).includes(q) || foldText(st.cityLabel).includes(q) || foldText(st.segment).includes(q) || foldText(st.slug).includes(q));
@@ -3940,8 +3949,43 @@ function MinhasLojasTab({ store, onSelectStore, onLoja }: {
   const totalPending = all.reduce((sum, st) => sum + st.pendingOrders, 0);
   const totalToday = all.reduce((sum, st) => sum + st.todaySalesCents, 0);
   const totalMonth = all.reduce((sum, st) => sum + st.monthSalesCents, 0);
+  const equipeStore = all.find((st) => st.id === equipeStoreId) ?? store;
   return (
     <section className="mt-5 space-y-4">
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h2 className="font-display text-xl font-black">Minhas lojas</h2>
+        <p className="mt-1 text-sm text-[#5c6b62]">O seu espaço de dono: as suas lojas e a equipe de cada uma, tudo junto aqui.</p>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          {([
+            { v: "lojas", label: "Minhas lojas" },
+            { v: "equipe", label: "Equipe" },
+          ] as const).map((a) => (
+            <button key={a.v} type="button" aria-pressed={aba === a.v} onClick={() => setAba(a.v)}
+              className={`rounded-full px-2 py-2.5 text-[13px] font-black leading-tight sm:text-sm ${aba === a.v ? "bg-[#171310] text-white" : "bg-[#f1ead9] text-[#6b6252]"}`}>
+              {a.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {aba === "equipe" ? (
+        <div className="space-y-4">
+          {all.length > 1 && (
+            <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+              <p className="font-display font-black">Equipe de qual loja?</p>
+              <p className="mt-1 text-sm text-[#5c6b62]">Cada loja tem a equipe dela. Toque na loja para ver e mexer na equipe dela — sem trocar de painel.</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {all.map((st) => (
+                  <button key={st.id} type="button" aria-pressed={equipeStore.id === st.id} onClick={() => setEquipeStoreId(st.id)}
+                    className={`rounded-full px-3 py-2 text-sm font-black ${equipeStore.id === st.id ? "bg-teal-700 text-white" : "bg-[#f1ead9] text-[#6b6252]"}`}>
+                    {st.name}{st.cityLabel ? ` — ${st.cityLabel}` : ""}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <EquipeTab key={equipeStore.id} store={equipeStore} access={access} />
+        </div>
+      ) : (<>
       <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
         <p className="font-display text-lg font-black">
           {all.length === 1 ? "Você tem 1 loja no MaiaFood" : `Você tem ${all.length} lojas no MaiaFood`}
@@ -4007,6 +4051,7 @@ function MinhasLojasTab({ store, onSelectStore, onLoja }: {
           </div>
         )}
       </div>
+      </>)}
     </section>
   );
 }
@@ -4062,7 +4107,7 @@ function StaffLoginView({ onEnter }: { onEnter: (staff: StaffAccess, token: stri
           ))}
         </div>
       )}
-      <p className="mt-3 text-xs text-[var(--dim)]">Ainda não tem acesso? Peça para o dono cadastrar você no painel dele, em Gestão → Equipe. Não use a senha principal do dono — ela é só dele, em todas as lojas.</p>
+      <p className="mt-3 text-xs text-[var(--dim)]">Ainda não tem acesso? Peça para o dono cadastrar você no painel dele, em Minhas lojas → Equipe. Não use a senha principal do dono — ela é só dele, em todas as lojas.</p>
     </section>
   );
 }
@@ -4409,6 +4454,7 @@ function PainelView({
     : `Voltar para ${PANEL_TITLES[history[history.length - 1] ?? "inicio"]}`;
   const screenTitle = screen === "config" && configSub ? `Configurações › ${CONFIG_SUB_TITLES[configSub]}`
     : screen === "relatorios" && relView !== "menu" ? `Relatórios › ${RELATORIO_TITLES[relView] ?? "Relatórios"}`
+    : screen === "equipe" && access.kind === "dono" ? "Minhas lojas › Equipe"
     : PANEL_TITLES[screen];
 
   const quickNav: { key: PanelScreen; label: string; icon: ReactNode }[] = ([
@@ -4556,7 +4602,22 @@ function PainelView({
       )}
 
       {screen === "inicio" && store && <InicioTab store={store} menu={menu.data} onNavigate={go} onLoja={onLoja} access={access} />}
-      {screen === "equipe" && store && canAccessScreen(access, "equipe") && <EquipeTab key={store.id} store={store} access={access} />}
+      {/* Equipe sem janela própria (Eduardo, 2026-12-16): o dono cai em
+          Minhas lojas já na aba Equipe; funcionário com a permissão
+          Equipe liberada continua vendo só a lista da loja dele, sem
+          entrar no espaço do dono (Minhas lojas é só do dono). */}
+      {screen === "equipe" && store && canAccessScreen(access, "equipe") && (access.kind === "dono" ? (
+        <MinhasLojasTab
+          key={`equipe-${store.id}`}
+          store={store}
+          access={access}
+          initialTab="equipe"
+          onSelectStore={(id) => { onSelectStore(id); setHistory([]); setConfigSub(null); setRelView("menu"); setMarketingOpen(null); setScreen("inicio"); }}
+          onLoja={(id) => (onLojaStore ? onLojaStore(id) : onLoja())}
+        />
+      ) : (
+        <EquipeTab key={store.id} store={store} access={access} />
+      ))}
       {screen !== "inicio" && !canAccessScreen(access, screen) && (
         <div className="mt-5 rounded-2xl border-2 border-amber-300 bg-amber-50 p-5" role="status">
           <p className="font-display text-lg font-black">Esta parte não foi liberada para o seu acesso</p>
@@ -4564,9 +4625,10 @@ function PainelView({
           <button type="button" onClick={() => go("inicio")} className="mt-3 rounded-xl bg-[#14201b] px-4 py-2.5 font-display font-black text-white">Voltar ao Início</button>
         </div>
       )}
-      {screen === "minhaslojas" && store && (
+      {screen === "minhaslojas" && store && canAccessScreen(access, "minhaslojas") && (
         <MinhasLojasTab
           store={store}
+          access={access}
           onSelectStore={(id) => { onSelectStore(id); setHistory([]); setConfigSub(null); setRelView("menu"); setMarketingOpen(null); setScreen("inicio"); }}
           onLoja={(id) => (onLojaStore ? onLojaStore(id) : onLoja())}
         />
@@ -8297,6 +8359,52 @@ function WhatsAppAutomationSettings({ store, onNavigate }: { store: Store; onNav
   );
 }
 
+/**
+ * Taxa de entrega da loja, salvando sozinha: não precisa de motoboy
+ * cadastrado (Eduardo, 2026-12-16 — tentou colocar a taxa e não
+ * conseguia). Fica no topo de Configurações > Motoboys e a mesma
+ * taxa é a de Configurações > Taxa de Entrega.
+ */
+function DeliveryFeeCard({ store }: { store: Store }) {
+  const qc = useQueryClient();
+  const [fee, setFee] = useState((store.deliveryFeeCents / 100).toFixed(2).replace(".", ","));
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const save = useMutation({
+    mutationFn: async () => {
+      const cents = parseBRL(fee);
+      if (cents === null) throw new Error("Confira o valor da taxa de entrega. Ex.: 5,00 — ou 0 para entrega grátis.");
+      return api.updateDeliveryFee({ storeId: store.id, deliveryFeeCents: cents });
+    },
+    onSuccess: (r) => {
+      setErr("");
+      setMsg(r.deliveryFeeCents > 0
+        ? `✅ Taxa de entrega salva: ${fmt(r.deliveryFeeCents)}. O cliente já vê essa taxa no cardápio${r.freeDeliveryTurnedOff ? " (a Entrega gratuita foi desligada para a taxa valer)" : ""}.`
+        : "✅ Entrega grátis salva: taxa de entrega zerada para o cliente.");
+      qc.invalidateQueries({ queryKey: ["menu", store.id] });
+      qc.invalidateQueries({ queryKey: ["stores"] });
+    },
+    onError: (e) => { setMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível salvar a taxa de entrega."); },
+  });
+  return (
+    <div className="mb-4 rounded-2xl border-2 border-emerald-200 bg-emerald-50 p-4">
+      <p className="font-display font-black">Taxa de entrega da loja</p>
+      <p className="mt-1 text-sm text-[#3f5546]">É a taxa que o <strong>cliente paga</strong> na entrega. Pode colocar <strong>mesmo sem nenhum motoboy cadastrado</strong> — motoboy cadastrado é só para despachar e ele acompanhar as entregas dele.</p>
+      <div className="mt-3 flex flex-wrap items-end gap-2">
+        <div className="min-w-36 flex-1">
+          <label htmlFor="store-delivery-fee" className={labelCls}>Taxa de entrega (R$)</label>
+          <input id="store-delivery-fee" aria-label="Taxa de entrega da loja em reais" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" />
+        </div>
+        <button type="button" disabled={save.isPending} onClick={() => { setMsg(""); setErr(""); save.mutate(); }} className={btnPrimary}>
+          {save.isPending ? "Salvando…" : "Salvar taxa de entrega"}
+        </button>
+      </div>
+      {msg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-700">{msg}</p>}
+      {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
+    </div>
+  );
+}
+
 function MotoboysSettings({ store }: { store: Store }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["couriers", store.id], queryFn: () => api.listCouriers({ storeId: store.id }) });
@@ -8338,6 +8446,7 @@ function MotoboysSettings({ store }: { store: Store }) {
   const couriers = q.data?.couriers ?? [];
   return (
     <div className="rounded-2xl border border-[var(--border)] bg-white p-4">
+      <DeliveryFeeCard store={store} />
       <p className="text-sm leading-relaxed">Cadastre os motoboys da sua loja aqui, com nome, telefone, <strong>e-mail e senha dele</strong>. Cada um entra na <strong>conta dele</strong> pelo botão <strong>“Sou motoboy — entrar”</strong> na tela inicial do MaiaFood, com o e-mail e a senha dele — e cai direto no painel dele, onde só vê as entregas despachadas para ele, nada do painel da loja. O telefone fica para você ligar ou chamar ele no WhatsApp. Para despachar, abra <strong>Pedidos</strong>, escolha o motoboy no pedido e toque em Despachar.</p>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       {okMsg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{okMsg}</p>}
@@ -8366,7 +8475,7 @@ function MotoboysSettings({ store }: { store: Store }) {
         <div><label htmlFor="courier-name" className={labelCls}>Nome do motoboy *</label><input id="courier-name" {...FIELDS.saveCourier.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carlos Entregas" /></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" {...FIELDS.saveCourier.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
-          <div><label htmlFor="courier-fee" className={labelCls}>Taxa por entrega (R$, o que você paga a ele)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
+          <div><label htmlFor="courier-fee" className={labelCls}>Quanto você paga a ele por entrega (R$, opcional)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
         </div>
         <div><label htmlFor="courier-email-field" className={labelCls}>E-mail dele *</label><input id="courier-email-field" {...FIELDS.saveCourier.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: carlos@email.com.br" autoComplete="off" /><p className="mt-1 text-xs text-[var(--dim)]">É o e-mail da conta dele: com ele e a senha abaixo, ele entra no painel dele pelo botão “Sou motoboy — entrar”.</p></div>
         <div><label htmlFor="courier-password-field" className={labelCls}>Senha dele {editingId ? "(preencha só se quiser trocar)" : "*"}</label><input id="courier-password-field" {...FIELDS.saveCourier.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /><p className="mt-1 text-xs text-[var(--dim)]">Fica guardada protegida (hash) — nem a loja vê depois de salva. Combine a senha com ele ao cadastrar.</p></div>
@@ -8821,12 +8930,19 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
   const initHours: Record<string, string> = (() => { try { return store.openingHoursJson ? JSON.parse(store.openingHoursJson) : {}; } catch { return {}; } })();
   const [weekHours, setWeekHours] = useState<Record<string, string>>(initHours);
   const [saved, setSaved] = useState(false);
+  const [savedMsg, setSavedMsg] = useState("");
   const [error, setError] = useState("");
 
   const save = useMutation({
     mutationFn: async () => {
       const feeCents = parseBRL(fee); const minCents = parseBRL(minOrder);
       if (feeCents === null || minCents === null) throw new Error("Confira os valores de taxa de entrega e pedido mínimo.");
+      // Taxa de Entrega salva sozinha (Eduardo, 2026-12-16): não depende
+      // de motoboy cadastrado nem das outras configurações da loja.
+      if (sub === "taxa") {
+        const r = await api.updateDeliveryFee({ storeId: store.id, deliveryFeeCents: feeCents, minOrderCents: minCents, deliveryRadiusKm: Number(radius) || 0, neighborhoodFees: neighborhoodFees.trim() });
+        return { ...r, taxaMsg: r.deliveryFeeCents > 0 ? `✅ Taxa de entrega salva: ${fmt(r.deliveryFeeCents)}. O cliente já vê essa taxa no cardápio${r.freeDeliveryTurnedOff ? " (a Entrega gratuita foi desligada para a taxa valer)" : ""}.` : "✅ Entrega grátis salva: taxa de entrega zerada para o cliente." };
+      }
       return api.updateStoreSettingsFull({
         storeId: store.id, name: name.trim(), description: description.trim(), segment, city: city.trim(), state, whatsapp: whatsapp.trim(), email: email.trim(), taxId: taxId.trim(), address: address.trim(), hours: hours.trim(),
         deliveryFeeCents: feeCents, minOrderCents: minCents, isOpen, pixKey: pixKey.trim(), paymentMethods: paymentMethods.trim(),
@@ -8836,7 +8952,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
         acceptsDelivery, acceptsPickup,
       });
     },
-    onSuccess: () => { setSaved(true); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onSuccess: (r) => { setSaved(true); setSavedMsg("taxaMsg" in r ? r.taxaMsg : ""); queryClient.invalidateQueries({ queryKey: ["menu", store.id] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível salvar as configurações."),
   });
 
@@ -8921,8 +9037,8 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
         </div>)}
         {sub === "usuarios" && (
           <div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
-            <p><strong>Equipe e permissões</strong> têm tela própria: dono com acesso principal em todas as lojas; gerente/funcionário com login próprio só nesta loja.</p>
-            {navBtn("equipe", "Abrir Equipe e permissões")}
+            <p><strong>Equipe e permissões</strong> ficam dentro de <strong>Minhas lojas</strong>, no espaço do dono: dono com acesso principal em todas as lojas; gerente/funcionário com login próprio só nesta loja.</p>
+            {navBtn("equipe", "Abrir Minhas lojas → Equipe")}
           </div>
         )}
         {sub === "motoboys" && <MotoboysSettings store={store} />}
@@ -8944,6 +9060,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
           {navBtn("cupons", "Abrir Cupons")}
         </>)}
         {sub === "taxa" && (<>
+          <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">A taxa de entrega é da loja: pode colocar <strong>mesmo sem nenhum motoboy cadastrado</strong>. Motoboy cadastrado é só para despachar e ele acompanhar as entregas dele. Taxa 0,00 = entrega grátis.</p>
           <div className="grid grid-cols-2 gap-3">
             <div><label htmlFor="set-fee" className={labelCls}>Taxa de entrega (R$)</label><input id="set-fee" aria-label="Taxa de entrega em reais" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} inputMode="decimal" /></div>
             <div><label htmlFor="set-min" className={labelCls}>Pedido mínimo (R$)</label><input id="set-min" aria-label="Pedido mínimo em reais" className={inputCls} value={minOrder} onChange={(e) => setMinOrder(e.target.value)} inputMode="decimal" /></div>
@@ -8989,7 +9106,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
           {navBtn("mesas", "Abrir Mesas / Comandas")}
         </div>)}
         {error && <p role="alert" className="text-sm font-semibold text-red-600">{error}</p>}
-        {saved && <p role="status" className="text-sm font-semibold text-emerald-600">Salvo.</p>}
+        {saved && <p role="status" className="text-sm font-semibold text-emerald-600">{savedMsg || "Salvo."}</p>}
         {hasFields && <button type="submit" disabled={save.isPending} className={`${btnPrimary} w-full py-3`}>{save.isPending ? "Salvando…" : `Salvar ${current?.label ?? "configurações"}`}</button>}
       </form>
     </section>

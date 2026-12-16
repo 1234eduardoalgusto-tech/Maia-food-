@@ -806,6 +806,24 @@ await check("tipos de pedido: só delivery recusa retirada (cliente, PDV) e exig
   return "só delivery: retirada recusada no cliente e no PDV, delivery ok, nenhum ligado recusado";
 });
 
+await check("taxa de entrega sem motoboy: salva sozinha e vale no pedido", async () => {
+  const indicatedId = globalThis.__indicatedId;
+  const couriers = await call("listCouriers", { storeId: indicatedId });
+  const menu0 = await call("getMenu", { storeId: indicatedId });
+  const itemId2 = menu0.categories.flatMap((c) => c.items)[0].id;
+  const originalFee = menu0.store.deliveryFeeCents;
+  const r = await call("updateDeliveryFee", { storeId: indicatedId, deliveryFeeCents: 700 });
+  if (r.deliveryFeeCents !== 700) throw new Error(`taxa salva=${r.deliveryFeeCents}`);
+  const menu = await call("getMenu", { storeId: indicatedId });
+  if (menu.store.deliveryFeeCents !== 700) throw new Error(`cardápio taxa=${menu.store.deliveryFeeCents}`);
+  const ok = await call("placeOrder", { storeId: indicatedId, orderType: "delivery", customerName: "Cliente Taxa", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
+  const list = await call("listOrders", { storeId: indicatedId, limit: 200 });
+  const saved = list.orders.find((o) => o.id === ok.orderId);
+  if (!saved || saved.deliveryFeeCents !== 700) throw new Error(`pedido taxa=${saved?.deliveryFeeCents}`);
+  await call("updateDeliveryFee", { storeId: indicatedId, deliveryFeeCents: originalFee });
+  return `taxa R$ 7,00 salva sem depender de motoboy (${couriers.couriers.length} cadastrado(s)), cardápio e pedido com a taxa, restaurada`;
+});
+
 await check("funcionalidades opcionais: salvar, senhas protegidas e efeitos reais", async () => {
   const indicatedId = globalThis.__indicatedId;
   const menu0 = await call("getMenu", { storeId: indicatedId });
