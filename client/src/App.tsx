@@ -70,7 +70,11 @@ Globe,
 Mail,
 Magnet,
 Image as ImageIcon,
-Trophy
+Trophy,
+DatabaseBackup,
+KeyRound,
+Download,
+Upload
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
 import { api, type ApiResponse } from "./api";
@@ -1763,8 +1767,10 @@ export function EnterStoreForm({ onEnter, onMotoboy, onEquipe, onCreateStore }: 
   const [searching, setSearching] = useState(false);
   const [showRecovery, setShowRecovery] = useState(false);
   const [recoveryMsg, setRecoveryMsg] = useState("");
-  const [recoveryStore, setRecoveryStore] = useState<{ id: number; name: string } | null>(null);
+  const [recoveryRef, setRecoveryRef] = useState("");
+  const [recoveryCode, setRecoveryCode] = useState("");
   const [newPassword, setNewPassword] = useState("");
+  const [newPassword2, setNewPassword2] = useState("");
   const [recoveryBusy, setRecoveryBusy] = useState(false);
   const [entregador, setEntregador] = useState(false);
   const [supportMsg, setSupportMsg] = useState("");
@@ -1801,33 +1807,32 @@ export function EnterStoreForm({ onEnter, onMotoboy, onEquipe, onCreateStore }: 
     } finally { setSearching(false); }
   };
   const startRecovery = async () => {
-    setRecoveryMsg(""); setRecoveryStore(null);
+    setRecoveryMsg("");
     const idf = identifier.trim();
-    if (idf.length < 3) { setRecoveryMsg("Digite acima o e-mail, WhatsApp ou CPF/CNPJ da loja e toque de novo em Esqueci minha senha."); return; }
+    if (idf.length < 3) { setRecoveryMsg("Digite acima o e-mail, WhatsApp ou CPF/CNPJ da loja e toque de novo."); return; }
     setRecoveryBusy(true);
     try {
       const r = await api.requestPasswordReset({ identifier: idf });
-      if (!r.found || !r.storeId) { setRecoveryMsg("Nenhuma loja encontrada com esse dado. Confira e tente de novo."); return; }
-      setRecoveryStore({ id: r.storeId, name: r.storeName });
-      const savedId = readSavedStoreId();
-      if (savedId === r.storeId) {
-        setRecoveryMsg(`Loja encontrada: ${r.storeName}. O envio de e-mail de recuperação ainda não está conectado ao Maia Food — mas esta loja está salva neste aparelho, então você pode criar uma senha nova agora, aqui embaixo.`);
-      } else {
-        setRecoveryMsg(`Loja encontrada: ${r.storeName}. O envio de e-mail de recuperação ainda não está conectado ao Maia Food, então nenhum e-mail foi enviado. Para não ficar travado: entre neste aparelho onde a loja está salva e troque a senha no Perfil, ou fale com o suporte do Maia Food.`);
-      }
+      setRecoveryRef(r.publicRef);
+      setRecoveryMsg(r.message);
     } catch {
-      setRecoveryMsg("Não foi possível buscar sua loja agora. Tente de novo.");
+      setRecoveryMsg("Não foi possível registrar o pedido agora. Tente de novo.");
     } finally { setRecoveryBusy(false); }
   };
   const resetHere = async () => {
-    if (!recoveryStore) return;
-    if (newPassword.length < 4) { setRecoveryMsg("A senha nova precisa de pelo menos 4 caracteres."); return; }
+    const idf = identifier.trim();
+    if (idf.length < 3) { setRecoveryMsg("Digite acima o e-mail, WhatsApp ou CPF/CNPJ da loja."); return; }
+    if (recoveryCode.trim().length < 4) { setRecoveryMsg("Digite o código que chegou no e-mail cadastrado ou que o suporte liberou para você."); return; }
+    if (newPassword.length < 6) { setRecoveryMsg("A senha nova precisa de pelo menos 6 caracteres."); return; }
+    if (newPassword !== newPassword2) { setRecoveryMsg("As senhas novas não são iguais."); return; }
     setRecoveryBusy(true);
     try {
-      await api.setStorePassword({ storeId: recoveryStore.id, password: newPassword, adminToken: readOwnerToken() });
-      onEnter(recoveryStore.id);
+      const r = await api.resetPasswordWithCode({ identifier: idf, code: recoveryCode.trim(), password: newPassword, publicRef: recoveryRef });
+      setPassword(newPassword);
+      setRecoveryMsg("Senha nova criada! Entrando na sua loja…");
+      if (r.stores[0]) onEnter(r.stores[0].id);
     } catch (e) {
-      setRecoveryMsg(e instanceof Error ? e.message : "Não foi possível salvar a senha nova.");
+      setRecoveryMsg(e instanceof Error ? e.message : "Não foi possível criar a senha nova.");
     } finally { setRecoveryBusy(false); }
   };
   return (
@@ -1876,18 +1881,32 @@ export function EnterStoreForm({ onEnter, onMotoboy, onEquipe, onCreateStore }: 
       </div>
       {supportMsg && <p role="status" className="text-sm font-semibold text-[var(--dim)]">{supportMsg}</p>}
       {showRecovery && (
-        <div className="grid gap-2 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-4">
-          <p className="text-sm font-semibold">Recuperar senha</p>
-          <p className="text-sm text-[var(--dim)]">Confira o e-mail, WhatsApp ou CPF/CNPJ no campo acima e toque no botão abaixo. Sem fingimento: se o envio de e-mail não estiver conectado, a gente te fala na hora.</p>
-          <button type="button" disabled={recoveryBusy} onClick={() => void startRecovery()} className={btnGhost}>{recoveryBusy ? "Buscando…" : "Buscar minha loja para recuperar"}</button>
-          {recoveryMsg && <p role="status" className="text-sm font-semibold">{recoveryMsg}</p>}
-          {recoveryStore && readSavedStoreId() === recoveryStore.id && (
-            <div className="grid gap-2">
-              <label htmlFor="rec-new-pass" className={labelCls}>Senha nova</label>
-              <PasswordField id="rec-new-pass" fieldProps={FIELDS.setStorePassword.password} value={newPassword} onChange={setNewPassword} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" />
-              <button type="button" disabled={recoveryBusy} onClick={() => void resetHere()} className={btnPrimary}>Salvar senha nova e entrar</button>
-            </div>
+        <div className="grid gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-4">
+          <p className="text-sm font-black">Recuperar senha</p>
+          <p className="text-sm text-[var(--dim)]">1) Confira o e-mail, WhatsApp ou CPF/CNPJ no campo acima e peça o código. 2) O código chega no e-mail cadastrado, se o envio automático estiver ativo; se não chegar, o suporte confere sua identidade pelo contato cadastrado e libera o código. 3) Digite o código e a senha nova aqui embaixo. O código vale 30 minutos e só uma vez.</p>
+          <button type="button" disabled={recoveryBusy} onClick={() => void startRecovery()} className={btnGhost}>{recoveryBusy ? "Registrando…" : "Pedir código de recuperação"}</button>
+          {recoveryRef && <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">Protocolo: {recoveryRef}</p>}
+          {recoveryRef && supportWa && (
+            <a href={`https://wa.me/${waIntlPhone(supportWa)}?text=${encodeURIComponent(`Olá! Esqueci minha senha do MaiaFood. Meu protocolo de recuperação é ${recoveryRef}. Pode conferir minha identidade pelo contato cadastrado e liberar meu código?`)}`} target="_blank" rel="noreferrer" className={btnGhost}>
+              <MessageCircle size={17} /> Chamar o suporte com o protocolo
+            </a>
           )}
+          {recoveryMsg && <p role="status" className="text-sm font-semibold">{recoveryMsg}</p>}
+          <div className="grid gap-2 border-t border-[var(--border)] pt-3">
+            <div>
+              <label htmlFor="rec-code" className={labelCls}>Código de recuperação</label>
+              <input id="rec-code" {...FIELDS.resetPasswordWithCode.code} className={inputCls} value={recoveryCode} onChange={(e) => setRecoveryCode(e.target.value.toUpperCase())} placeholder="Ex.: ABCD-2345" autoComplete="one-time-code" />
+            </div>
+            <div>
+              <label htmlFor="rec-new-pass" className={labelCls}>Senha nova</label>
+              <PasswordField id="rec-new-pass" fieldProps={FIELDS.resetPasswordWithCode.password} value={newPassword} onChange={setNewPassword} placeholder="Pelo menos 6 caracteres" autoComplete="new-password" />
+            </div>
+            <div>
+              <label htmlFor="rec-new-pass2" className={labelCls}>Repita a senha nova</label>
+              <PasswordField id="rec-new-pass2" value={newPassword2} onChange={setNewPassword2} placeholder="A mesma senha nova" autoComplete="new-password" />
+            </div>
+            <button type="button" disabled={recoveryBusy} onClick={() => void resetHere()} className={btnPrimary}>{recoveryBusy ? "Salvando…" : "Criar senha nova e entrar"}</button>
+          </div>
         </div>
       )}
       {onCreateStore && (
@@ -11467,6 +11486,232 @@ function MaisTab({ storeId, store, only, access = OWNER_ACCESS }: { storeId: num
 
 /* -------------------------------- Owner panel ------------------------------ */
 
+
+/* -------- Painel do dono: Esqueci a Senha + Backup -------- */
+
+const RESET_STATUS_LABEL: Record<string, string> = {
+  aguardando_suporte: "Aguardando suporte conferir",
+  pronto: "Código liberado",
+  usado: "Senha nova criada",
+  expirado: "Vencido",
+  cancelado: "Cancelado",
+};
+
+function PasswordResetOwnerSection() {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["password-resets-owner"], queryFn: () => api.listPasswordResetRequests({ adminToken: readOwnerToken() }), refetchInterval: 30_000 });
+  const [released, setReleased] = useState<Record<number, { code: string; publicRef: string; expiresAt: string }>>({});
+  const [msg, setMsg] = useState("");
+  const approve = useMutation({
+    mutationFn: async (id: number) => api.approvePasswordResetRequest({ id, adminToken: readOwnerToken() }),
+    onSuccess: (r, id) => {
+      setReleased((prev) => ({ ...prev, [id]: { code: r.code, publicRef: r.publicRef, expiresAt: r.expiresAt } }));
+      setMsg(`Código do protocolo ${r.publicRef} liberado. Envie só para o WhatsApp/e-mail cadastrado da loja. Ele vale 30 minutos e uma vez só.`);
+      qc.invalidateQueries({ queryKey: ["password-resets-owner"] });
+    },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível liberar o código."),
+  });
+  const cancel = useMutation({
+    mutationFn: async (id: number) => api.cancelPasswordResetRequest({ id, adminToken: readOwnerToken() }),
+    onSuccess: () => { setMsg("Pedido cancelado. Qualquer código dele deixou de valer."); qc.invalidateQueries({ queryKey: ["password-resets-owner"] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível cancelar."),
+  });
+  const open = (q.data?.requests ?? []).filter((r) => r.status === "aguardando_suporte" || r.status === "pronto");
+  const recent = (q.data?.requests ?? []).filter((r) => r.status !== "aguardando_suporte" && r.status !== "pronto").slice(0, 5);
+  return (
+    <section className="mt-6 rounded-2xl border-2 border-amber-400 bg-[var(--surface)] p-5">
+      <h2 className="flex items-center gap-2 font-display text-xl font-black"><KeyRound size={21} /> Esqueci a Senha — pedidos dos lojistas{open.length ? ` (${open.length} aberto${open.length === 1 ? "" : "s"})` : ""}</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">
+        {q.data?.emailConfigured
+          ? "E-mail automático ativo: o código vai sozinho para o e-mail cadastrado da loja. Aqui você acompanha e pode liberar outro código se precisar."
+          : "E-mail automático ainda não configurado no servidor: o lojista pede na tela de entrada, chama o suporte com o protocolo e você confere se ele está falando do WhatsApp/e-mail CADASTRADO da loja antes de liberar o código. Nunca libere só porque a pessoa sabe o nome, e-mail ou CPF da loja."}
+      </p>
+      {msg && <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">{msg}</p>}
+      {q.isLoading && <p className="mt-3 text-sm text-[var(--dim)]">Carregando pedidos…</p>}
+      {!q.isLoading && open.length === 0 && <p className="mt-3 text-sm font-semibold text-emerald-700">Nenhum pedido aberto agora.</p>}
+      <ul className="mt-3 space-y-3">
+        {open.map((r) => (
+          <li key={r.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-4 text-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <p><strong className="font-display">{r.storeNames.join(", ") || "Loja"}</strong> · Protocolo <strong>{r.publicRef}</strong></p>
+              <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-black text-amber-900">{RESET_STATUS_LABEL[r.status] ?? r.status}</span>
+            </div>
+            <p className="mt-1 text-[var(--dim)]">Pedido em {new Date(r.createdAt).toLocaleString("pt-BR")} · dado informado: {r.identifierMasked} · vence {new Date(r.expiresAt).toLocaleString("pt-BR")}</p>
+            <div className="mt-2 grid gap-1">
+              {r.contacts.map((c) => (
+                <p key={`${c.name}-${c.email}-${c.whatsapp}`} className="rounded-xl bg-[var(--surface)] px-3 py-2">
+                  <strong>{c.name}</strong> — confira identidade por estes contatos cadastrados:
+                  <span className="block text-[var(--dim)]">E-mail: {c.email || "sem e-mail"} · WhatsApp: {c.whatsapp || "sem WhatsApp"}</span>
+                </p>
+              ))}
+            </div>
+            {released[r.id] && (
+              <p className="mt-3 rounded-xl bg-emerald-600 px-4 py-3 text-center font-display text-2xl font-black tracking-widest text-white">
+                {released[r.id]!.code}
+                <span className="block text-xs font-bold tracking-normal">Envie este código só ao contato cadastrado. Vale até {new Date(released[r.id]!.expiresAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}.</span>
+              </p>
+            )}
+            <div className="mt-3 flex flex-wrap gap-2">
+              <button type="button" disabled={approve.isPending} onClick={() => approve.mutate(r.id)} className={btnPrimary}>{r.status === "pronto" ? "Liberar código novo" : "Conferi a identidade — liberar código"}</button>
+              {r.contacts[0]?.whatsapp && released[r.id] && (
+                <a href={`https://wa.me/${waIntlPhone(r.contacts[0].whatsapp)}?text=${encodeURIComponent(`Olá! Seu código MaiaFood para criar a senha nova é ${released[r.id]!.code}. Protocolo ${r.publicRef}. Ele vale 30 minutos e só uma vez: volte à tela de entrada, toque em Esqueci a Senha, digite o código e a senha nova.`)}`} target="_blank" rel="noreferrer" className={btnGhost}>
+                  <MessageCircle size={17} /> Enviar código no WhatsApp cadastrado
+                </a>
+              )}
+              <button type="button" disabled={cancel.isPending} onClick={() => cancel.mutate(r.id)} className={btnGhost}>Cancelar pedido</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {recent.length > 0 && (
+        <details className="mt-3 text-sm text-[var(--dim)]">
+          <summary className="cursor-pointer font-bold">Pedidos recentes encerrados</summary>
+          <ul className="mt-2 space-y-1">
+            {recent.map((r) => <li key={r.id}>{r.publicRef} · {r.storeNames.join(", ")} · {RESET_STATUS_LABEL[r.status] ?? r.status} · {new Date(r.createdAt).toLocaleString("pt-BR")}</li>)}
+          </ul>
+        </details>
+      )}
+    </section>
+  );
+}
+
+type BackupInfo = {
+  id: string; createdAt: string; kind: string; sizeBytes: number; dbSizeBytes: number;
+  blobFiles: number; blobBytes: number; sha256: string;
+};
+type BackupStatus = {
+  ok: boolean; enabled: boolean; intervalHours: number; retention: number;
+  lastBackupAt: string | null; nextBackupAt: string | null; backups: BackupInfo[];
+  totalSizeBytes: number; restoring: boolean;
+};
+
+async function backupApi(path: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  headers.set("x-maia-owner-token", readOwnerToken());
+  const res = await fetch(path, { ...init, headers });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({} as { error?: string }));
+    throw new Error(body.error || `Backup respondeu HTTP ${res.status}.`);
+  }
+  return res;
+}
+function fmtBytes(bytes: number): string {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  const i = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${(bytes / 1024 ** i).toFixed(i ? 1 : 0).replace(".", ",")} ${units[i]}`;
+}
+
+function BackupOwnerSection() {
+  const qc = useQueryClient();
+  const q = useQuery({
+    queryKey: ["owner-backups"],
+    queryFn: async () => (await (await backupApi("/admin/backups")).json()) as BackupStatus,
+    refetchInterval: 60_000,
+  });
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState("");
+  const [confirmRestore, setConfirmRestore] = useState("");
+  const [importFile, setImportFile] = useState<File | null>(null);
+  const refresh = () => qc.invalidateQueries({ queryKey: ["owner-backups"] });
+  const create = async () => {
+    setBusy("create"); setMsg("");
+    try {
+      const r = await (await backupApi("/admin/backups", { method: "POST" })).json();
+      setMsg(`Backup criado agora: ${r.backup.id} (${fmtBytes(r.backup.sizeBytes)}).`);
+      refresh();
+    } catch (e) { setMsg(e instanceof Error ? e.message : "Não foi possível criar o backup."); }
+    finally { setBusy(""); }
+  };
+  const download = async (backup: BackupInfo) => {
+    setBusy(`download-${backup.id}`); setMsg("");
+    try {
+      const res = await backupApi(`/admin/backups/${encodeURIComponent(backup.id)}/export`);
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url; a.download = `maiafood-backup-${backup.id}.tar.gz`; a.click();
+      URL.revokeObjectURL(url);
+      setMsg("Exportação baixada. Guarde esse arquivo fora do servidor (seu computador/Drive): ele contém o banco e as fotos das lojas.");
+    } catch (e) { setMsg(e instanceof Error ? e.message : "Não foi possível exportar."); }
+    finally { setBusy(""); }
+  };
+  const restore = async (backup: BackupInfo) => {
+    if (confirmRestore !== backup.id) { setConfirmRestore(backup.id); setMsg(`Para restaurar ${backup.id}, toque de novo em “Confirmar restauração”. Antes de trocar, o sistema cria um backup de segurança do estado atual.`); return; }
+    setBusy(`restore-${backup.id}`); setMsg("");
+    try {
+      const r = await (await backupApi(`/admin/backups/${encodeURIComponent(backup.id)}/restore`, { method: "POST" })).json();
+      setMsg(`Restauração concluída para ${r.restored.id}. Backup de segurança do estado anterior: ${r.safetyBackup.id}. Recarregue a página para ver os dados restaurados.`);
+      setConfirmRestore("");
+      refresh();
+      qc.invalidateQueries();
+    } catch (e) { setMsg(e instanceof Error ? e.message : "Não foi possível restaurar."); }
+    finally { setBusy(""); }
+  };
+  const importAndRestore = async () => {
+    if (!importFile) { setMsg("Escolha o arquivo .tar.gz exportado do MaiaFood."); return; }
+    if (confirmRestore !== "import") { setConfirmRestore("import"); setMsg("Confira o arquivo escolhido e toque de novo em “Confirmar importação e restauração”. Antes de trocar, o sistema cria um backup de segurança do estado atual."); return; }
+    setBusy("import"); setMsg("");
+    try {
+      const form = new FormData();
+      form.append("backup", importFile);
+      const r = await (await backupApi("/admin/backups/import-restore", { method: "POST", body: form })).json();
+      setMsg(`Arquivo importado e restaurado (${r.restored.id}). Backup de segurança do estado anterior: ${r.safetyBackup.id}. Recarregue a página.`);
+      setImportFile(null); setConfirmRestore("");
+      refresh();
+      qc.invalidateQueries();
+    } catch (e) { setMsg(e instanceof Error ? e.message : "Não foi possível importar/restaurar."); }
+    finally { setBusy(""); }
+  };
+  return (
+    <section className="mt-6 rounded-2xl border-2 border-emerald-500 bg-[var(--surface)] p-5">
+      <h2 className="flex items-center gap-2 font-display text-xl font-black"><DatabaseBackup size={22} /> Backup, restauração e exportação</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">Cópia automática do banco e das fotos no volume do servidor, sem custo novo. Exportar baixa um arquivo completo para guardar fora do servidor. Restaurar troca os dados atuais pelo backup escolhido — por isso o sistema cria antes um backup de segurança do estado atual.</p>
+      {q.isLoading && <p className="mt-3 text-sm text-[var(--dim)]">Conferindo backups…</p>}
+      {q.isError && <p role="alert" className="mt-3 rounded-xl bg-amber-100 px-3 py-2 text-sm font-bold text-amber-900">Backup do servidor de produção não respondeu aqui. Ele funciona no site publicado (maiafood.com.br), onde ficam o banco e o volume.</p>}
+      {q.data && (
+        <>
+          <div className="mt-3 grid gap-3 sm:grid-cols-4">
+            <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{q.data.enabled ? "Automático ligado" : "Automático desligado"}</p><p className="text-xs font-semibold text-[var(--dim)]">a cada {q.data.intervalHours}h · guarda {q.data.retention}</p></div>
+            <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{q.data.lastBackupAt ? new Date(q.data.lastBackupAt).toLocaleString("pt-BR") : "Nenhum ainda"}</p><p className="text-xs font-semibold text-[var(--dim)]">último backup</p></div>
+            <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{q.data.nextBackupAt ? new Date(q.data.nextBackupAt).toLocaleString("pt-BR") : "—"}</p><p className="text-xs font-semibold text-[var(--dim)]">próximo automático</p></div>
+            <div className="rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display text-lg font-black">{fmtBytes(q.data.totalSizeBytes)}</p><p className="text-xs font-semibold text-[var(--dim)]">{q.data.backups.length} backup(s) guardado(s)</p></div>
+          </div>
+          <button type="button" disabled={Boolean(busy)} onClick={() => void create()} className={`${btnPrimary} mt-3`}>{busy === "create" ? "Criando backup…" : "Criar backup agora"}</button>
+          <ul className="mt-4 space-y-2">
+            {q.data.backups.map((backup) => (
+              <li key={backup.id} className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--border)] bg-[var(--surface-alt)] p-3 text-sm">
+                <div>
+                  <p className="font-display font-black">{new Date(backup.createdAt).toLocaleString("pt-BR")} <span className="ml-1 rounded-full bg-[var(--surface)] px-2 py-0.5 text-xs font-black">{backup.kind === "automatico" ? "automático" : backup.kind === "seguranca" ? "segurança pré-restauração" : backup.kind === "importado" ? "importado" : "manual"}</span></p>
+                  <p className="text-[var(--dim)]">{backup.id} · {fmtBytes(backup.sizeBytes)} · banco {fmtBytes(backup.dbSizeBytes)} · {backup.blobFiles} foto(s)/arquivo(s)</p>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={Boolean(busy)} onClick={() => void download(backup)} className={btnGhost}><Download size={16} /> {busy === `download-${backup.id}` ? "Baixando…" : "Exportar"}</button>
+                  <button type="button" disabled={Boolean(busy)} onClick={() => void restore(backup)} className={confirmRestore === backup.id ? "inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 font-semibold text-white" : btnGhost}>
+                    {busy === `restore-${backup.id}` ? "Restaurando…" : confirmRestore === backup.id ? "Confirmar restauração" : "Restaurar"}
+                  </button>
+                </div>
+              </li>
+            ))}
+            {q.data.backups.length === 0 && <li className="text-sm text-[var(--dim)]">Nenhum backup guardado ainda. Toque em “Criar backup agora”.</li>}
+          </ul>
+          <div className="mt-4 rounded-2xl border border-dashed border-[var(--border)] p-4">
+            <p className="font-display font-black">Importar arquivo exportado e restaurar</p>
+            <p className="mt-1 text-sm text-[var(--dim)]">Use um arquivo <strong>.tar.gz</strong> exportado daqui. O sistema confere o conteúdo e a integridade do banco antes de trocar qualquer dado.</p>
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <input type="file" accept=".gz,.tgz,application/gzip" aria-label="Arquivo de backup exportado" className="max-w-full text-sm" onChange={(e) => { setImportFile(e.target.files?.[0] ?? null); setConfirmRestore(""); }} />
+              <button type="button" disabled={Boolean(busy) || !importFile} onClick={() => void importAndRestore()} className={confirmRestore === "import" ? "inline-flex items-center gap-2 rounded-xl bg-red-600 px-4 py-2.5 font-semibold text-white disabled:opacity-50" : btnGhost}>
+                <Upload size={16} /> {busy === "import" ? "Importando…" : confirmRestore === "import" ? "Confirmar importação e restauração" : "Importar e restaurar"}
+              </button>
+            </div>
+          </div>
+        </>
+      )}
+      {msg && <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-bold text-emerald-800">{msg}</p>}
+    </section>
+  );
+}
+
 function PlatformAdmin() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["platform-owner"], queryFn: () => api.getPlatformSettings({ adminToken: readOwnerToken() }) });
@@ -13141,6 +13386,10 @@ function DonoPanel({
           {!loading && stores.length === 0 && <p className="text-[var(--dim)]">Nenhuma loja cadastrada ainda.</p>}
         </div>
       </section>
+
+      <PasswordResetOwnerSection />
+
+      <BackupOwnerSection />
 
       <SaudeGeralSection />
 

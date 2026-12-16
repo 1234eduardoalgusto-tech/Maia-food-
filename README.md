@@ -92,3 +92,21 @@ enviadas (`blobs/`) **não estão neste pacote**. Na hora de subir:
   como o Eduardo já decidiu.
 
 Ver o passo a passo de deploy em `DEPLOY.md`.
+
+
+## Backup e Esqueci a Senha (16/12/2026)
+
+- **Backup automático:** a cada 24h (configurável), o servidor guarda em
+  `$DATA_DIR/backups` uma cópia consistente do SQLite (`VACUUM INTO`) junto
+  das fotos, mantendo os 14 mais recentes. Não há custo novo: usa o mesmo
+  volume. No **Painel do dono > Backup, restauração e exportação** dá para
+  criar agora, exportar `.tar.gz` para guardar fora do servidor, importar um
+  arquivo exportado e restaurar. Antes de restaurar, o sistema valida a
+  integridade e cria um backup de segurança do estado atual.
+- **Esqueci a Senha:** o lojista pede o código na tela de entrada e recebe um
+  protocolo. O código é temporário (30 min), de uso único, com limite de
+  tentativas e guardado só como hash. Se `SMTP_*` estiver configurado com uma
+  caixa de e-mail já existente, o código vai sozinho ao e-mail cadastrado.
+  Sem SMTP, o pedido aparece no Painel do dono: o suporte confere a identidade
+  pelo WhatsApp/e-mail cadastrado e libera o código para enviar ao lojista.
+  Saber o e-mail/WhatsApp/CPF da loja, sozinho, nunca troca a senha.

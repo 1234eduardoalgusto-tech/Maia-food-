@@ -2004,6 +2004,190 @@ export async function verifyPassword(password: string, stored: string): Promise<
   for (let i = 0; i < calc.length; i++) diff |= calc.charCodeAt(i) ^ hashHex.charCodeAt(i);
   return diff === 0;
 }
+
+/* -------- Esqueci a Senha do lojista (2026-12-16) --------
+   Seguro sem custo novo: o pedido gera um protocolo e um código temporário
+   guardado só como hash (uso único, 30 min, máx. 5 tentativas). Se houver
+   SMTP configurado no servidor (SMTP_HOST/PORT/USER/PASS/FROM — pode ser a
+   caixa de e-mail que o dono já tem, sem serviço novo), o código vai sozinho
+   para o e-mail CADASTRADO da loja. Sem SMTP, nada é fingido: o pedido fica
+   no Painel do dono e o suporte confere a identidade pelo WhatsApp/e-mail
+   cadastrado antes de liberar o código para enviar ao lojista. Saber o
+   e-mail/WhatsApp/CPF da loja, sozinho, nunca troca a senha. */
+export const PASSWORD_RESET_CODE_MINUTES = 30;
+export const PASSWORD_RESET_MAX_ATTEMPTS = 5;
+
+function resetIdentifierKey(raw: string): string {
+  const value = raw.trim().toLowerCase();
+  if (value.includes("@")) return `email:${value}`;
+  const digits = value.replace(/\D/g, "");
+  const noCountry = digits.startsWith("55") && digits.length > 11 ? digits.slice(2) : digits;
+  return `digits:${noCountry}`;
+}
+async function resetIdentifierHash(raw: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`maia-food-reset:${resetIdentifierKey(raw)}`));
+  return toHex(new Uint8Array(digest));
+}
+function maskResetIdentifier(raw: string): string {
+  const value = raw.trim();
+  if (value.includes("@")) {
+    const [name = "", domain = ""] = value.toLowerCase().split("@");
+    return `${name.slice(0, 2)}•••@${domain}`;
+  }
+  const digits = value.replace(/\D/g, "");
+  return digits.length > 4 ? `•••${digits.slice(-4)}` : "•••";
+}
+function findStoresForPasswordReset<T extends { email: string; whatsapp: string; taxId: string }>(rows: T[], raw: string): T[] {
+  const value = raw.trim();
+  const email = value.toLowerCase();
+  const digits = value.replace(/\D/g, "");
+  const noCountry = digits.startsWith("55") && digits.length > 11 ? digits.slice(2) : digits;
+  if (value.includes("@")) return rows.filter((store) => (store.email ?? "").trim().toLowerCase() === email);
+  // 11 dígitos pode ser CPF ou WhatsApp: se bate CPF/CNPJ de alguma loja,
+  // vale só esse vínculo; não mistura com WhatsApp igual de outra loja.
+  if (digits.length === 11 || digits.length === 14) {
+    const byTaxId = rows.filter((store) => (store.taxId ?? "").replace(/\D/g, "") === digits);
+    if (byTaxId.length > 0) return byTaxId;
+  }
+  if (digits.length >= 10) {
+    return rows.filter((store) => {
+      const wa = (store.whatsapp ?? "").replace(/\D/g, "");
+      const waNoCountry = wa.startsWith("55") && wa.length > 11 ? wa.slice(2) : wa;
+      return wa === digits || waNoCountry === noCountry;
+    });
+  }
+  return [];
+}
+function newPasswordResetRef(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
+  return `MF-${[...bytes].map((b) => alphabet[b % alphabet.length]).join("")}`;
+}
+function newPasswordResetCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = crypto.getRandomValues(new Uint8Array(8));
+  const raw = [...bytes].map((b) => alphabet[b % alphabet.length]).join("");
+  return `${raw.slice(0, 4)}-${raw.slice(4)}`;
+}
+function normalizePasswordResetCode(raw: string): string {
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+function smtpConfigured(): boolean {
+  return Boolean(envVar("SMTP_HOST") && (envVar("SMTP_FROM") || envVar("SMTP_USER")));
+}
+function emailAddressOnly(raw: string): string {
+  const match = raw.match(/<([^>]+)>/);
+  return (match?.[1] ?? raw).trim();
+}
+
+/** Envio SMTP simples (sem pacote novo): TLS direto (465) ou STARTTLS (587). */
+async function sendSmtpMail(to: string, subject: string, text: string): Promise<void> {
+  const host = envVar("SMTP_HOST");
+  const port = Number(envVar("SMTP_PORT") || "587");
+  const user = envVar("SMTP_USER");
+  const pass = envVar("SMTP_PASS") || envVar("SMTP_PASSWORD");
+  const fromRaw = envVar("SMTP_FROM") || user;
+  const from = emailAddressOnly(fromRaw);
+  const emailOk = (value: string) => /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(value);
+  if (!host || !emailOk(from) || !emailOk(to) || /[\r\n]/.test(fromRaw)) throw new Error("SMTP não configurado ou e-mail inválido.");
+  const secure = ["1", "true", "sim"].includes(envVar("SMTP_SECURE").toLowerCase()) || port === 465;
+  const allowPlain = ["1", "true", "sim"].includes(envVar("SMTP_ALLOW_PLAIN").toLowerCase());
+  const net: any = await import("node:net");
+  const tls: any = await import("node:tls");
+
+  let socket: any;
+  let buffer = "";
+  const waiters: { resolve: (v: { code: number; text: string }) => void; reject: (e: Error) => void }[] = [];
+  const responses: { code: number; text: string }[] = [];
+  const failAll = (e: Error) => { while (waiters.length) waiters.shift()!.reject(e); };
+  const onData = (chunk: any) => {
+    buffer += Buffer.from(chunk).toString("utf8");
+    for (;;) {
+      const lines = buffer.split(/\r?\n/);
+      let consumed = 0;
+      let complete: { code: number; text: string } | null = null;
+      for (let i = 0; i < lines.length - 1; i++) {
+        const line = lines[i]!;
+        consumed += line.length + (buffer[consumed + line.length] === "\r" ? 2 : 1);
+        const m = /^(\d{3})([ -])(.*)$/.exec(line);
+        if (m && m[2] === " ") { complete = { code: Number(m[1]), text: lines.slice(0, i + 1).join("\n") }; break; }
+        if (!m) break;
+      }
+      if (!complete) break;
+      buffer = buffer.slice(consumed);
+      const waiter = waiters.shift();
+      if (waiter) waiter.resolve(complete); else responses.push(complete);
+    }
+  };
+  const attach = (s: any) => {
+    socket = s;
+    socket.setEncoding?.("utf8");
+    socket.setTimeout?.(15000, () => socket.destroy?.(new Error("Tempo esgotado no envio de e-mail.")));
+    socket.on("data", onData);
+    socket.on("error", failAll);
+  };
+  const readResponse = async (expected: number[]) => {
+    const response = responses.shift() ?? await new Promise<{ code: number; text: string }>((resolve, reject) => waiters.push({ resolve, reject }));
+    if (!expected.includes(response.code)) throw new Error(`Servidor de e-mail recusou a etapa (${response.code}).`);
+    return response;
+  };
+  const command = async (line: string, expected: number[]) => {
+    socket.write(`${line}\r\n`);
+    return readResponse(expected);
+  };
+  const connectPlain = () => new Promise<void>((resolve, reject) => {
+    const s = net.connect({ host, port }, () => resolve());
+    s.once("error", reject);
+    attach(s);
+  });
+  const connectTls = (existing?: any) => new Promise<void>((resolve, reject) => {
+    const s = tls.connect({ host, port, servername: host, socket: existing }, () => resolve());
+    s.once("error", reject);
+    attach(s);
+  });
+
+  try {
+    if (secure) await connectTls(); else await connectPlain();
+    await readResponse([220]);
+    let ehlo = await command("EHLO maiafood.com.br", [250]);
+    if (!secure && /STARTTLS/i.test(ehlo.text)) {
+      await command("STARTTLS", [220]);
+      socket.removeAllListeners?.("data");
+      socket.removeAllListeners?.("error");
+      await connectTls(socket);
+      ehlo = await command("EHLO maiafood.com.br", [250]);
+    } else if (!secure && !allowPlain) {
+      throw new Error("Servidor de e-mail sem STARTTLS; envio recusado por segurança.");
+    }
+    if (user) {
+      await command("AUTH LOGIN", [334]);
+      await command(Buffer.from(user).toString("base64"), [334]);
+      await command(Buffer.from(pass).toString("base64"), [235]);
+    }
+    await command(`MAIL FROM:<${from}>`, [250]);
+    await command(`RCPT TO:<${to}>`, [250, 251]);
+    await command("DATA", [354]);
+    const body = Buffer.from(text, "utf8").toString("base64").replace(/(.{76})/g, "$1\r\n");
+    socket.write([
+      `From: ${fromRaw.includes("<") ? fromRaw : `MaiaFood <${from}>`}`,
+      `To: <${to}>`,
+      `Subject: ${subject}`,
+      "MIME-Version: 1.0",
+      'Content-Type: text/plain; charset="utf-8"',
+      "Content-Transfer-Encoding: base64",
+      "",
+      body,
+      ".",
+      "",
+    ].join("\r\n"));
+    await readResponse([250]);
+    await command("QUIT", [221]).catch(() => undefined);
+  } finally {
+    try { socket?.end?.(); } catch { /* já fechado */ }
+    try { socket?.destroy?.(); } catch { /* já fechado */ }
+  }
+}
+
 export async function auditLog(db: Db, action: string, detail: string) {
   await db.insert(schema.adminAudit).values({ action, detail }).catch(() => undefined);
 }
@@ -5501,17 +5685,250 @@ export const Actions = {
   }),
 
   requestPasswordReset: defineAction({
-    description: "Recuperação de senha: localiza a loja pelo identificador e informa honestamente que o envio de e-mail de recuperação ainda não está conectado ao Maia Food.",
+    description: "Esqueci a Senha do lojista: registra o pedido com protocolo e responde sempre do mesmo jeito (não revela se a loja existe). Com SMTP configurado, envia código temporário de uso único para o e-mail cadastrado; sem SMTP, o pedido fica aguardando o suporte/dono conferir a identidade pelo contato cadastrado e liberar o código no Painel do dono. Saber o identificador nunca troca a senha sozinho.",
     request: z.object({ identifier: z.string().trim().min(3).max(120) }),
-    response: z.object({ found: z.boolean(), storeId: z.number().nullable(), storeName: z.string(), emailDelivery: z.literal("nao_conectado") }),
-    async handler(ctx, args) {
+    response: z.object({ ok: z.literal(true), publicRef: z.string(), message: z.string() }),
+    async handler(ctx, args): Promise<{ ok: true; publicRef: string; message: string }> {
       const db = ctx.db<typeof schema>();
-      const raw = args.identifier.trim();
-      const emailNorm = raw.toLowerCase();
-      const digits = raw.replace(/\D/g, "");
-      const rows = await db.select().from(schema.stores);
-      const found = rows.find((s) => (raw.includes("@") && (s.email ?? "").trim().toLowerCase() === emailNorm) || (digits.length >= 10 && (s.whatsapp ?? "").replace(/\D/g, "") === digits) || ((digits.length === 11 || digits.length === 14) && (s.taxId ?? "").replace(/\D/g, "") === digits));
-      return { found: Boolean(found), storeId: found ? found.id : null, storeName: found ? found.name : "", emailDelivery: "nao_conectado" as const };
+      const now = new Date();
+      const message = "Se os dados conferem, o pedido foi registrado. Se o e-mail automático estiver ativo, o código chega no e-mail cadastrado da loja. Se não chegar, fale com o suporte do MaiaFood informando o protocolo abaixo — o suporte confere sua identidade pelo contato cadastrado antes de liberar o código.";
+      const identifierHash = await resetIdentifierHash(args.identifier);
+      const rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const matches = findStoresForPasswordReset(rows, args.identifier);
+      if (matches.length === 0) return { ok: true, publicRef: newPasswordResetRef(), message };
+
+      const recent = (await db.select().from(schema.passwordResetRequests)
+        .where(eq(schema.passwordResetRequests.identifierHash, identifierHash))
+        .orderBy(desc(schema.passwordResetRequests.id))).slice(0, 10);
+      const active = recent.find((r) => (r.status === "aguardando_suporte" || r.status === "pronto") && r.expiresAt.getTime() > now.getTime());
+      if (active) return { ok: true, publicRef: active.publicRef, message };
+      const lastHour = recent.filter((r) => now.getTime() - r.createdAt.getTime() < 60 * 60 * 1000).length;
+      if (lastHour >= 3) return { ok: true, publicRef: recent[0]?.publicRef ?? newPasswordResetRef(), message };
+
+      // Pedidos antigos do mesmo login não ficam valendo junto do novo.
+      for (const old of recent.filter((r) => r.status === "aguardando_suporte" || r.status === "pronto")) {
+        await db.update(schema.passwordResetRequests)
+          .set({ status: "cancelado", codeHash: "", updatedAt: now })
+          .where(eq(schema.passwordResetRequests.id, old.id));
+      }
+
+      let publicRef = newPasswordResetRef();
+      for (let i = 0; i < 5; i++) {
+        const [exists] = await db.select({ id: schema.passwordResetRequests.id }).from(schema.passwordResetRequests)
+          .where(eq(schema.passwordResetRequests.publicRef, publicRef));
+        if (!exists) break;
+        publicRef = newPasswordResetRef();
+      }
+      const email = matches.map((store) => (store.email ?? "").trim().toLowerCase())
+        .find((value) => /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(value)) ?? "";
+      const canEmail = smtpConfigured() && Boolean(email);
+      const code = canEmail ? newPasswordResetCode() : "";
+      const [request] = await db.insert(schema.passwordResetRequests).values({
+        publicRef,
+        storeIdsJson: JSON.stringify(matches.map((store) => store.id)),
+        identifierHash,
+        identifierMasked: maskResetIdentifier(args.identifier),
+        channel: canEmail ? "email" : "suporte",
+        status: canEmail ? "pronto" : "aguardando_suporte",
+        codeHash: code ? await hashPassword(normalizePasswordResetCode(code)) : "",
+        attempts: 0,
+        expiresAt: new Date(now.getTime() + (canEmail ? PASSWORD_RESET_CODE_MINUTES : 24 * 60) * 60 * 1000),
+        approvedAt: canEmail ? now : null,
+        createdAt: now,
+        updatedAt: now,
+      }).returning();
+
+      if (canEmail && request) {
+        try {
+          await sendSmtpMail(
+            email,
+            "MaiaFood - codigo para criar senha nova",
+            `Ola! Recebemos um pedido para criar uma senha nova da sua loja no MaiaFood.\n\nCodigo: ${code}\nProtocolo: ${publicRef}\n\nO codigo vale por ${PASSWORD_RESET_CODE_MINUTES} minutos e so pode ser usado uma vez. Volte ao MaiaFood, toque em Esqueci a Senha e digite o codigo com a senha nova.\n\nSe nao foi voce, ignore este e-mail: sua senha continua a mesma.`,
+          );
+          await auditLog(db, "senha_recuperacao_email", `Pedido ${publicRef} enviado ao e-mail cadastrado de ${matches[0]!.name}.`);
+        } catch {
+          // Falha de envio não vira código solto: volta para o suporte liberar.
+          await db.update(schema.passwordResetRequests).set({
+            channel: "suporte", status: "aguardando_suporte", codeHash: "", approvedAt: null,
+            expiresAt: new Date(now.getTime() + 24 * 60 * 60 * 1000), updatedAt: new Date(),
+          }).where(eq(schema.passwordResetRequests.id, request.id));
+          await auditLog(db, "senha_recuperacao_email_falhou", `Pedido ${publicRef} ficou aguardando o suporte (envio de e-mail falhou).`);
+        }
+      } else {
+        await auditLog(db, "senha_recuperacao_pedido", `Pedido ${publicRef} aguardando conferencia do suporte para ${matches[0]!.name}.`);
+      }
+      ctx.invalidateQueries();
+      return { ok: true, publicRef, message };
+    },
+  }),
+
+  resetPasswordWithCode: defineAction({
+    description: "Cria a senha nova do lojista com o código temporário da recuperação: código de uso único, validade de 30 minutos depois de liberado, máximo de 5 tentativas. Ao trocar, encerra as sessões salvas da loja nos aparelhos e cancela os outros pedidos do mesmo login.",
+    request: z.object({
+      identifier: z.string().trim().min(3).max(120),
+      code: z.string().trim().min(4).max(20),
+      password: z.string().min(6, "A senha nova precisa de pelo menos 6 caracteres.").max(72),
+      publicRef: z.string().trim().max(20).default(""),
+    }),
+    response: z.object({ ok: z.literal(true), stores: z.array(z.object({ id: z.number(), name: z.string() })) }),
+    async handler(ctx, args): Promise<{ ok: true; stores: { id: number; name: string }[] }> {
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const allStores = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
+      const matches = findStoresForPasswordReset(allStores, args.identifier);
+      const matchIds = new Set(matches.map((store) => store.id));
+      const candidates = (await db.select().from(schema.passwordResetRequests)
+        .orderBy(desc(schema.passwordResetRequests.id))).slice(0, 100)
+        .filter((r) => r.status === "pronto" && (!args.publicRef || r.publicRef === args.publicRef.toUpperCase()))
+        .filter((r) => {
+          try { return (JSON.parse(r.storeIdsJson) as number[]).some((id) => matchIds.has(id)); }
+          catch { return false; }
+        });
+      const request = candidates[0];
+      if (!request || !request.codeHash) throw new Error("Código não encontrado ou ainda não liberado. Confira o protocolo com o suporte ou peça um código novo.");
+      if (request.expiresAt.getTime() <= now.getTime()) {
+        await db.update(schema.passwordResetRequests).set({ status: "expirado", codeHash: "", updatedAt: now })
+          .where(eq(schema.passwordResetRequests.id, request.id));
+        throw new Error("Esse código venceu. Toque em Esqueci a Senha e peça um código novo.");
+      }
+      if (request.attempts >= PASSWORD_RESET_MAX_ATTEMPTS) {
+        await db.update(schema.passwordResetRequests).set({ status: "cancelado", codeHash: "", updatedAt: now })
+          .where(eq(schema.passwordResetRequests.id, request.id));
+        throw new Error("Muitas tentativas com código errado. Peça um código novo ao suporte.");
+      }
+      const codeOk = await verifyPassword(normalizePasswordResetCode(args.code), request.codeHash);
+      if (!codeOk) {
+        const attempts = request.attempts + 1;
+        await db.update(schema.passwordResetRequests).set({
+          attempts,
+          status: attempts >= PASSWORD_RESET_MAX_ATTEMPTS ? "cancelado" : "pronto",
+          codeHash: attempts >= PASSWORD_RESET_MAX_ATTEMPTS ? "" : request.codeHash,
+          updatedAt: now,
+        }).where(eq(schema.passwordResetRequests.id, request.id));
+        throw new Error(attempts >= PASSWORD_RESET_MAX_ATTEMPTS
+          ? "Muitas tentativas com código errado. Peça um código novo ao suporte."
+          : "Código não confere. Confira os caracteres e tente de novo.");
+      }
+
+      let storeIds: number[] = [];
+      try { storeIds = JSON.parse(request.storeIdsJson) as number[]; } catch { storeIds = []; }
+      const stores = allStores.filter((store) => storeIds.includes(store.id));
+      if (stores.length === 0) throw new Error("Loja do pedido não encontrada. Fale com o suporte.");
+      const passwordHash = await hashPassword(args.password);
+      for (const store of stores) {
+        await db.update(schema.stores).set({ passwordHash }).where(eq(schema.stores.id, store.id));
+      }
+      await db.update(schema.passwordResetRequests).set({ status: "usado", codeHash: "", usedAt: now, updatedAt: now })
+        .where(eq(schema.passwordResetRequests.id, request.id));
+      const others = await db.select().from(schema.passwordResetRequests)
+        .where(eq(schema.passwordResetRequests.identifierHash, request.identifierHash));
+      for (const other of others.filter((r) => r.id !== request.id && (r.status === "aguardando_suporte" || r.status === "pronto"))) {
+        await db.update(schema.passwordResetRequests).set({ status: "cancelado", codeHash: "", updatedAt: now })
+          .where(eq(schema.passwordResetRequests.id, other.id));
+      }
+      // Senha nova encerra sessão salva antiga: quem tinha o painel aberto
+      // num aparelho perdido não continua dentro depois da recuperação.
+      const sessions = await db.select().from(schema.deviceSessions);
+      for (const session of sessions.filter((row) => row.storeId && storeIds.includes(row.storeId))) {
+        await db.update(schema.deviceSessions).set({ storeId: null, storeTokenHash: "", updatedAt: now })
+          .where(eq(schema.deviceSessions.id, session.id));
+      }
+      const viewerRows = await db.select().from(schema.viewerSessions);
+      for (const row of viewerRows.filter((item) => item.storeId && storeIds.includes(item.storeId))) {
+        await db.update(schema.viewerSessions).set({ storeId: null, updatedAt: now })
+          .where(eq(schema.viewerSessions.id, row.id));
+      }
+      await auditLog(db, "senha_recuperacao_usada", `Pedido ${request.publicRef} usado; senha nova criada para ${stores.map((store) => store.name).join(", ")}.`);
+      ctx.invalidateQueries();
+      return { ok: true, stores: stores.map((store) => ({ id: store.id, name: store.name })) };
+    },
+  }),
+
+  listPasswordResetRequests: defineAction({
+    description: "Painel do dono: pedidos de Esqueci a Senha aguardando conferência do suporte, com loja e contatos cadastrados para conferir a identidade antes de liberar o código. Código nenhum aparece na lista.",
+    request: z.object({ adminToken: z.string().max(300).default("") }),
+    response: z.object({
+      emailConfigured: z.boolean(),
+      requests: z.array(z.object({
+        id: z.number(), publicRef: z.string(), status: z.string(), channel: z.string(),
+        identifierMasked: z.string(), storeNames: z.array(z.string()),
+        contacts: z.array(z.object({ name: z.string(), email: z.string(), whatsapp: z.string() })),
+        createdAt: z.string(), expiresAt: z.string(),
+      })),
+    }),
+    async handler(ctx, args) {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      const now = new Date();
+      const rows = (await db.select().from(schema.passwordResetRequests)
+        .orderBy(desc(schema.passwordResetRequests.id))).slice(0, 50);
+      for (const row of rows.filter((r) => (r.status === "aguardando_suporte" || r.status === "pronto") && r.expiresAt.getTime() <= now.getTime())) {
+        await db.update(schema.passwordResetRequests).set({ status: "expirado", codeHash: "", updatedAt: now })
+          .where(eq(schema.passwordResetRequests.id, row.id));
+        row.status = "expirado";
+      }
+      const stores = await db.select().from(schema.stores);
+      const byId = new Map(stores.map((store) => [store.id, store]));
+      return {
+        emailConfigured: smtpConfigured(),
+        requests: rows.map((row) => {
+          let ids: number[] = [];
+          try { ids = JSON.parse(row.storeIdsJson) as number[]; } catch { ids = []; }
+          const matched = ids.map((id) => byId.get(id)).filter(Boolean) as typeof stores;
+          return {
+            id: row.id, publicRef: row.publicRef, status: row.status, channel: row.channel,
+            identifierMasked: row.identifierMasked,
+            storeNames: matched.map((store) => store.name),
+            contacts: matched.map((store) => ({ name: store.name, email: store.email, whatsapp: store.whatsapp })),
+            createdAt: row.createdAt.toISOString(), expiresAt: row.expiresAt.toISOString(),
+          };
+        }),
+      };
+    },
+  }),
+
+  approvePasswordResetRequest: defineAction({
+    description: "Painel do dono/suporte: depois de conferir a identidade pelo e-mail ou WhatsApp CADASTRADO da loja, libera um código temporário de uso único (30 minutos) para enviar ao lojista. O código aparece uma vez só nesta resposta; no servidor fica só o hash.",
+    request: z.object({ id: z.number().int().positive(), adminToken: z.string().max(300).default("") }),
+    response: z.object({ ok: z.literal(true), publicRef: z.string(), code: z.string(), expiresAt: z.string(), storeNames: z.array(z.string()) }),
+    async handler(ctx, args): Promise<{ ok: true; publicRef: string; code: string; expiresAt: string; storeNames: string[] }> {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      const [request] = await db.select().from(schema.passwordResetRequests)
+        .where(eq(schema.passwordResetRequests.id, args.id));
+      if (!request) throw new Error("Pedido de recuperação não encontrado.");
+      if (request.status === "usado" || request.status === "cancelado") throw new Error("Esse pedido já foi encerrado. Peça para o lojista tocar em Esqueci a Senha de novo.");
+      const now = new Date();
+      const code = newPasswordResetCode();
+      const expiresAt = new Date(now.getTime() + PASSWORD_RESET_CODE_MINUTES * 60 * 1000);
+      await db.update(schema.passwordResetRequests).set({
+        channel: "suporte", status: "pronto", codeHash: await hashPassword(normalizePasswordResetCode(code)),
+        attempts: 0, approvedAt: now, expiresAt, updatedAt: now,
+      }).where(eq(schema.passwordResetRequests.id, request.id));
+      let ids: number[] = [];
+      try { ids = JSON.parse(request.storeIdsJson) as number[]; } catch { ids = []; }
+      const stores = (await db.select().from(schema.stores)).filter((store) => ids.includes(store.id));
+      await auditLog(db, "senha_recuperacao_liberada", `Pedido ${request.publicRef} liberado pelo suporte para ${stores.map((store) => store.name).join(", ")}.`);
+      ctx.invalidateQueries();
+      return { ok: true, publicRef: request.publicRef, code, expiresAt: expiresAt.toISOString(), storeNames: stores.map((store) => store.name) };
+    },
+  }),
+
+  cancelPasswordResetRequest: defineAction({
+    description: "Painel do dono/suporte: cancela um pedido de recuperação de senha (ex.: identidade não conferiu). Código liberado deixa de valer na hora.",
+    request: z.object({ id: z.number().int().positive(), adminToken: z.string().max(300).default("") }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      await requireOwner(args.adminToken);
+      const db = ctx.db<typeof schema>();
+      const [request] = await db.select().from(schema.passwordResetRequests)
+        .where(eq(schema.passwordResetRequests.id, args.id));
+      if (!request) throw new Error("Pedido de recuperação não encontrado.");
+      await db.update(schema.passwordResetRequests).set({ status: "cancelado", codeHash: "", updatedAt: new Date() })
+        .where(eq(schema.passwordResetRequests.id, request.id));
+      await auditLog(db, "senha_recuperacao_cancelada", `Pedido ${request.publicRef} cancelado pelo suporte.`);
+      ctx.invalidateQueries();
+      return { ok: true };
     },
   }),
 

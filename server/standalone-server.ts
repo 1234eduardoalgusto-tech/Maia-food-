@@ -48,12 +48,20 @@
 //   botão "Conectar Mercado Pago" (OAuth) e recebe direto nela. A
 //   Redirect URL cadastrada na aplicação é
 //   https://maiafood.com.br/oauth/mercadopago/callback.
+//   SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/SMTP_FROM (opcional) — caixa de
+//   e-mail já existente para enviar o código do "Esqueci a Senha" sozinho.
+//   Sem SMTP, o pedido fica no Painel do dono para o suporte liberar.
+//   BACKUP_DIR (default $DATA_DIR/backups), BACKUP_INTERVAL_HOURS (24),
+//   BACKUP_RETENTION (14), BACKUP_ENABLED=0 desliga o automático. Backup é
+//   cópia consistente do SQLite (VACUUM INTO) + fotos, no mesmo volume, sem
+//   custo novo; exportar pelo Painel do dono guarda cópia fora do servidor.
 
 import { createClient } from "@libsql/client";
 import { drizzle } from "drizzle-orm/libsql";
 import { migrate } from "drizzle-orm/libsql/migrator";
-import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { InferenceSchemaError } from "@hatch/space-sdk";
@@ -248,10 +256,367 @@ function buildCtx(invocationId: string, db: any): any {
 // --------------------------------------------------------------- server ---
 await mkdir(DATA_DIR, { recursive: true });
 await mkdir(BLOB_DIR, { recursive: true });
-const client = createClient({ url: `file:${DB_PATH}` });
-const db = drizzle(client, { schema });
-await migrate(db, { migrationsFolder: join(ROOT, "drizzle") });
+let client: any;
+let db: any;
+async function openDatabase() {
+  client = createClient({ url: `file:${DB_PATH}` });
+  db = drizzle(client, { schema });
+  await migrate(db, { migrationsFolder: join(ROOT, "drizzle") });
+}
+await openDatabase();
 console.log(`[maia-food] database ready: ${DB_PATH}`);
+
+// ---------------------------------------------------------------- backup --
+// Backup automático/restauração/exportação (2026-12-16), sem custo novo:
+// snapshot consistente do SQLite com VACUUM INTO + cópia das fotos (blobs),
+// guardado no mesmo volume persistente. O Painel do dono lista, cria,
+// exporta (.tar.gz p/ guardar fora do servidor), importa e restaura.
+// Restaurar exige a sessão do dono, valida integridade antes, cria backup
+// de segurança do estado atual e só então troca banco+fotos, com rollback
+// automático se a reabertura/migração falhar.
+const BACKUP_DIR = resolve(process.env.BACKUP_DIR ?? join(DATA_DIR, "backups"));
+const BACKUP_ENABLED = !["0", "false", "nao", "não"].includes(String(process.env.BACKUP_ENABLED ?? "1").toLowerCase());
+const BACKUP_INTERVAL_HOURS = Math.max(1, Math.min(168, Number(process.env.BACKUP_INTERVAL_HOURS ?? "24") || 24));
+const BACKUP_RETENTION = Math.max(1, Math.min(60, Number(process.env.BACKUP_RETENTION ?? "14") || 14));
+const BACKUP_IMPORT_MAX_BYTES = Math.max(1, Number(process.env.BACKUP_IMPORT_MAX_MB ?? "512") || 512) * 1024 * 1024;
+let backupRunning: Promise<any> | null = null;
+let restoringBackup = false;
+let activeDataRequests = 0;
+let lastBackupAtCache: string | null = null;
+
+type BackupManifest = {
+  format: "maiafood-backup-v1";
+  id: string;
+  createdAt: string;
+  kind: string;
+  dbSizeBytes: number;
+  dbSha256: string;
+  blobFiles: number;
+  blobBytes: number;
+  sizeBytes: number;
+};
+
+function ownerPasswordForBackup(): string {
+  return String(process.env.MAIA_OWNER_PASSWORD ?? process.env.OWNER_PASSWORD ?? process.env.ADMIN_PASSWORD ?? "").trim();
+}
+async function isOwnerRequest(req: Request): Promise<boolean> {
+  const password = ownerPasswordForBackup();
+  if (!password) return false;
+  const token = req.headers.get("x-maia-owner-token") ?? (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
+  const parts = token.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") return false;
+  const exp = Number(parts[1]);
+  if (!Number.isFinite(exp) || exp < Date.now()) return false;
+  const expected = createHmac("sha256", password).update(`maia-owner:v1:${exp}`).digest("hex");
+  const given = parts[2] ?? "";
+  return given.length === expected.length && timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+}
+function backupIdNow(): string {
+  const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\..+$/, "").replace("T", "-");
+  return `${stamp}-${randomBytes(3).toString("hex")}`;
+}
+function safeBackupId(raw: string): string {
+  if (!/^[A-Za-z0-9][A-Za-z0-9_-]{5,80}$/.test(raw)) throw new Error("Backup não encontrado.");
+  return raw;
+}
+async function walkFiles(dir: string, prefix = ""): Promise<{ rel: string; path: string; size: number; mtimeMs: number }[]> {
+  const out: { rel: string; path: string; size: number; mtimeMs: number }[] = [];
+  let entries: any[] = [];
+  try { entries = await readdir(dir, { withFileTypes: true }); } catch { return out; }
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) out.push(...(await walkFiles(full, rel)));
+    else if (entry.isFile()) {
+      const info = await stat(full);
+      out.push({ rel, path: full, size: info.size, mtimeMs: info.mtimeMs });
+    }
+  }
+  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+async function sha256File(path: string): Promise<string> {
+  return createHash("sha256").update(await readFile(path)).digest("hex");
+}
+async function readBackupManifest(dir: string): Promise<BackupManifest | null> {
+  try {
+    const manifest = JSON.parse(await readFile(join(dir, "manifest.json"), "utf8"));
+    if (manifest?.format !== "maiafood-backup-v1" || !manifest.id || !manifest.createdAt) return null;
+    return manifest as BackupManifest;
+  } catch { return null; }
+}
+async function listBackups(): Promise<(BackupManifest & { dir: string })[]> {
+  await mkdir(BACKUP_DIR, { recursive: true });
+  const entries = await readdir(BACKUP_DIR, { withFileTypes: true }).catch(() => []);
+  const backups: (BackupManifest & { dir: string })[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) continue;
+    const dir = join(BACKUP_DIR, entry.name);
+    const manifest = await readBackupManifest(dir);
+    if (manifest) backups.push({ ...manifest, id: entry.name, dir });
+  }
+  backups.sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  lastBackupAtCache = backups[0]?.createdAt ?? null;
+  return backups;
+}
+function publicBackup(manifest: BackupManifest) {
+  return {
+    id: manifest.id, createdAt: manifest.createdAt, kind: manifest.kind,
+    sizeBytes: manifest.sizeBytes, dbSizeBytes: manifest.dbSizeBytes,
+    blobFiles: manifest.blobFiles, blobBytes: manifest.blobBytes, sha256: manifest.dbSha256,
+  };
+}
+async function pruneBackups() {
+  const backups = await listBackups();
+  for (const old of backups.slice(BACKUP_RETENTION)) {
+    await rm(old.dir, { recursive: true, force: true });
+  }
+}
+async function createBackup(kind = "manual", options: { prune?: boolean } = {}): Promise<BackupManifest> {
+  if (backupRunning) return backupRunning;
+  backupRunning = (async () => {
+    await mkdir(BACKUP_DIR, { recursive: true });
+    await mkdir(BLOB_DIR, { recursive: true });
+    const id = backupIdNow();
+    const tmpDir = join(BACKUP_DIR, `.tmp-${id}`);
+    const finalDir = join(BACKUP_DIR, id);
+    await rm(tmpDir, { recursive: true, force: true });
+    await mkdir(join(tmpDir, "blobs"), { recursive: true });
+    try {
+      await cp(BLOB_DIR, join(tmpDir, "blobs"), { recursive: true, force: true });
+      const snapshotDb = join(tmpDir, "app.db");
+      await client.execute(`VACUUM INTO '${snapshotDb.replace(/'/g, "''")}'`);
+      await cp(BLOB_DIR, join(tmpDir, "blobs"), { recursive: true, force: true });
+      const dbInfo = await stat(snapshotDb);
+      const blobFiles = await walkFiles(join(tmpDir, "blobs"));
+      const blobBytes = blobFiles.reduce((sum, file) => sum + file.size, 0);
+      const manifest: BackupManifest = {
+        format: "maiafood-backup-v1",
+        id,
+        createdAt: new Date().toISOString(),
+        kind,
+        dbSizeBytes: dbInfo.size,
+        dbSha256: await sha256File(snapshotDb),
+        blobFiles: blobFiles.length,
+        blobBytes,
+        sizeBytes: dbInfo.size + blobBytes,
+      };
+      await writeFile(join(tmpDir, "manifest.json"), JSON.stringify(manifest, null, 2));
+      await rename(tmpDir, finalDir);
+      lastBackupAtCache = manifest.createdAt;
+      if (options.prune !== false) await pruneBackups();
+      console.log(`[maia-food] backup ${kind} criado: ${id} (${manifest.sizeBytes} bytes)`);
+      return manifest;
+    } catch (error) {
+      await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
+  })();
+  try { return await backupRunning; }
+  finally { backupRunning = null; }
+}
+async function validateBackupDir(dir: string): Promise<BackupManifest> {
+  const manifest = await readBackupManifest(dir);
+  if (!manifest) throw new Error("Arquivo de backup inválido: manifesto do MaiaFood não encontrado.");
+  const dbPath = join(dir, "app.db");
+  const info = await stat(dbPath).catch(() => null);
+  if (!info?.isFile() || info.size === 0) throw new Error("Arquivo de backup inválido: banco app.db não encontrado.");
+  if (manifest.dbSha256 && (await sha256File(dbPath)) !== manifest.dbSha256) {
+    throw new Error("Arquivo de backup corrompido: a conferência do banco não bateu.");
+  }
+  const checkClient = createClient({ url: `file:${dbPath}` });
+  try {
+    const integrity = await checkClient.execute("PRAGMA integrity_check");
+    const value = String((integrity.rows[0] as any)?.integrity_check ?? Object.values(integrity.rows[0] ?? {})[0] ?? "");
+    if (value.toLowerCase() !== "ok") throw new Error("Arquivo de backup corrompido: o banco não passou na conferência de integridade.");
+    const tables = await checkClient.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='stores'");
+    if (tables.rows.length === 0) throw new Error("Arquivo de backup inválido: não é um banco do MaiaFood.");
+  } finally {
+    try { checkClient.close(); } catch { /* já fechado */ }
+  }
+  return manifest;
+}
+async function movePath(from: string, to: string) {
+  try { await rename(from, to); }
+  catch {
+    await cp(from, to, { recursive: true, force: true });
+    await rm(from, { recursive: true, force: true });
+  }
+}
+async function restoreBackupDir(sourceDir: string): Promise<{ restored: BackupManifest; safetyBackup: BackupManifest }> {
+  if (restoringBackup) throw new Error("Já existe uma restauração em andamento.");
+  const restored = await validateBackupDir(sourceDir);
+  restoringBackup = true;
+  const rollbackDir = join(DATA_DIR, `.restore-rollback-${Date.now()}`);
+  let swapped = false;
+  try {
+    const deadline = Date.now() + 30_000;
+    while (activeDataRequests > 0 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
+    if (activeDataRequests > 0) throw new Error("Sistema ocupado com pedidos em andamento. Tente restaurar de novo em alguns segundos.");
+    const safetyBackup = await createBackup("seguranca", { prune: false });
+    await mkdir(rollbackDir, { recursive: true });
+    try { client.close(); } catch { /* já fechado */ }
+    client = null; db = null;
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const current = `${DB_PATH}${suffix}`;
+      if (await stat(current).catch(() => null)) await movePath(current, join(rollbackDir, `app.db${suffix}`));
+    }
+    if (await stat(BLOB_DIR).catch(() => null)) await movePath(BLOB_DIR, join(rollbackDir, "blobs"));
+    swapped = true;
+    await cp(join(sourceDir, "app.db"), DB_PATH, { force: true });
+    await mkdir(BLOB_DIR, { recursive: true });
+    const sourceBlobs = join(sourceDir, "blobs");
+    if (await stat(sourceBlobs).catch(() => null)) await cp(sourceBlobs, BLOB_DIR, { recursive: true, force: true });
+    await openDatabase();
+    const stores = await client.execute("SELECT COUNT(*) AS total FROM stores");
+    if (!stores.rows.length) throw new Error("Banco restaurado não respondeu.");
+    await rm(rollbackDir, { recursive: true, force: true });
+    console.log(`[maia-food] backup restaurado: ${restored.id}; seguranca: ${safetyBackup.id}`);
+    return { restored, safetyBackup };
+  } catch (error) {
+    if (swapped) {
+      try { client?.close?.(); } catch { /* já fechado */ }
+      client = null; db = null;
+      await rm(DB_PATH, { force: true }).catch(() => undefined);
+      await rm(`${DB_PATH}-wal`, { force: true }).catch(() => undefined);
+      await rm(`${DB_PATH}-shm`, { force: true }).catch(() => undefined);
+      await rm(BLOB_DIR, { recursive: true, force: true }).catch(() => undefined);
+      for (const suffix of ["", "-wal", "-shm"]) {
+        const saved = join(rollbackDir, `app.db${suffix}`);
+        if (await stat(saved).catch(() => null)) await movePath(saved, `${DB_PATH}${suffix}`);
+      }
+      if (await stat(join(rollbackDir, "blobs")).catch(() => null)) await movePath(join(rollbackDir, "blobs"), BLOB_DIR);
+      await mkdir(BLOB_DIR, { recursive: true });
+      await openDatabase();
+    } else if (!client) {
+      await openDatabase();
+    }
+    throw error;
+  } finally {
+    restoringBackup = false;
+    await rm(rollbackDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+function tarHeader(name: string, size: number, mtimeMs: number, type = "0"): Buffer {
+  let prefix = "";
+  let shortName = name;
+  if (Buffer.byteLength(name) > 100) {
+    const cut = name.lastIndexOf("/", name.length - 100);
+    if (cut <= 0 || Buffer.byteLength(name.slice(0, cut)) > 155) throw new Error(`Nome de arquivo longo demais para exportar: ${name}`);
+    prefix = name.slice(0, cut);
+    shortName = name.slice(cut + 1);
+  }
+  const header = Buffer.alloc(512, 0);
+  const write = (value: string, offset: number, length: number) => header.write(value, offset, length, "utf8");
+  const octal = (value: number, offset: number, length: number) => write(`${Math.floor(value).toString(8).padStart(length - 1, "0")}\0`, offset, length);
+  write(shortName, 0, 100);
+  octal(0o644, 100, 8); octal(0, 108, 8); octal(0, 116, 8);
+  octal(size, 124, 12); octal(mtimeMs / 1000, 136, 12);
+  header.fill(0x20, 148, 156);
+  write(type, 156, 1);
+  write("ustar\0", 257, 6); write("00", 263, 2);
+  if (prefix) write(prefix, 345, 155);
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8);
+  return header;
+}
+async function exportBackupTarGz(dir: string): Promise<Buffer> {
+  const files = [
+    { rel: "manifest.json", path: join(dir, "manifest.json") },
+    { rel: "app.db", path: join(dir, "app.db") },
+    ...(await walkFiles(join(dir, "blobs"))).map((file) => ({ rel: `blobs/${file.rel}`, path: file.path })),
+  ];
+  const chunks: Buffer[] = [];
+  for (const file of files) {
+    const data = await readFile(file.path);
+    const info = await stat(file.path);
+    chunks.push(tarHeader(file.rel, data.length, info.mtimeMs), data);
+    const padding = (512 - (data.length % 512)) % 512;
+    if (padding) chunks.push(Buffer.alloc(padding, 0));
+  }
+  chunks.push(Buffer.alloc(1024, 0));
+  return gzipSync(Buffer.concat(chunks), { level: 6 });
+}
+async function importBackupTarGz(bytes: Buffer): Promise<{ dir: string; manifest: BackupManifest }> {
+  if (bytes.length === 0 || bytes.length > BACKUP_IMPORT_MAX_BYTES) throw new Error("Arquivo de backup vazio ou grande demais.");
+  let tar: Buffer;
+  try { tar = gunzipSync(bytes, { maxOutputLength: BACKUP_IMPORT_MAX_BYTES * 4 }); }
+  catch { throw new Error("Arquivo inválido: não é um .tar.gz exportado do MaiaFood."); }
+  await mkdir(BACKUP_DIR, { recursive: true });
+  const id = backupIdNow();
+  const tmpDir = join(BACKUP_DIR, `.tmp-import-${id}`);
+  const finalDir = join(BACKUP_DIR, id);
+  await rm(tmpDir, { recursive: true, force: true });
+  await mkdir(join(tmpDir, "blobs"), { recursive: true });
+  try {
+    let offset = 0;
+    let fileCount = 0;
+    while (offset + 512 <= tar.length) {
+      const header = tar.subarray(offset, offset + 512);
+      if (header.every((byte) => byte === 0)) break;
+      const text = (start: number, length: number) => header.subarray(start, start + length).toString("utf8").replace(/\0.*$/, "").trim();
+      const name = text(0, 100);
+      const prefix = text(345, 155);
+      const rel = prefix ? `${prefix}/${name}` : name;
+      const size = parseInt(text(124, 12) || "0", 8);
+      const type = text(156, 1) || "0";
+      if (!Number.isFinite(size) || size < 0 || offset + 512 + size > tar.length) throw new Error("Arquivo de backup corrompido.");
+      const parts = rel.split("/").filter(Boolean);
+      const safeRel = parts.join("/");
+      if (rel.startsWith("/") || parts.includes("..") || safeRel !== rel.replace(/\/$/, "")) throw new Error("Arquivo de backup recusado por caminho inválido.");
+      if (type === "5") {
+        if (safeRel !== "blobs" && !safeRel.startsWith("blobs/")) throw new Error("Arquivo de backup recusado: pasta inesperada.");
+        await mkdir(join(tmpDir, ...parts), { recursive: true });
+      } else if (type === "0" || type === "") {
+        if (safeRel !== "manifest.json" && safeRel !== "app.db" && !safeRel.startsWith("blobs/")) {
+          throw new Error("Arquivo de backup recusado: contém arquivo inesperado.");
+        }
+        const destination = join(tmpDir, ...parts);
+        await mkdir(dirname(destination), { recursive: true });
+        await writeFile(destination, tar.subarray(offset + 512, offset + 512 + size));
+        fileCount++;
+        if (fileCount > 20000) throw new Error("Arquivo de backup com arquivos demais.");
+      } else {
+        throw new Error("Arquivo de backup recusado: links e tipos especiais não são aceitos.");
+      }
+      offset += 512 + Math.ceil(size / 512) * 512;
+    }
+    const manifest = await validateBackupDir(tmpDir);
+    const imported: BackupManifest = { ...manifest, id, kind: "importado", createdAt: manifest.createdAt };
+    await writeFile(join(tmpDir, "manifest.json"), JSON.stringify(imported, null, 2));
+    await rename(tmpDir, finalDir);
+    return { dir: finalDir, manifest: imported };
+  } catch (error) {
+    await rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
+    throw error;
+  }
+}
+async function backupStatus() {
+  const backups = await listBackups();
+  const last = backups[0] ?? null;
+  return {
+    ok: true,
+    enabled: BACKUP_ENABLED,
+    intervalHours: BACKUP_INTERVAL_HOURS,
+    retention: BACKUP_RETENTION,
+    lastBackupAt: last?.createdAt ?? null,
+    nextBackupAt: BACKUP_ENABLED && last ? new Date(new Date(last.createdAt).getTime() + BACKUP_INTERVAL_HOURS * 60 * 60 * 1000).toISOString() : null,
+    backups: backups.map(publicBackup),
+    totalSizeBytes: backups.reduce((sum, backup) => sum + backup.sizeBytes, 0),
+    restoring: restoringBackup,
+  };
+}
+async function checkAutomaticBackup() {
+  if (!BACKUP_ENABLED || restoringBackup || backupRunning) return;
+  try {
+    const backups = await listBackups();
+    const last = backups[0];
+    const due = !last || Date.now() - new Date(last.createdAt).getTime() >= BACKUP_INTERVAL_HOURS * 60 * 60 * 1000;
+    if (due) await createBackup("automatico");
+  } catch (error) {
+    console.error("[maia-food] backup automático falhou:", error instanceof Error ? error.message : error);
+  }
+}
 
 const DIST = join(ROOT, "client", "dist");
 const MIME: Record<string, string> = {
@@ -282,7 +647,55 @@ const server = Bun.serve({
     const path = decodeURIComponent(url.pathname);
 
     if (req.method === "GET" && path === "/healthz") {
-      return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY), paymentProvider: (process.env.PAYMENT_PROVIDER ?? "manual").toLowerCase(), mercadoPagoOAuthConfigured: Boolean((process.env.MERCADOPAGO_CLIENT_ID || process.env.MP_CLIENT_ID) && (process.env.MERCADOPAGO_CLIENT_SECRET || process.env.MP_CLIENT_SECRET)) });
+      return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY), paymentProvider: (process.env.PAYMENT_PROVIDER ?? "manual").toLowerCase(), mercadoPagoOAuthConfigured: Boolean((process.env.MERCADOPAGO_CLIENT_ID || process.env.MP_CLIENT_ID) && (process.env.MERCADOPAGO_CLIENT_SECRET || process.env.MP_CLIENT_SECRET)), backupEnabled: BACKUP_ENABLED, lastBackupAt: lastBackupAtCache, passwordResetEmailConfigured: Boolean(process.env.SMTP_HOST && (process.env.SMTP_FROM || process.env.SMTP_USER)) });
+    }
+
+
+    if (path === "/admin/backups" || path.startsWith("/admin/backups/")) {
+      if (!(await isOwnerRequest(req))) return Response.json({ error: "Acesso restrito ao dono da plataforma." }, { status: 401 });
+      try {
+        if (req.method === "GET" && path === "/admin/backups") return Response.json(await backupStatus());
+        if (req.method === "POST" && path === "/admin/backups") {
+          const backup = await createBackup("manual");
+          return Response.json({ ok: true, backup: publicBackup(backup) });
+        }
+        if (req.method === "POST" && path === "/admin/backups/import-restore") {
+          const form = await req.formData();
+          const file = form.get("backup");
+          if (!(file instanceof File)) return Response.json({ error: "Escolha o arquivo .tar.gz exportado do MaiaFood." }, { status: 400 });
+          const imported = await importBackupTarGz(Buffer.from(await file.arrayBuffer()));
+          const result = await restoreBackupDir(imported.dir);
+          return Response.json({ ok: true, restored: publicBackup(result.restored), safetyBackup: publicBackup(result.safetyBackup) });
+        }
+        const match = /^\/admin\/backups\/([^/]+)\/(export|restore)$/.exec(path);
+        if (match) {
+          const id = safeBackupId(decodeURIComponent(match[1]!));
+          const dir = join(BACKUP_DIR, id);
+          const manifest = await validateBackupDir(dir);
+          if (req.method === "GET" && match[2] === "export") {
+            const archive = await exportBackupTarGz(dir);
+            return new Response(archive, {
+              headers: {
+                "content-type": "application/gzip",
+                "content-disposition": `attachment; filename="maiafood-backup-${id}.tar.gz"`,
+                "cache-control": "no-store",
+              },
+            });
+          }
+          if (req.method === "POST" && match[2] === "restore") {
+            const result = await restoreBackupDir(dir);
+            return Response.json({ ok: true, restored: publicBackup(result.restored), safetyBackup: publicBackup(result.safetyBackup) });
+          }
+          void manifest;
+        }
+        return Response.json({ error: "Rota de backup não encontrada." }, { status: 404 });
+      } catch (error: any) {
+        return Response.json({ error: error?.message ? String(error.message) : "Erro no backup." }, { status: 400 });
+      }
+    }
+
+    if (restoringBackup && (path === "/actions" || path === "/webhooks/pagamento" || path === "/oauth/mercadopago/callback")) {
+      return Response.json({ error: "MaiaFood restaurando backup. Tente de novo em alguns segundos." }, { status: 503 });
     }
 
     if (path === "/oauth/mercadopago/callback") {
@@ -295,7 +708,8 @@ const server = Bun.serve({
       const def: any = (Actions as any).mercadoPagoOAuthCallback;
       try {
         const args = def.request.parse({ code, state });
-        await def.handler(buildCtx(randomUUID(), db), args);
+        activeDataRequests++;
+        try { await def.handler(buildCtx(randomUUID(), db), args); } finally { activeDataRequests--; }
         return new Response(null, { status: 302, headers: { location: "/?mercadopago=conectado" } });
       } catch {
         return new Response(null, { status: 302, headers: { location: "/?mercadopago=erro" } });
@@ -338,7 +752,9 @@ const server = Bun.serve({
       const def: any = (Actions as any).paymentWebhook;
       try {
         const args = def.request.parse({ provider: process.env.PAYMENT_PROVIDER ?? "", chargeId, status, secret });
-        const result = await def.handler(buildCtx(randomUUID(), db), args);
+        activeDataRequests++;
+        let result: any;
+        try { result = await def.handler(buildCtx(randomUUID(), db), args); } finally { activeDataRequests--; }
         return Response.json(def.response.parse(result));
       } catch (e: any) {
         return Response.json({ error: e?.message ? String(e.message) : "Webhook recusado." }, { status: 400 });
@@ -363,7 +779,9 @@ const server = Bun.serve({
       }
       try {
         const ctx = buildCtx(typeof payload?.actionCallId === "string" ? payload.actionCallId : randomUUID(), db);
-        const result = await def.handler(ctx, args);
+        activeDataRequests++;
+        let result: any;
+        try { result = await def.handler(ctx, args); } finally { activeDataRequests--; }
         let data: any = result;
         try {
           data = def.response.parse(result);
@@ -406,4 +824,6 @@ const server = Bun.serve({
   },
 });
 
-console.log(`[maia-food] listening on http://${HOST}:${PORT} (DATA_DIR=${DATA_DIR}, AI=${LLM_API_KEY ? "configurada" : "não configurada"})`);
+console.log(`[maia-food] listening on http://${HOST}:${PORT} (DATA_DIR=${DATA_DIR}, AI=${LLM_API_KEY ? "configurada" : "não configurada"}, backup=${BACKUP_ENABLED ? `automático a cada ${BACKUP_INTERVAL_HOURS}h` : "desligado"})`);
+void checkAutomaticBackup();
+setInterval(() => { void checkAutomaticBackup(); }, 60 * 60 * 1000);

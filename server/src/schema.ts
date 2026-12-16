@@ -843,3 +843,27 @@ export const subscriptionFreePeriods = sqliteTable("subscription_free_periods", 
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
+
+// Recuperação de senha do lojista ("Esqueci a Senha"): pedido com código
+// temporário guardado SÓ como hash, uso único, expiração curta e limite de
+// tentativas. Sem e-mail/WhatsApp automático conectado, o pedido fica
+// aguardando o suporte/dono conferir a identidade pelo contato cadastrado e
+// liberar o código no Painel do dono — ninguém troca a senha só sabendo o
+// e-mail/WhatsApp/CPF da loja. storeIdsJson cobre o dono com várias lojas
+// no mesmo login: a senha nova vale para todas elas.
+export const passwordResetRequests = sqliteTable("password_reset_requests", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  publicRef: text("public_ref").notNull().unique(),
+  storeIdsJson: text("store_ids_json").notNull().default("[]"),
+  identifierHash: text("identifier_hash").notNull().default(""),
+  identifierMasked: text("identifier_masked").notNull().default(""),
+  channel: text("channel", { enum: ["suporte", "email"] }).notNull().default("suporte"),
+  status: text("status", { enum: ["aguardando_suporte", "pronto", "usado", "expirado", "cancelado"] }).notNull().default("aguardando_suporte"),
+  codeHash: text("code_hash").notNull().default(""),
+  attempts: integer("attempts").notNull().default(0),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  approvedAt: integer("approved_at", { mode: "timestamp_ms" }),
+  usedAt: integer("used_at", { mode: "timestamp_ms" }),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});

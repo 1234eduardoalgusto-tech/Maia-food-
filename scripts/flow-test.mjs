@@ -2070,6 +2070,78 @@ await check("cmv: insumos da ficha + rateio luz/gas/agua/aluguel/funcionarios, C
   return "lojista novo zerado cria fixo/insumo/produto dele, loja montada intacta; insumos R$6 (CMV 30%) + rateio R$6 = R$12, sobra R$8, sugerido R$17,15; modulo integrado ficha/estoque/PDV multissegmento; carne bruto R$35/kg 90% = liquido R$38,89/kg, 150g=R$5,83; planilha cheddar R$72/120 fatias=R$0,60, 2 fatias=R$1,20 rende 60; carne pacote 1kg 90g/hamburguer=R$3,50 rende 10; guia PDF carne R$45/kg=R$0,045/g, 90g=R$4,05; carne R$150/5kg=R$30/kg, 90g=R$2,70";
 });
 
+
+await check("esqueci a senha + backup/restauracao/exportacao", async () => {
+  const email = `reset-${stamp}@exemplo.com`;
+  const lojaReset = await call("createStore", {
+    name: "Loja Reset Teste", email, taxId: `6${String(Date.now() % 10000000000).padStart(10, "0")}`,
+    whatsapp: `43985${String(Date.now() % 1000000).padStart(6, "0")}`, password: "senha-antiga-123", segment: "Lanches / Hamburgueria",
+  });
+  // Resposta generica: loja inexistente nao e revelada e nao cria pedido.
+  const desconhecido = await call("requestPasswordReset", { identifier: `ninguem-${stamp}@exemplo.com` });
+  if (!desconhecido.ok || !desconhecido.publicRef || /encontrad|nao existe|não existe/i.test(desconhecido.message)) {
+    throw new Error(`resposta de recuperacao vazou existencia: ${JSON.stringify(desconhecido)}`);
+  }
+  const pedido = await call("requestPasswordReset", { identifier: email });
+  const pedido2 = await call("requestPasswordReset", { identifier: email });
+  if (pedido.publicRef !== pedido2.publicRef) throw new Error("pedido repetido duplicou protocolo");
+  const lista = await call("listPasswordResetRequests", { adminToken });
+  const req = lista.requests.find((r) => r.publicRef === pedido.publicRef);
+  if (!req || !req.storeNames.includes("Loja Reset Teste")) throw new Error(`pedido nao apareceu p/ dono: ${JSON.stringify(lista.requests.slice(0, 3))}`);
+  // Sem sessao do dono nao lista/libera.
+  await callExpectError("listPasswordResetRequests", {});
+  await callExpectError("approvePasswordResetRequest", { id: req.id });
+  const liberado = await call("approvePasswordResetRequest", { id: req.id, adminToken });
+  if (!/^[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(liberado.code)) throw new Error(`codigo inesperado: ${liberado.code}`);
+  const errado = await callExpectError("resetPasswordWithCode", {
+    identifier: email, code: "AAAA-AAAA", password: "senha-nova-456", publicRef: pedido.publicRef,
+  });
+  if (!/Código não confere/.test(errado)) throw new Error(`codigo errado aceito/erro inesperado: ${errado}`);
+  const trocou = await call("resetPasswordWithCode", {
+    identifier: email, code: liberado.code, password: "senha-nova-456", publicRef: pedido.publicRef,
+  });
+  if (!trocou.stores.some((store) => store.id === lojaReset.id)) throw new Error("reset nao devolveu a loja");
+  await callExpectError("loginStore", { identifier: email, password: "senha-antiga-123" });
+  const loginNovo = await call("loginStore", { identifier: email, password: "senha-nova-456" });
+  if (!loginNovo.stores.some((store) => store.id === lojaReset.id)) throw new Error("login com senha nova falhou");
+  // Uso unico: mesmo codigo nao troca de novo.
+  await callExpectError("resetPasswordWithCode", {
+    identifier: email, code: liberado.code, password: "outra-senha-789", publicRef: pedido.publicRef,
+  });
+
+  // Backup: rota exige dono; cria, exporta, restaura e importa o exportado.
+  const semDono = await fetch(`${BASE}/admin/backups`);
+  if (semDono.status !== 401) throw new Error(`backup sem dono HTTP ${semDono.status}`);
+  const auth = { "x-maia-owner-token": adminToken };
+  const criadoRes = await fetch(`${BASE}/admin/backups`, { method: "POST", headers: auth });
+  const criado = await criadoRes.json();
+  if (!criadoRes.ok || !criado.backup?.id || criado.backup.sizeBytes <= 0) throw new Error(`criar backup falhou: ${JSON.stringify(criado)}`);
+  const statusRes = await fetch(`${BASE}/admin/backups`, { headers: auth });
+  const status = await statusRes.json();
+  if (!status.ok || !status.backups.some((b) => b.id === criado.backup.id)) throw new Error("backup criado nao listou");
+  const exportRes = await fetch(`${BASE}/admin/backups/${criado.backup.id}/export`, { headers: auth });
+  const archive = Buffer.from(await exportRes.arrayBuffer());
+  if (!exportRes.ok || archive.length < 100 || archive[0] !== 0x1f || archive[1] !== 0x8b) throw new Error("exportacao nao e gzip");
+  const marcador = await call("createStore", {
+    name: "Loja Marcador Restore", email: `marcador-${stamp}@exemplo.com`, taxId: `5${String(Date.now() % 10000000000).padStart(10, "0")}`,
+    whatsapp: `43984${String(Date.now() % 1000000).padStart(6, "0")}`, password: "segredo123", segment: "Outro",
+  });
+  const restoreRes = await fetch(`${BASE}/admin/backups/${criado.backup.id}/restore`, { method: "POST", headers: auth });
+  const restore = await restoreRes.json();
+  if (!restoreRes.ok || restore.restored.id !== criado.backup.id || !restore.safetyBackup?.id) throw new Error(`restaurar falhou: ${JSON.stringify(restore)}`);
+  const depois = await call("listStores", {});
+  if (depois.stores.some((store) => store.id === marcador.id)) throw new Error("restauracao nao voltou ao estado do backup");
+  if (!depois.stores.some((store) => store.id === lojaReset.id)) throw new Error("restauracao perdeu loja que estava no backup");
+  const form = new FormData();
+  form.append("backup", new Blob([archive], { type: "application/gzip" }), `maiafood-backup-${criado.backup.id}.tar.gz`);
+  const importRes = await fetch(`${BASE}/admin/backups/import-restore`, { method: "POST", headers: auth, body: form });
+  const imported = await importRes.json();
+  if (!importRes.ok || !imported.restored?.id || !imported.safetyBackup?.id) throw new Error(`importar/restaurar falhou: ${JSON.stringify(imported)}`);
+  const loginDepoisImport = await call("loginStore", { identifier: email, password: "senha-nova-456" });
+  if (!loginDepoisImport.stores.some((store) => store.id === lojaReset.id)) throw new Error("login quebrou depois de importar backup");
+  return `protocolo ${pedido.publicRef}, codigo uso unico, backup ${criado.backup.id} exportado/restaurado/importado`;
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {
