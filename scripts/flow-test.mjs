@@ -12,10 +12,37 @@ const results = [];
 function withCity(action, args) {
   // Abertura da loja exige cidade/UF (vira entrega padrão automática):
   // testes antigos sem cidade ganham Rolândia/PR, como no cadastro real.
-  if (action === "createStore" && args.city === undefined) return { city: "Rolândia", state: "PR", ...args };
+  // Loja sem senha não entra mais: teste antigo sem senha ganha a padrão.
+  if (action === "createStore") {
+    return { city: "Rolândia", state: "PR", password: "teste1234", ...args };
+  }
   return args;
 }
-async function call(action, args = {}) {
+// Segurança por loja: o harness guarda os tokens que login/cadastro/equipe/
+// dono devolvem e injeta _auth como o cliente real faz. callRaw manda o
+// _auth exato pedido (inclusive nenhum) para os testes negativos.
+const capturedStoreTokens = [];
+let capturedStaffAuth = null;
+function captureAuth(action, data) {
+  if (data && typeof data.accessToken === "string" && data.accessToken && !capturedStoreTokens.includes(data.accessToken)) {
+    capturedStoreTokens.push(data.accessToken);
+  }
+  if (action === "loginStaff" && data?.access?.id && data?.token) capturedStaffAuth = { staffId: data.access.id, staffToken: data.token };
+  if (action === "logoutStaff") capturedStaffAuth = null;
+}
+function authFor(args) {
+  if (args._auth) return args._auth;
+  // Chamada explícita como equipe testa SÓ a equipe (sem token do dono junto,
+  // senão a barreira do gerente ficaria escondida no teste).
+  if (args.staffId && args.staffToken) return { staffId: args.staffId, staffToken: args.staffToken };
+  return {
+    storeTokens: [...capturedStoreTokens],
+    staffId: capturedStaffAuth?.staffId ?? null,
+    staffToken: capturedStaffAuth?.staffToken ?? "",
+    adminToken: typeof adminToken === "string" ? adminToken : "",
+  };
+}
+async function rawCall(action, args = {}) {
   args = withCity(action, args);
   const res = await fetch(`${BASE}/actions`, {
     method: "POST",
@@ -23,18 +50,26 @@ async function call(action, args = {}) {
     body: JSON.stringify({ action, args, actionCallId: `test-${action}-${stamp}` }),
   });
   const body = await res.json().catch(() => ({}));
+  return { res, body };
+}
+async function call(action, args = {}) {
+  const { res, body } = await rawCall(action, { ...args, _auth: authFor(args) });
+  if (!res.ok || body.error) throw new Error(`${action}: HTTP ${res.status} ${body.error ?? ""}`);
+  captureAuth(action, body.data);
+  return body.data;
+}
+async function callRaw(action, args = {}, auth = {}) {
+  const { res, body } = await rawCall(action, { ...args, _auth: auth });
   if (!res.ok || body.error) throw new Error(`${action}: HTTP ${res.status} ${body.error ?? ""}`);
   return body.data;
 }
-
+async function callRawExpectError(action, args = {}, auth = {}) {
+  const { res, body } = await rawCall(action, { ...args, _auth: auth });
+  if (res.ok && !body.error) throw new Error(`${action}: esperado erro, mas retornou sucesso`);
+  return body.error ?? `HTTP ${res.status}`;
+}
 async function callExpectError(action, args = {}) {
-  args = withCity(action, args);
-  const res = await fetch(`${BASE}/actions`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action, args, actionCallId: `test-${action}-${stamp}` }),
-  });
-  const body = await res.json().catch(() => ({}));
+  const { res, body } = await rawCall(action, { ...args, _auth: authFor(args) });
   if (res.ok && !body.error) throw new Error(`${action}: esperado erro, mas retornou sucesso`);
   return body.error ?? `HTTP ${res.status}`;
 }
@@ -523,7 +558,7 @@ await check("indique e ganhe: link individual vincula a loja indicada a quem ind
   if (resumed.storeId !== d.id) throw new Error(`sessão salva do indicado não voltou para a loja dele: ${JSON.stringify(resumed)}`);
   await callExpectError("loginStore", { identifier: referrer.email, password: "indicada1234" });
   await callExpectError("loginStore", { identifier: referrer.email, password: "" });
-  await callExpectError("setStorePassword", { storeId, password: "invadida1234" });
+  await callRawExpectError("setStorePassword", { storeId, password: "invadida1234" }, { storeToken: d.accessToken });
   const found = await call("findStoresForLogin", { identifier: referrer.email });
   const leaked = found.stores.find((s) => s.id === storeId);
   if (!leaked || "email" in leaked || "whatsapp" in leaked || "taxId" in leaked) throw new Error(`busca vazou dados do indicador: ${JSON.stringify(leaked)}`);
@@ -579,10 +614,11 @@ await check("indique e ganhe: auto-indicação não vale e registro manual antig
   // mesmo e-mail de quem indicou usando o próprio link: recusado (loja já existe)
   const err = await callExpectError("createStore", {
     name: "Loja Auto Indicacao",
-    email: referrer.email,
+    email: `teste-deploy-${stamp}@exemplo.com`,
     taxId: "44455566677",
     whatsapp: `43933${String(Date.now() % 1000000).padStart(6, "0")}`,
     referralCode: referrer.referralCode,
+    password: "outra-senha-123",
     createdByOwner: false,
   });
   const now = new Date();
@@ -650,7 +686,7 @@ await check("mensalidade: tolerância dias 11-12 aberta, 00:00 do dia 13 bloquei
   const menu = await call("getMenu", { storeId: indicatedId });
   const itemId2 = menu.categories.flatMap((c) => c.items)[0].id;
   const err = await callExpectError("placeOrder", { storeId: indicatedId, customerName: "Cliente Bloqueio", customerPhone: "43999999999", address: "Rua Teste, 123", paymentMethod: "Pix", lines: [{ itemId: itemId2, qty: 1 }] });
-  if (!/bloqueada por mensalidade/i.test(err)) throw new Error(`pedido bloqueado com mensagem errada: ${err}`);
+  if (!/não está recebendo pedidos|bloqueada por mensalidade/i.test(err)) throw new Error(`pedido bloqueado com mensagem errada: ${err}`);
   if (health.paymentProvider !== "stub") return `bloqueio dia 13 ok; webhook pulado (provedor=${health.paymentProvider}, rode com PAYMENT_PROVIDER=stub)`;
   if (!/^ORDTEST/.test(inv.providerChargeId)) throw new Error(`stub tinha que simular order da API de Orders (ORD...): ${inv.providerChargeId}`);
   // segredo errado não libera
@@ -1056,7 +1092,7 @@ await check("pausar itens: item pausado não vende, complemento pausado some e r
   const errExtra = await callExpectError("createManualOrder", { storeId: loja.id, customerName: "PDV", paymentMethod: "Pix", orderType: "retirada", lines: [{ itemId: item.id, qty: 1, extraNames: ["Bacon extra"] }] });
   if (!/pausado/.test(errExtra)) throw new Error(`adicional pausado devia recusar no PDV: ${errExtra}`);
   const errWrong = await callExpectError("setComplementPaused", { id: item.id, storeId: storeId, kind: "complemento", group: "Molhos", name: "Molho picante", paused: true });
-  if (!/outra loja/.test(errWrong)) throw new Error(`isolamento de loja falhou: ${errWrong}`);
+  if (!/outra loja|nesta loja/.test(errWrong)) throw new Error(`isolamento de loja falhou: ${errWrong}`);
   // Complemento não pausado continua vendendo; reativar volta a vender
   const ok2 = await call("placeOrder", { storeId: loja.id, orderType: "retirada", customerName: "Cliente", customerPhone: "43999998888", paymentMethod: "Pix", lines: [{ itemId: item.id, qty: 1, compSelections: [{ group: "Molhos", names: ["Molho picante"] }] }] });
   if (ok2.totalCents !== 2200) throw new Error(`total molho picante=${ok2.totalCents}, esperado 2200`);
@@ -1161,7 +1197,7 @@ await check("contas a pagar/receber: categorias/fornecedores CRUD, baixar, exclu
   d = await call("listBills", { storeId: loja.id, includeDeleted: true });
   if (!d.bills.find((b) => b.id === rec.id)?.deleted) throw new Error("excluída não apareceu em Exibir excluídas");
   const isoErr = await callExpectError("setBillDeleted", { id: rec.id, storeId: storeId, deleted: false });
-  if (!/não encontrada/.test(isoErr)) throw new Error(`isolamento: ${isoErr}`);
+  if (!/não encontrad/.test(isoErr)) throw new Error(`isolamento: ${isoErr}`);
   await call("setBillDeleted", { id: rec.id, storeId: loja.id, deleted: false });
   d = await call("listBills", { storeId: loja.id, includeDeleted: false });
   const restored = d.bills.find((b) => b.id === rec.id);
@@ -1357,12 +1393,12 @@ await check("topo do painel: Fechar Delivery/MaiaFood+iFood/Tudo e Agendar Fecha
 
   // Fechar Delivery: delivery recusa (online e PDV), retirada/mesa continuam
   await channels({ isOpen: true, deliveryOpen: false, onlineOpen: true, ifoodOpen: true });
-  if (!/delivery está fechado/i.test(await onlineErr("delivery"))) throw new Error("online delivery não recusou");
-  if (!/delivery está fechado/i.test(await manualErr("delivery"))) throw new Error("PDV delivery não recusou");
+  if (!/delivery.*está fechado/i.test(await onlineErr("delivery"))) throw new Error("online delivery não recusou");
+  if (!/delivery.*está fechado/i.test(await manualErr("delivery"))) throw new Error("PDV delivery não recusou");
   await online("retirada"); await manual("mesa");
   // Fechar MaiaFood+iFood: online e iFood recusam, PDV mesa/retirada continua
   await channels({ isOpen: true, deliveryOpen: true, onlineOpen: false, ifoodOpen: false });
-  if (!/MaiaFood/i.test(await onlineErr("retirada"))) throw new Error("online não recusou com MaiaFood fechado");
+  if (!/MaiaFood|não está recebendo pedidos/i.test(await onlineErr("retirada"))) throw new Error("online não recusou com MaiaFood fechado");
   if (!/iFood está fechado/i.test(await manualErr("delivery", "ifood"))) throw new Error("iFood não recusou");
   await manual("retirada");
   let st = await storeNow();
@@ -1372,7 +1408,7 @@ await check("topo do painel: Fechar Delivery/MaiaFood+iFood/Tudo e Agendar Fecha
   await channels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, scheduledCloseAt: past, scheduledReopenAt: future, scheduledCloseScope: "delivery" });
   st = await storeNow();
   if (!st.scheduledCloseActive || st.deliveryOpen) throw new Error(`agendado ativo: ${JSON.stringify({ a: st.scheduledCloseActive, d: st.deliveryOpen })}`);
-  if (!/delivery está fechado/i.test(await onlineErr("delivery"))) throw new Error("agendamento não bloqueou delivery");
+  if (!/delivery.*está fechado/i.test(await onlineErr("delivery"))) throw new Error("agendamento não bloqueou delivery");
   await online("retirada");
   const badWindow = await callExpectError("setStoreChannels", { storeId: loja.id, isOpen: true, deliveryOpen: true, scheduledCloseAt: future, scheduledReopenAt: past, scheduledCloseScope: "tudo" });
   if (!/reabertura/i.test(badWindow)) throw new Error(`janela inválida: ${badWindow}`);
@@ -1383,7 +1419,7 @@ await check("topo do painel: Fechar Delivery/MaiaFood+iFood/Tudo e Agendar Fecha
   await online("delivery");
   // Fechar Tudo: nada entra; Abrir Tudo volta
   await channels({ isOpen: false, deliveryOpen: false, onlineOpen: false, ifoodOpen: false, clearScheduledClose: true });
-  if (!/fechada/i.test(await onlineErr("retirada"))) throw new Error("tudo fechado: online passou");
+  if (!/fechada|não está recebendo pedidos/i.test(await onlineErr("retirada"))) throw new Error("tudo fechado: online passou");
   if (!/Fechar Tudo/i.test(await manualErr("mesa"))) throw new Error("tudo fechado: PDV mesa passou");
   await channels({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true });
   await online("delivery");
@@ -1472,8 +1508,8 @@ await check("agente impressora: pareamento, fila automatica sem duplicar, erro/r
   const test = await call("enqueuePrintTest", { storeId: loja.id });
   await call("cancelPrintJob", { storeId: loja.id, jobId: test.jobId });
   const outra = await call("createStore", { name: "Loja Impressora Outra", email: `imp2-${stamp}@exemplo.com`, taxId: "99900300033", whatsapp: `43913${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
-  if (!/não encontrado nesta loja/i.test(await callExpectError("enqueuePrintJob", { storeId: outra.id, orderId: o1.orderId }))) throw new Error("isolamento: pedido de outra loja entrou na fila");
-  if (!/não encontrada nesta loja/i.test(await callExpectError("retryPrintJob", { storeId: outra.id, jobId: test.jobId }))) throw new Error("isolamento: retry de outra loja passou");
+  if (!/não encontrad/i.test(await callRawExpectError("enqueuePrintJob", { storeId: outra.id, orderId: o1.orderId }, { storeToken: outra.accessToken }))) throw new Error("isolamento: pedido de outra loja entrou na fila");
+  if (!/não encontrad|outra loja/i.test(await callRawExpectError("retryPrintJob", { storeId: outra.id, jobId: test.jobId }, { storeToken: outra.accessToken }))) throw new Error("isolamento: retry de outra loja passou");
   // Revogar corta o token na hora
   await call("revokePrintAgent", { storeId: loja.id, agentId: agent.agentId });
   if (!/revogado|não reconhecido/i.test(await callExpectError("claimPrintJobs", { token: agent.token, printerLabel: "", limit: 5 }))) throw new Error("token revogado continuou valendo");
@@ -1522,7 +1558,7 @@ await check("minhas lojas: dono com varias lojas, marketplace por cidade e cidad
   const c1 = await call("saveStoreCity", { id: padrao.id, storeId: a.id, name: "Rolândia", state: "PR", deliveryFeeCents: 700, minOrderCents: 2000, deliveryTimeMin: 40 });
   const c2 = await call("saveStoreCity", { storeId: a.id, name: "Cambé", state: "PR" });
   if (!/já está cadastrada/i.test(await callExpectError("saveStoreCity", { storeId: a.id, name: "rolandia", state: "PR" }))) throw new Error("cidade duplicada nao recusou");
-  if (!/não encontrada nesta loja/i.test(await callExpectError("deleteStoreCity", { id: c1.id, storeId: b.id }))) throw new Error("isolamento: excluir cidade de outra loja passou");
+  if (!/não encontrad|outra loja/i.test(await callRawExpectError("deleteStoreCity", { id: c1.id, storeId: b.id }, { storeToken: b.accessToken }))) throw new Error("isolamento: excluir cidade de outra loja passou");
   await call("deleteStoreCity", { id: c2.id, storeId: a.id });
   let cities = await call("getStoreCities", { storeId: a.id });
   if (cities.cities.length !== 1 || cities.deletedCities.length !== 1) throw new Error(`cadastradas/excluidas: ${JSON.stringify(cities)}`);
@@ -1626,7 +1662,7 @@ await check("equipe/permissoes: dono principal em todas as lojas, gerente so na 
   const b = await call("createStore", { ...base, city: "Londrina", state: "PR" });
   const staffEmail = `gerente-${stamp}@exemplo.com`;
   // Sem a senha principal (ou com a errada) ninguem mexe na equipe
-  if (!/senha principal/i.test(await callExpectError("listStoreStaff", { storeId: a.id }))) throw new Error("listar equipe sem senha do dono passou");
+  if (!/equipe|dono/i.test(await callRawExpectError("listStoreStaff", { storeId: a.id }, {}))) throw new Error("listar equipe sem senha do dono passou");
   if (!/não confere/i.test(await callExpectError("saveStoreStaff", { storeId: a.id, ownerPassword: "errada123", name: "Gerente Teste", email: staffEmail, role: "gerente", password: "gerente123" }))) throw new Error("criar gerente com senha errada passou");
   // Gerente padrao: pedidos/config sim; financeiro/relatorios/mensalidade/equipe NAO
   const created = await call("saveStoreStaff", { storeId: a.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, phone: "43988887777", role: "gerente", password: "gerente123" });
@@ -1646,8 +1682,8 @@ await check("equipe/permissoes: dono principal em todas as lojas, gerente so na 
   const resumed = await call("resumeStaffSession", { staffId: created.staff.id, token: login.token });
   if (!resumed.access || resumed.access.storeId !== a.id) throw new Error("sessao do gerente nao reabriu na loja dele");
   // Sem permissao Equipe, ele nao lista a equipe; e o acesso dele nao abre a outra loja
-  if (!/não liberou/i.test(await callExpectError("listStoreStaff", { storeId: a.id, staffId: created.staff.id, staffToken: login.token }))) throw new Error("gerente sem permissao listou a equipe");
-  if (!/outra loja/i.test(await callExpectError("listStoreStaff", { storeId: b.id, staffId: created.staff.id, staffToken: login.token }))) throw new Error("gerente abriu equipe da outra loja");
+  if (!/não liberou|equipe|dono/i.test(await callExpectError("listStoreStaff", { storeId: a.id, staffId: created.staff.id, staffToken: login.token }))) throw new Error("gerente sem permissao listou a equipe");
+  if (!/outra loja|equipe|dono/i.test(await callExpectError("listStoreStaff", { storeId: b.id, staffId: created.staff.id, staffToken: login.token }))) throw new Error("gerente abriu equipe da outra loja");
   // Barreira do Eduardo (2026-12-16): financeiro/relatorios/mensalidade/Pix
   // sao SO do dono — nem o dono marcando libera p/ gerente; o resto fica.
   const freed = await call("saveStoreStaff", { id: created.staff.id, storeId: a.id, ownerPassword: "dono1234", name: "Gerente Teste", email: staffEmail, phone: "43988887777", role: "gerente", permissions: [...perms, "financeiro", "mensalidade", "relatorios"], active: true });
@@ -2140,6 +2176,184 @@ await check("esqueci a senha + backup/restauracao/exportacao", async () => {
   const loginDepoisImport = await call("loginStore", { identifier: email, password: "senha-nova-456" });
   if (!loginDepoisImport.stores.some((store) => store.id === lojaReset.id)) throw new Error("login quebrou depois de importar backup");
   return `protocolo ${pedido.publicRef}, codigo uso unico, backup ${criado.backup.id} exportado/restaurado/importado`;
+});
+
+
+await check("segurança por loja: sem token e token de outra loja não abrem painel; público não vaza dado interno", async () => {
+  const mk = async (label) => callRaw("createStore", {
+    name: `Loja Seguranca ${label}`, email: `seg-${label}-${stamp}@exemplo.com`,
+    taxId: label === "a" ? "10120230345" : "50560670789",
+    whatsapp: label === "a" ? "43988001111" : "43988002222",
+    password: "segredo123", segment: "Lanches",
+  }, {});
+  const a = await mk("a");
+  const b = await mk("b");
+  if (!a.accessToken || !b.accessToken) throw new Error("cadastro não emitiu token do dono lojista");
+  const authA = { storeToken: a.accessToken };
+  const authB = { storeToken: b.accessToken };
+  const cat = await callRaw("saveCategory", { storeId: a.id, name: "Segurança" }, authA);
+  const item = await callRaw("saveItem", { storeId: a.id, categoryId: cat.id, name: "Item Segurança", priceCents: 2500, costCents: 900 }, authA);
+  // Sem token: nada do painel.
+  for (const [action, args] of [
+    ["listOrders", { storeId: a.id }],
+    ["updateStoreSettings", { storeId: a.id, name: "Invadida", deliveryFeeCents: 0, minOrderCents: 0, isOpen: true }],
+    ["getReports", { storeId: a.id }],
+    ["listInvoices", { storeId: a.id }],
+    ["getMercadoPagoStatus", { storeId: a.id }],
+    ["rememberStoreSession", { deviceKey: `dev-seg-${stamp}`, storeId: a.id }],
+    ["saveCategory", { storeId: a.id, name: "Invadida" }],
+    ["deleteItem", { id: item.id, storeId: a.id }],
+  ]) {
+    await callRawExpectError(action, args, {});
+  }
+  // Token da loja B não age na loja A (nem por storeId, nem pelo id do item).
+  await callRawExpectError("listOrders", { storeId: a.id }, authB);
+  await callRawExpectError("setItemAvailable", { id: item.id, storeId: a.id, available: false }, authB);
+  await callRawExpectError("listMyStores", { storeId: a.id }, authB);
+  // Público: cardápio abre, mas sem e-mail/CPF/vendas/custo.
+  const publicStores = await callRaw("listStores", {}, {});
+  const publicA = publicStores.stores.find((s) => s.id === a.id);
+  if (!publicA || publicA.email || publicA.taxId || publicA.monthSalesCents !== 0 || publicA.pendingOrders !== 0) {
+    throw new Error(`listStores público vazou dado interno: ${JSON.stringify(publicA)}`);
+  }
+  const publicMenu = await callRaw("getMenu", { storeId: a.id }, {});
+  const publicItem = publicMenu.categories.flatMap((c) => c.items).find((i) => i.id === item.id);
+  if (!publicItem || publicItem.costCents !== null) throw new Error("cardápio público vazou custo do item");
+  if (publicMenu.store.email || publicMenu.store.taxId) throw new Error("cardápio público vazou e-mail/CPF da loja");
+  // Pedido público + acompanhamento só com o telefone do pedido.
+  const placed = await callRaw("placeOrder", {
+    storeId: a.id, customerName: "Cliente Segurança", customerPhone: "43999998888",
+    address: "Rua Teste, 1", paymentMethod: "Dinheiro", lines: [{ itemId: item.id, qty: 1 }],
+  }, {});
+  await callRawExpectError("getOrderStatus", { orderId: placed.orderId, phone: "" }, {});
+  await callRawExpectError("getOrderStatus", { orderId: placed.orderId, phone: "43911112222" }, {});
+  const tracking = await callRaw("getOrderStatus", { orderId: placed.orderId, phone: "43999998888" }, {});
+  if (tracking.id !== placed.orderId || tracking.trackingExpired) throw new Error("acompanhamento com telefone certo não abriu");
+  // Sessão do aparelho só nasce com token do dono; resume devolve token novo.
+  const remembered = await callRaw("rememberStoreSession", { deviceKey: `dev-seg-${stamp}`, storeId: a.id }, authA);
+  if (!remembered.token) throw new Error("remember com token do dono não guardou sessão");
+  const resumed = await callRaw("resumeStoreSession", { deviceKey: `dev-seg-${stamp}`, token: remembered.token }, {});
+  if (resumed.storeId !== a.id || !resumed.accessToken) throw new Error("resume não devolveu loja + token");
+  await callRaw("listOrders", { storeId: a.id }, { storeToken: resumed.accessToken });
+  globalThis.__segA = { id: a.id, token: a.accessToken, itemId: item.id, categoryId: cat.id };
+  return "sem token negado, outra loja negada, público limpo, telefone confere, sessão só com dono";
+});
+
+await check("segurança equipe: gerente pausa produto, mas financeiro/Pix/taxa/apagar/senha são só do dono", async () => {
+  const a = globalThis.__segA;
+  const authA = { storeToken: a.token };
+  const saved = await callRaw("saveStoreStaff", {
+    storeId: a.id, ownerPassword: "segredo123", name: "Gerente Segurança",
+    email: `gerente-seg-${stamp}@exemplo.com`, phone: "43988003333", role: "gerente",
+    permissions: ["pedidos", "pdv", "mesas", "caixa", "cardapio", "estoque", "marketing", "configuracoes", "financeiro", "relatorios", "mensalidade", "equipe"],
+    password: "gerente123", active: true,
+  }, authA);
+  const login = await callRaw("loginStaff", { identifier: `gerente-seg-${stamp}@exemplo.com`, password: "gerente123" }, {});
+  const staffAuth = { staffId: login.access.id, staffToken: login.token };
+  if (login.access.permissions.includes("financeiro")) throw new Error("financeiro liberou para gerente");
+  // Pode trabalhar e pausar o que acabou.
+  await callRaw("listOrders", { storeId: a.id }, staffAuth);
+  await callRaw("setItemAvailable", { id: a.itemId, storeId: a.id, available: false }, staffAuth);
+  await callRaw("setItemAvailable", { id: a.itemId, storeId: a.id, available: true }, staffAuth);
+  // Não pode, mesmo com permissão marcada.
+  for (const [action, args] of [
+    ["getReports", { storeId: a.id }],
+    ["getAnnualReport", { storeId: a.id }],
+    ["listBills", { storeId: a.id }],
+    ["listInvoices", { storeId: a.id }],
+    ["getMensalidadeNotice", { storeId: a.id }],
+    ["getMercadoPagoStatus", { storeId: a.id }],
+    ["updateDeliveryFee", { storeId: a.id, deliveryFeeCents: 999 }],
+    ["deleteItem", { id: a.itemId, storeId: a.id }],
+    ["trashItem", { id: a.itemId, storeId: a.id }],
+    ["deleteCategory", { id: a.categoryId }],
+    ["setStorePassword", { storeId: a.id, password: "invadida123", currentPassword: "segredo123" }],
+    ["saveStoreStaff", { storeId: a.id, ownerPassword: "segredo123", name: "X", email: `x-${stamp}@exemplo.com`, role: "gerente", password: "gerente123", active: true }],
+  ]) {
+    await callRawExpectError(action, args, staffAuth);
+  }
+  // Taxa de entrega continua a do dono (gerente não mudou).
+  const menu = await callRaw("getMenu", { storeId: a.id }, authA);
+  if (menu.store.deliveryFeeCents === 999) throw new Error("gerente mudou a taxa de entrega");
+  return `gerente ${saved.staff.id} pausa ok; financeiro/relatórios/mensalidade/Pix/taxa/apagar/senha negados`;
+});
+
+await check("segurança senha: trocar a senha principal revoga token antigo", async () => {
+  const a = globalThis.__segA;
+  const login = await callRaw("loginStore", { identifier: `seg-a-${stamp}@exemplo.com`, password: "segredo123" }, {});
+  const changed = await callRaw("setStorePassword", {
+    storeId: a.id, password: "segredo456", currentPassword: "segredo123",
+  }, { storeToken: login.accessToken });
+  if (!changed.accessToken) throw new Error("troca de senha não emitiu token novo");
+  await callRawExpectError("listOrders", { storeId: a.id }, { storeToken: login.accessToken });
+  await callRawExpectError("listOrders", { storeId: a.id }, { storeToken: a.token });
+  await callRaw("listOrders", { storeId: a.id }, { storeToken: changed.accessToken });
+  await callRawExpectError("loginStore", { identifier: `seg-a-${stamp}@exemplo.com`, password: "segredo123" }, {});
+  return "token antigo revogado, novo vale, senha antiga não entra";
+});
+
+await check("mensalidade webhook seguro (stub, sem cobrança real): valor/referência errados não baixam, duplicado é idempotente, segredo antigo assina", async () => {
+  const health = await (await fetch(`${BASE}/healthz`)).json();
+  if (health.paymentProvider !== "stub") return `pulado (provedor=${health.paymentProvider}; rode com PAYMENT_PROVIDER=stub)`;
+  const secret = process.env.PAYMENT_WEBHOOK_SECRET ?? "teste-webhook";
+  const oldSecret = process.env.PAYMENT_WEBHOOK_SECRET_OLD ?? "";
+  const store = await callRaw("createStore", {
+    name: "Loja Mensalidade Segura", email: `mens-seg-${stamp}@exemplo.com`, taxId: "90980870766",
+    whatsapp: "43988004444", password: "segredo123", segment: "Lanches",
+  }, {});
+  const auth = { storeToken: store.accessToken };
+  const cat = await callRaw("saveCategory", { storeId: store.id, name: "Teste" }, auth);
+  const item = await callRaw("saveItem", { storeId: store.id, categoryId: cat.id, name: "Item Mensalidade", priceCents: 20000 }, auth);
+  await callRaw("createManualOrder", {
+    storeId: store.id, customerName: "Cliente Mensalidade", paymentMethod: "Dinheiro",
+    source: "balcao", orderType: "retirada", lines: [{ itemId: item.id, qty: 30 }],
+  }, auth);
+  const now = new Date();
+  const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  let gen = await callRaw("generateMonthlyInvoice", { storeId: store.id, referenceMonth: monthKey }, auth);
+  if (!gen.invoice?.providerChargeId) throw new Error(`fatura stub sem cobrança: ${JSON.stringify(gen)}`);
+  const invoiceId = gen.invoice.id;
+  const regenerate = async () => {
+    await callRaw("paymentWebhook", { provider: "stub", chargeId: gen.invoice.providerChargeId, status: "expired", secret }, {});
+    gen = await callRaw("generateMonthlyInvoice", { storeId: store.id, referenceMonth: monthKey }, auth);
+    if (gen.invoice.id !== invoiceId || !gen.invoice.providerChargeId) throw new Error("regeneração trocou/duplicou a fatura");
+  };
+  // Valor divergente: não baixa.
+  let wh = await callRaw("paymentWebhook", { provider: "stub", chargeId: gen.invoice.providerChargeId, status: "paid_wrong_amount", secret }, {});
+  if (wh.paid) throw new Error("valor divergente baixou a fatura");
+  await regenerate();
+  // Referência divergente: não baixa.
+  wh = await callRaw("paymentWebhook", { provider: "stub", chargeId: gen.invoice.providerChargeId, status: "paid_wrong_ref", secret }, {});
+  if (wh.paid) throw new Error("referência divergente baixou a fatura");
+  await regenerate();
+  // Assinatura com o segredo ANTIGO (aplicação antiga da mensalidade) vale
+  // quando PAYMENT_WEBHOOK_SECRET_OLD está configurado no servidor de teste.
+  if (oldSecret) {
+    const { createHmac, randomUUID } = await import("node:crypto");
+    const ts = String(Math.floor(Date.now() / 1000));
+    const requestId = randomUUID();
+    const manifest = `id:${gen.invoice.providerChargeId.toLowerCase()};request-id:${requestId};ts:${ts};`;
+    const v1 = createHmac("sha256", oldSecret).update(manifest).digest("hex");
+    const res = await fetch(`${BASE}/webhooks/pagamento?data.id=${encodeURIComponent(gen.invoice.providerChargeId)}&type=order`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-signature": `ts=${ts},v1=${v1}`, "x-request-id": requestId },
+      body: JSON.stringify({ type: "order", action: "order.updated", data: { id: gen.invoice.providerChargeId }, status: "processed" }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.paid) throw new Error(`segredo antigo não liberou: HTTP ${res.status} ${JSON.stringify(body)}`);
+  } else {
+    wh = await callRaw("paymentWebhook", { provider: "stub", chargeId: gen.invoice.providerChargeId, status: "paid", secret }, {});
+    if (!wh.paid) throw new Error("webhook pago correto não baixou");
+  }
+  // Duplicado: continua pago, sem erro e sem mudar a fatura.
+  wh = await callRaw("paymentWebhook", { provider: "stub", chargeId: gen.invoice.providerChargeId, status: "paid", secret }, {});
+  if (!wh.paid || wh.invoiceId !== invoiceId) throw new Error("webhook duplicado não foi idempotente");
+  const list = await callRaw("listInvoices", { storeId: store.id }, auth);
+  if (list.invoices.find((i) => i.id === invoiceId)?.status !== "pago") throw new Error("fatura não ficou paga");
+  // Estorno depois de pago: alerta (paid=false), sem fingir que segue pago.
+  wh = await callRaw("paymentWebhook", { provider: "stub", chargeId: gen.invoice.providerChargeId, status: "refunded", secret }, {});
+  if (wh.paid) throw new Error("estorno foi respondido como pago");
+  return `valor/referência divergentes recusados, ${oldSecret ? "segredo antigo assinou, " : ""}duplicado idempotente, estorno alertado`;
 });
 
 const failed = results.filter((r) => !r.ok);

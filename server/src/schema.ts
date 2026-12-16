@@ -666,6 +666,7 @@ export const viewerSessions = sqliteTable("viewer_sessions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   viewerKey: text("viewer_key").notNull().unique(),
   storeId: integer("store_id"),
+  storeIdsJson: text("store_ids_json").notNull().default("[]"),
   courierId: integer("courier_id"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
@@ -674,10 +675,25 @@ export const deviceSessions = sqliteTable("device_sessions", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   deviceKey: text("device_key").notNull().unique(),
   storeId: integer("store_id"),
+  storeIdsJson: text("store_ids_json").notNull().default("[]"),
   storeTokenHash: text("store_token_hash").notNull().default(""),
   courierId: integer("courier_id"),
   courierTokenHash: text("courier_token_hash").notNull().default(""),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
+// Sessao de acesso do DONO lojista (seguranca por loja, 2026-12-16): token
+// opaco aleatorio, guardado so como hash, revogavel e com validade. A lista
+// de lojas e um retrato do login/cadastro comprovado por senha: compartilhar
+// e-mail/WhatsApp/CPF com outra loja, sozinho, nao amplia o acesso depois.
+export const storeAccessSessions = sqliteTable("store_access_sessions", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  tokenHash: text("token_hash").notNull().unique(),
+  storeIdsJson: text("store_ids_json").notNull().default("[]"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
+  revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
 });
 
 export const adminAudit = sqliteTable("admin_audit", {

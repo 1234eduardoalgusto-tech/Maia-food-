@@ -36,7 +36,8 @@
 //   LLM_BASE_URL (default https://api.openai.com/v1)
 //   LLM_MODEL (default gpt-4o-mini)
 //   PAYMENT_PROVIDER (mercadopago|asaas|stub) + PAYMENT_API_KEY +
-//   PAYMENT_WEBHOOK_SECRET + PUBLIC_BASE_URL — mensalidade automática PIX.
+//   PAYMENT_WEBHOOK_SECRET (+ PAYMENT_WEBHOOK_SECRET_OLD, se a aplicação
+//   antiga da mensalidade tiver outro segredo) + PUBLIC_BASE_URL.
 //   Mercado Pago (API de Orders): PAYMENT_API_KEY = Access Token de
 //   produção; PAYMENT_WEBHOOK_SECRET = chave secreta gerada no painel
 //   de desenvolvedores (Webhooks > Configurar notificações, evento
@@ -65,7 +66,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { InferenceSchemaError } from "@hatch/space-sdk";
-import { Actions } from "./dist/actions.js";
+import { Actions, paymentWebhookSecrets } from "./dist/actions.js";
 import * as schema from "./src/schema.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -728,7 +729,7 @@ const server = Bun.serve({
       // { chargeId, status } + header x-webhook-secret.
       const chargeId = String(url.searchParams.get("data.id") ?? payload?.chargeId ?? payload?.data?.id ?? payload?.payment?.id ?? "");
       const status = String(payload?.status ?? payload?.event ?? payload?.payment?.status ?? "");
-      const webhookSecret = process.env.PAYMENT_WEBHOOK_SECRET ?? "";
+      const webhookSecrets = paymentWebhookSecrets();
       let secret = req.headers.get("x-webhook-secret") ?? req.headers.get("asaas-access-token") ?? "";
       const xSignature = req.headers.get("x-signature");
       if (xSignature || (process.env.PAYMENT_PROVIDER ?? "").toLowerCase() === "mercadopago") {
@@ -740,14 +741,15 @@ const server = Bun.serve({
         const requestId = req.headers.get("x-request-id") ?? "";
         const manifestFor = (id: string) =>
           `${id ? `id:${id};` : ""}${requestId ? `request-id:${requestId};` : ""}${parts.ts ? `ts:${parts.ts};` : ""}`;
-        const valid = Boolean(webhookSecret && parts.ts && parts.v1) &&
+        const matchedSecret = webhookSecrets.find((candidate) =>
+          Boolean(parts.ts && parts.v1) &&
           [chargeId, chargeId.toLowerCase()].some((id) => {
-            const expected = createHmac("sha256", webhookSecret).update(manifestFor(id)).digest("hex");
+            const expected = createHmac("sha256", candidate).update(manifestFor(id)).digest("hex");
             return expected.length === String(parts.v1).length &&
               timingSafeEqual(Buffer.from(expected), Buffer.from(String(parts.v1)));
-          });
-        if (!valid) return Response.json({ error: "Webhook recusado: assinatura inválida." }, { status: 401 });
-        secret = webhookSecret;
+          }));
+        if (!matchedSecret) return Response.json({ error: "Webhook recusado: assinatura inválida." }, { status: 401 });
+        secret = matchedSecret;
       }
       const def: any = (Actions as any).paymentWebhook;
       try {

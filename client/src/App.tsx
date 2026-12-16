@@ -77,7 +77,7 @@ Download,
 Upload
 } from "lucide-react";
 import type { Actions } from "../../server/src/actions";
-import { api, type ApiResponse } from "./api";
+import { api, readStoreAccessToken, type ApiResponse } from "./api";
 import QRCode from "qrcode";
 
 import smashImg from "./assets/smash.jpg";
@@ -1422,7 +1422,7 @@ export async function persistStoreSession(storeId: number) {
   saveCurrentStoreId(storeId);
   try {
     const r = await api.rememberStoreSession({ deviceKey: getDeviceKey(), storeId });
-    saveSessionToken("store", r.token);
+    if (r.token) saveSessionToken("store", r.token);
   } catch { /* sem rede agora: o id salvo no aparelho continua valendo para entrar desta vez */ }
 }
 
@@ -1626,14 +1626,21 @@ export function App() {
         } catch { /* sem rede agora: tenta o que está salvo só no aparelho */ }
       }
       if (cancelled) return;
-      // 3) Loja salva só neste aparelho (aparelhos de antes desta correção): entra
-      //    nela e já deixa a sessão durável gravada para as próximas aberturas.
+      // 3) Loja salva neste aparelho + token do dono lojista válido: o
+      //    servidor confere o token (listMyStores) antes de reabrir o painel.
+      //    Só o id salvo, sem token, NÃO abre painel de ninguém — volta para
+      //    a entrada e pede e-mail e senha uma vez.
       const savedId = readSavedStoreId();
-      if (savedId && storeList.some((s) => s.id === savedId)) {
-        void persistStoreSession(savedId);
-        setRestored(true);
-        setView({ kind: "painel", storeId: savedId });
-        return;
+      if (savedId && readStoreAccessToken() && storeList.some((s) => s.id === savedId)) {
+        try {
+          const mine = await api.listMyStores({ storeId: savedId });
+          if (!cancelled && mine.stores.some((s) => s.id === savedId)) {
+            void persistStoreSession(savedId);
+            setRestored(true);
+            setView({ kind: "painel", storeId: savedId });
+            return;
+          }
+        } catch { /* token vencido/revogado: entrada pede login de novo */ }
       }
       if (savedId) saveCurrentStoreId(null);
       setRestored(true);
@@ -1646,7 +1653,7 @@ export function App() {
   }, [restored, stores.data]);
 
   const savedStore = (() => {
-    const id = view.kind === "painel" ? view.storeId : readSavedStoreId();
+    const id = view.kind === "painel" ? view.storeId : (readStoreAccessToken() ? readSavedStoreId() : null);
     return id ? (stores.data?.stores.find((s) => s.id === id) ?? null) : null;
   })();
 
@@ -1785,9 +1792,9 @@ export function EnterStoreForm({ onEnter, onMotoboy, onEquipe, onCreateStore }: 
       setSearching(true);
       try {
         const r = await api.courierLogin({ email: idf, password: password.trim() });
-        try { window.localStorage.setItem(LS_COURIER_KEY, JSON.stringify({ courierId: r.courierId, password: password.trim() })); } catch { /* armazenamento indisponível */ }
+        try { window.localStorage.setItem(LS_COURIER_KEY, JSON.stringify({ courierId: r.courierId, password: r.credential })); } catch { /* armazenamento indisponível */ }
         try {
-          const rem = await api.rememberCourierSession({ deviceKey: getDeviceKey(), courierId: r.courierId, password: password.trim() });
+          const rem = await api.rememberCourierSession({ deviceKey: getDeviceKey(), courierId: r.courierId, password: r.credential });
           saveSessionToken("courier", rem.token);
         } catch { /* a sessão deste aparelho continua valendo */ }
         onMotoboy();
@@ -1850,7 +1857,7 @@ export function EnterStoreForm({ onEnter, onMotoboy, onEquipe, onCreateStore }: 
       <div>
         <label htmlFor="enter-pass" className={labelCls}>Senha do Usuário <span className="text-red-600">*</span></label>
         <PasswordField id="enter-pass" fieldProps={FIELDS.loginStore.password} value={password} onChange={setPassword} onEnterKey={() => void search()} placeholder={entregador ? "A senha do seu cadastro de entregador" : "A senha que você criou no cadastro"} autoComplete="current-password" />
-        {!entregador && <p className="mt-1 text-xs text-[var(--dim)]">Loja antiga, criada antes da senha? Deixe em branco para entrar e crie sua senha depois, no Perfil.</p>}
+        {!entregador && <p className="mt-1 text-xs text-[var(--dim)]">Loja antiga, criada antes da senha? Toque em Esqueci a Senha para criar a senha principal com o código do e-mail cadastrado ou do suporte.</p>}
         {entregador && <p className="mt-1 text-xs text-[var(--dim)]">A conta que a sua loja criou para você em Configurações &gt; Motoboys. Você cai direto nas suas entregas.</p>}
       </div>
       {error && <p role="alert" className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
@@ -12424,12 +12431,12 @@ function CourierView() {
     setEntering(true);
     try {
       const r = await api.courierLogin({ email: email.trim(), password: password.trim() });
-      const s = { courierId: r.courierId, password: password.trim() };
+      const s = { courierId: r.courierId, password: r.credential };
       try { window.localStorage.setItem(LS_COURIER_KEY, JSON.stringify(s)); } catch { /* armazenamento indisponível */ }
       setSession(s);
       // Deixa a sessão durável gravada: fechar e reabrir o app volta direto para as entregas.
       try {
-        const rem = await api.rememberCourierSession({ deviceKey: getDeviceKey(), courierId: r.courierId, password: password.trim() });
+        const rem = await api.rememberCourierSession({ deviceKey: getDeviceKey(), courierId: r.courierId, password: r.credential });
         saveSessionToken("courier", rem.token);
       } catch { /* a sessão deste aparelho continua valendo no armazenamento comum */ }
     } catch (err) {

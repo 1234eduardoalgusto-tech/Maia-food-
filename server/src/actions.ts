@@ -5,6 +5,7 @@
 // `demo:<key>` image keys that the client maps to bundled photos.
 
 import { defineAction, z, type ActionsModule, type Ctx } from "@hatch/space-sdk";
+import { timingSafeEqual } from "node:crypto";
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import * as schema from "./schema";
 
@@ -173,6 +174,92 @@ export async function isOwnerTokenValid(token: string): Promise<boolean> {
 export async function requireOwner(adminToken: string): Promise<void> {
   if (!ownerPasswordConfigured()) throw new Error("Painel do dono trancado: falta definir a senha do dono na variável MAIA_OWNER_PASSWORD do servidor (Railway > Variáveis).");
   if (!(await isOwnerTokenValid(adminToken))) throw new Error("Acesso restrito ao dono da plataforma. Entre com a senha do dono para continuar.");
+}
+
+/* -------- Segurança por loja: token do dono lojista (2026-12-16) --------
+   Antes, a maioria das ações do painel aceitava só o storeId: quem soubesse
+   o número da loja lia pedidos/financeiro e mexia em cardápio, Pix, taxa e
+   mensalidade de outra loja, e rememberStoreSession entregava sessão para
+   qualquer storeId sem senha. Agora login/cadastro/recuperação conferem a
+   senha e emitem token opaco revogável (só o hash fica no banco), válido
+   só para as lojas comprovadas naquele login. O cliente manda o token no
+   envelope _auth de cada ação e o servidor confere ANTES do handler, ação
+   por ação (ver ACTION_POLICIES no fim do arquivo): dono da loja, equipe
+   com permissão daquela loja, ou dono da plataforma. Sem token válido,
+   nada do painel abre — esconder botão não é segurança. */
+export type AuthEnvelope = {
+  storeToken?: string;
+  storeTokens?: string[];
+  staffId?: number;
+  staffToken?: string;
+  adminToken?: string;
+};
+export type Actor = {
+  platform: boolean;
+  storeIds: number[];
+  staff: { id: number; storeId: number; permissions: string[]; role: string } | null;
+};
+const STORE_ACCESS_DAYS = 365;
+
+function newOpaqueToken(prefix: string): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return `${prefix}_${[...bytes].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+function parseStoreIdsJson(raw: string): number[] {
+  try {
+    const parsed = JSON.parse(raw || "[]");
+    return Array.isArray(parsed) ? [...new Set(parsed.map(Number).filter((n) => Number.isInteger(n) && n > 0))] : [];
+  } catch { return []; }
+}
+async function issueStoreAccessToken(db: Db, storeIds: number[]): Promise<string> {
+  const ids = [...new Set(storeIds.filter((id) => Number.isInteger(id) && id > 0))];
+  if (!ids.length) return "";
+  const token = newOpaqueToken("mf_loja");
+  const now = new Date();
+  await db.insert(schema.storeAccessSessions).values({
+    tokenHash: await hashSessionToken(token),
+    storeIdsJson: JSON.stringify(ids),
+    createdAt: now,
+    expiresAt: new Date(now.getTime() + STORE_ACCESS_DAYS * 24 * 60 * 60 * 1000),
+    lastUsedAt: now,
+  });
+  return token;
+}
+async function validateStoreAccessToken(db: Db, token: string): Promise<number[]> {
+  const clean = (token ?? "").trim();
+  if (!clean) return [];
+  const hash = await hashSessionToken(clean);
+  const [row] = await db.select().from(schema.storeAccessSessions).where(eq(schema.storeAccessSessions.tokenHash, hash));
+  if (!row || row.revokedAt || row.expiresAt.getTime() <= Date.now()) return [];
+  const ids = parseStoreIdsJson(row.storeIdsJson);
+  if (!ids.length) return [];
+  // Só lojas que ainda existem: loja apagada sai do alcance do token.
+  const stores = await db.select({ id: schema.stores.id }).from(schema.stores).where(inArray(schema.stores.id, ids));
+  const alive = stores.map((store) => store.id);
+  const last = row.lastUsedAt?.getTime() ?? 0;
+  if (Date.now() - last > 24 * 60 * 60 * 1000) {
+    await db.update(schema.storeAccessSessions).set({ lastUsedAt: new Date() }).where(eq(schema.storeAccessSessions.id, row.id)).catch(() => undefined);
+  }
+  return alive;
+}
+async function revokeStoreAccessSessions(db: Db, storeIds: number[], exceptToken = ""): Promise<void> {
+  const ids = new Set(storeIds);
+  if (!ids.size) return;
+  const exceptHash = exceptToken ? await hashSessionToken(exceptToken) : "";
+  const rows = await db.select().from(schema.storeAccessSessions);
+  const now = new Date();
+  for (const row of rows) {
+    if (row.revokedAt || (exceptHash && sameHash(row.tokenHash, exceptHash))) continue;
+    if (parseStoreIdsJson(row.storeIdsJson).some((id) => ids.has(id))) {
+      await db.update(schema.storeAccessSessions).set({ revokedAt: now }).where(eq(schema.storeAccessSessions.id, row.id));
+    }
+  }
+}
+async function revokeStoreAccessToken(db: Db, token: string): Promise<void> {
+  const clean = (token ?? "").trim();
+  if (!clean) return;
+  await db.update(schema.storeAccessSessions).set({ revokedAt: new Date() })
+    .where(eq(schema.storeAccessSessions.tokenHash, await hashSessionToken(clean)));
 }
 
 export type PaymentProviderName = "manual" | "mercadopago" | "asaas" | "stub";
@@ -518,36 +605,101 @@ export function mercadoPagoOrderState(order: any): ProviderChargeState {
   return "unknown";
 }
 
-/** Consulta a cobrança no provedor (não confia só no payload do webhook). */
-async function providerChargeState(chargeId: string, accessToken = ""): Promise<ProviderChargeState> {
+export type ProviderChargeDetails = {
+  state: ProviderChargeState;
+  amountCents: number | null;
+  externalReference: string;
+};
+
+function centsFromProviderAmount(value: unknown): number | null {
+  const n = typeof value === "number" ? value : Number(String(value ?? "").replace(",", "."));
+  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) : null;
+}
+
+/**
+ * Consulta a cobrança no provedor (não confia só no payload do webhook) e
+ * devolve também valor + referência externa: pagamento só libera fatura/
+ * pedido se for daquela cobrança, naquele valor e naquela referência.
+ */
+async function providerChargeDetails(chargeId: string, accessToken = ""): Promise<ProviderChargeDetails> {
   const provider = paymentProvider();
   if (provider.name === "stub") {
     const order = stubOrders().get(chargeId);
-    return order ? mercadoPagoOrderState(order) : "unknown";
+    if (!order) return { state: "unknown", amountCents: null, externalReference: "" };
+    return {
+      state: mercadoPagoOrderState(order),
+      amountCents: centsFromProviderAmount(order.total_amount ?? order.transactions?.payments?.[0]?.amount),
+      externalReference: String(order.external_reference ?? ""),
+    };
   }
   // Cobrança do pedido do cliente é consultada com o token do lojista
   // (a order é da conta dele); a da mensalidade, com a chave da plataforma.
   if (accessToken) {
     const res = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(chargeId)}`, { headers: { authorization: `Bearer ${accessToken}` } });
     const body: any = await res.json().catch(() => ({}));
-    return res.ok ? mercadoPagoOrderState(body) : "unknown";
+    if (!res.ok) return { state: "unknown", amountCents: null, externalReference: "" };
+    return { state: mercadoPagoOrderState(body), amountCents: centsFromProviderAmount(body?.total_amount ?? body?.transactions?.payments?.[0]?.amount), externalReference: String(body?.external_reference ?? "") };
   }
-  if (!provider.configured) return "unknown";
+  if (!provider.configured) return { state: "unknown", amountCents: null, externalReference: "" };
   const key = paymentApiKey();
   if (provider.name === "mercadopago") {
     const res = await fetch(`https://api.mercadopago.com/v1/orders/${encodeURIComponent(chargeId)}`, { headers: { authorization: `Bearer ${key}` } });
     const body: any = await res.json().catch(() => ({}));
-    return res.ok ? mercadoPagoOrderState(body) : "unknown";
+    if (!res.ok) return { state: "unknown", amountCents: null, externalReference: "" };
+    return { state: mercadoPagoOrderState(body), amountCents: centsFromProviderAmount(body?.total_amount ?? body?.transactions?.payments?.[0]?.amount), externalReference: String(body?.external_reference ?? "") };
   }
   const asaasBase = envVar("PAYMENT_ENV").toLowerCase() === "sandbox" ? "https://api-sandbox.asaas.com/v3" : "https://api.asaas.com/v3";
   const res = await fetch(`${asaasBase}/payments/${encodeURIComponent(chargeId)}`, { headers: { access_token: key } });
   const body: any = await res.json().catch(() => ({}));
-  if (!res.ok) return "unknown";
+  if (!res.ok) return { state: "unknown", amountCents: null, externalReference: "" };
   const st = String(body?.status ?? "");
-  if (["RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"].includes(st)) return "paid";
-  if (st === "OVERDUE") return "expired";
-  if (["REFUNDED", "DELETED", "CHARGEBACK_REQUESTED"].includes(st)) return "failed";
-  return "pending";
+  const state: ProviderChargeState = ["RECEIVED", "CONFIRMED", "RECEIVED_IN_CASH"].includes(st)
+    ? "paid"
+    : st === "OVERDUE" ? "expired"
+    : ["REFUNDED", "DELETED", "CHARGEBACK_REQUESTED"].includes(st) ? "failed"
+    : "pending";
+  return { state, amountCents: centsFromProviderAmount(body?.value), externalReference: String(body?.externalReference ?? "") };
+}
+
+async function providerChargeState(chargeId: string, accessToken = ""): Promise<ProviderChargeState> {
+  return (await providerChargeDetails(chargeId, accessToken)).state;
+}
+
+/**
+ * Segredos aceitos do webhook. Em 2026-12-14 o PAYMENT_WEBHOOK_SECRET da
+ * Railway foi trocado pelo segredo da aplicação nova (Pix do cliente) e a
+ * aplicação antiga (mensalidade) pode ter ficado com outro segredo: aceitar
+ * o atual + o antigo/extra evita mensalidade paga não liberar a loja.
+ * Configure o antigo em PAYMENT_WEBHOOK_SECRET_OLD (ou vários, separados
+ * por vírgula, em PAYMENT_WEBHOOK_SECRETS). Nenhum valor mora no código.
+ */
+export function paymentWebhookSecrets(): string[] {
+  const raw = [
+    envVar("PAYMENT_WEBHOOK_SECRET"),
+    envVar("PAYMENT_WEBHOOK_SECRET_OLD"),
+    envVar("PAYMENT_WEBHOOK_SECRETS"),
+    envVar("MERCADOPAGO_WEBHOOK_SECRET"),
+    envVar("MERCADOPAGO_WEBHOOK_SECRET_OLD"),
+  ];
+  const out: string[] = [];
+  for (const item of raw) {
+    for (const part of item.split(/[,;\n]/)) {
+      const value = part.trim();
+      if (value && !out.includes(value)) out.push(value);
+    }
+  }
+  return out;
+}
+
+export function secretEquals(a: string, b: string): boolean {
+  const left = Buffer.from(a ?? "");
+  const right = Buffer.from(b ?? "");
+  if (!left.length || left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+export function paymentWebhookSecretOk(secret: string): boolean {
+  return paymentWebhookSecrets().some((candidate) => secretEquals(secret, candidate));
 }
 
 
@@ -809,7 +961,17 @@ export async function syncPixOrderPayment(db: Db, order: typeof schema.orders.$i
   let state: ProviderChargeState = "unknown";
   try {
     const token = await mercadoPagoSellerToken(db, store);
-    state = await providerChargeState(order.paymentChargeId, token);
+    const details = await providerChargeDetails(order.paymentChargeId, token);
+    state = details.state;
+    if (state === "paid") {
+      const expectedRef = `maiafood-pedido-${order.storeId}-${order.id}`;
+      const amountOk = details.amountCents === null || details.amountCents === order.totalCents;
+      const refOk = !details.externalReference || details.externalReference === expectedRef;
+      if (!amountOk || !refOk) {
+        await auditLog(db, "pix_pedido_divergente", `Pedido ${order.id} da loja ${order.storeId}: cobrança paga com valor/referência divergente; pedido não liberado automaticamente.`);
+        return order;
+      }
+    }
   } catch { state = "unknown"; }
   if (state === "paid") return releasePaidPixOrder(db, order);
   if (!awaiting) return order;
@@ -906,7 +1068,20 @@ async function salesOfMonth(db: Db, storeId: number, year: number, month: number
  * seguinte, cobrança PIX do provedor quando configurado; sem provedor,
  * PIX manual com a chave da plataforma (fallback honesto).
  */
+const monthlyInvoiceLocks = new Map<string, Promise<unknown>>();
+/** Uma geração por loja+mês de cada vez neste servidor: duas aberturas do
+ *  painel ao mesmo tempo não duplicam fatura/cobrança da mensalidade. */
 async function ensureMonthlyInvoice(db: Db, storeId: number, referenceMonth: string) {
+  const key = `${storeId}:${referenceMonth}`;
+  const previous = monthlyInvoiceLocks.get(key) ?? Promise.resolve();
+  const run = previous.catch(() => undefined).then(() => ensureMonthlyInvoiceInner(db, storeId, referenceMonth));
+  monthlyInvoiceLocks.set(key, run);
+  try { return await run; } finally {
+    if (monthlyInvoiceLocks.get(key) === run) monthlyInvoiceLocks.delete(key);
+  }
+}
+
+async function ensureMonthlyInvoiceInner(db: Db, storeId: number, referenceMonth: string) {
   const parsed = parseMonthKey(referenceMonth);
   if (!parsed) throw new Error("Mês de referência inválido (use YYYY-MM).");
   const store = await requireStore(db, storeId);
@@ -2236,9 +2411,10 @@ async function findDeviceSessionByCourierTokenHash(db: Db, tokenHash: string) {
   const rows = await db.select().from(schema.deviceSessions);
   return rows.find((r) => r.courierId && r.courierTokenHash && sameHash(tokenHash, r.courierTokenHash)) ?? null;
 }
-async function saveDeviceSessionRow(db: Db, deviceKey: string, patch: { storeId?: number | null; storeTokenHash?: string; courierId?: number | null; courierTokenHash?: string }) {
-  const setObj: { storeId?: number | null; storeTokenHash?: string; courierId?: number | null; courierTokenHash?: string; updatedAt: Date } = { updatedAt: new Date() };
+async function saveDeviceSessionRow(db: Db, deviceKey: string, patch: { storeId?: number | null; storeIdsJson?: string; storeTokenHash?: string; courierId?: number | null; courierTokenHash?: string }) {
+  const setObj: { storeId?: number | null; storeIdsJson?: string; storeTokenHash?: string; courierId?: number | null; courierTokenHash?: string; updatedAt: Date } = { updatedAt: new Date() };
   if (patch.storeId !== undefined) setObj.storeId = patch.storeId;
+  if (patch.storeIdsJson !== undefined) setObj.storeIdsJson = patch.storeIdsJson;
   if (patch.storeTokenHash !== undefined) setObj.storeTokenHash = patch.storeTokenHash;
   if (patch.courierId !== undefined) setObj.courierId = patch.courierId;
   if (patch.courierTokenHash !== undefined) setObj.courierTokenHash = patch.courierTokenHash;
@@ -2249,6 +2425,7 @@ async function saveDeviceSessionRow(db: Db, deviceKey: string, patch: { storeId?
     await db.insert(schema.deviceSessions).values({
       deviceKey,
       storeId: patch.storeId ?? null,
+      storeIdsJson: patch.storeIdsJson ?? "[]",
       storeTokenHash: patch.storeTokenHash ?? "",
       courierId: patch.courierId ?? null,
       courierTokenHash: patch.courierTokenHash ?? "",
@@ -2256,10 +2433,10 @@ async function saveDeviceSessionRow(db: Db, deviceKey: string, patch: { storeId?
   }
 }
 /** Move a sessão da loja da linha antiga para a linha da chave atual do aparelho (quando a sessão foi achada pelo token, mas o aparelho perdeu a chave antiga). */
-async function rebindStoreSession(db: Db, fromRow: { deviceKey: string; storeId: number | null; storeTokenHash: string }, deviceKey: string) {
+async function rebindStoreSession(db: Db, fromRow: { deviceKey: string; storeId: number | null; storeIdsJson?: string; storeTokenHash: string }, deviceKey: string) {
   if (fromRow.deviceKey === deviceKey || !fromRow.storeId) return;
-  await saveDeviceSessionRow(db, fromRow.deviceKey, { storeId: null, storeTokenHash: "" });
-  await saveDeviceSessionRow(db, deviceKey, { storeId: fromRow.storeId, storeTokenHash: fromRow.storeTokenHash });
+  await saveDeviceSessionRow(db, fromRow.deviceKey, { storeId: null, storeIdsJson: "[]", storeTokenHash: "" });
+  await saveDeviceSessionRow(db, deviceKey, { storeId: fromRow.storeId, storeIdsJson: fromRow.storeIdsJson ?? "[]", storeTokenHash: fromRow.storeTokenHash });
 }
 /** Move a sessão do motoboy da linha antiga para a linha da chave atual do aparelho (mesma auto-cura da sessão da loja). */
 async function rebindCourierSession(db: Db, fromRow: { deviceKey: string; courierId: number | null; courierTokenHash: string }, deviceKey: string) {
@@ -2288,15 +2465,16 @@ export function viewerKeyOf(ctx: Ctx): string | null {
   if (v.source === "peer") return `peer:${v.museId}`;
   return `cf:${v.shareId}:${v.tokenId}`;
 }
-async function saveViewerSessionRow(db: Db, viewerKey: string, patch: { storeId?: number | null; courierId?: number | null }) {
+async function saveViewerSessionRow(db: Db, viewerKey: string, patch: { storeId?: number | null; storeIdsJson?: string; courierId?: number | null }) {
   const [existing] = await db.select().from(schema.viewerSessions).where(eq(schema.viewerSessions.viewerKey, viewerKey));
   if (existing) {
-    const setObj: { storeId?: number | null; courierId?: number | null; updatedAt: Date } = { updatedAt: new Date() };
+    const setObj: { storeId?: number | null; storeIdsJson?: string; courierId?: number | null; updatedAt: Date } = { updatedAt: new Date() };
     if (patch.storeId !== undefined) setObj.storeId = patch.storeId;
+    if (patch.storeIdsJson !== undefined) setObj.storeIdsJson = patch.storeIdsJson;
     if (patch.courierId !== undefined) setObj.courierId = patch.courierId;
     await db.update(schema.viewerSessions).set(setObj).where(eq(schema.viewerSessions.id, existing.id));
   } else {
-    await db.insert(schema.viewerSessions).values({ viewerKey, storeId: patch.storeId ?? null, courierId: patch.courierId ?? null });
+    await db.insert(schema.viewerSessions).values({ viewerKey, storeId: patch.storeId ?? null, storeIdsJson: patch.storeIdsJson ?? "[]", courierId: patch.courierId ?? null });
   }
 }
 export type ItemOptions = {
@@ -3820,7 +3998,7 @@ const cmvReportShape = z.object({
   })),
 });
 
-export const Actions = {
+const ActionsInternal = {
 
   ownerLogin: defineAction({
     description: "Entrada do dono da plataforma no Painel do dono: confere a senha definida na variável MAIA_OWNER_PASSWORD do servidor e devolve um token de sessão assinado (30 dias). Cliente e lojista não entram aqui.",
@@ -3861,14 +4039,15 @@ export const Actions = {
   }),
 
   listMyStores: defineAction({
-    description: "Multicidade: lista todas as lojas do mesmo dono da loja informada (mesmo e-mail, CPF/CNPJ ou WhatsApp do cadastro), para o dono com várias lojas achar e trocar entre elas no painel. Cada loja vem com cidade/UF, aberta/fechada, pedidos pendentes e vendas de hoje/do mês.",
+    description: "Multicidade: lista as lojas que o token do dono lojista alcança (comprovadas por senha no login/cadastro), para trocar entre elas no painel. Compartilhar e-mail/CPF/WhatsApp, sozinho, não dá acesso a loja de outro dono.",
     request: z.object({ storeId: z.number().int().positive() }),
     response: z.object({ stores: z.array(storeShape), total: z.number() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
       const rows = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
-      const mine = sameOwnerStores(rows, args.storeId);
+      const actor = (args as any)._actor as Actor | undefined;
+      const mine = actor?.platform ? sameOwnerStores(rows, args.storeId) : rows.filter((row) => actor?.storeIds.includes(row.id));
       const stores = [];
       for (const row of mine) stores.push(await storeRow(db, row));
       return { stores, total: stores.length };
@@ -3889,7 +4068,10 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       let canManage = false;
-      if (args.staffId && args.staffToken && !args.ownerPassword && !args.adminToken) {
+      if ((args as any)._ownerTokenList) {
+        // Token do dono lojista conferido no invólucro: lista em leitura;
+        // cadastrar/editar continua pedindo a senha principal.
+      } else if (args.staffId && args.staffToken && !args.ownerPassword && !args.adminToken) {
         const me = await requireStaff(db, args.staffId, args.staffToken);
         if (me.storeId !== args.storeId) throw new Error("Seu acesso é de outra loja. Você só entra na sua loja.");
         if (!staffPermissionsOf(me).includes("equipe")) throw new Error("O dono não liberou esta parte para o seu acesso. Fale com o dono da loja se precisar.");
@@ -4304,7 +4486,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [found] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!found) throw new Error("Pedido não encontrado.");
-      if (found.customerPhone && args.phone && !phonesMatch(found.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
+      if (found.customerPhone && !phonesMatch(found.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
       // Acompanhamento também confirma o Pix (consulta no Mercado Pago):
       // mesmo se o webhook atrasar, pagou -> libera aqui na hora.
       const order = found.status === "aguardando_pagamento" ? await syncPixOrderPayment(db, found).catch(() => found) : found;
@@ -4331,7 +4513,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
-      if (order.customerPhone && args.phone && !phonesMatch(order.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
+      if (order.customerPhone && !phonesMatch(order.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
       if (order.status !== "entregue") throw new Error("A avaliação abre depois que o pedido é entregue.");
       const [existing] = await db.select().from(schema.orderReviews).where(eq(schema.orderReviews.orderId, order.id));
       if (existing) {
@@ -4661,6 +4843,17 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      const [category] = await db.select().from(schema.categories).where(eq(schema.categories.id, args.categoryId));
+      if (!category || category.storeId !== args.storeId) throw new Error("Este grupo pertence a outra loja.");
+      const actorItem = (args as any)._actor as Actor | undefined;
+      if (actorItem?.staff && !actorItem.platform && !actorItem.storeIds.includes(args.storeId)) {
+        let preservedCost: number | null = null;
+        if (args.id) {
+          const [oldItem] = await db.select().from(schema.items).where(eq(schema.items.id, args.id));
+          preservedCost = oldItem?.costCents ?? null;
+        }
+        args = { ...args, costCents: preservedCost };
+      }
       const fields = {
         categoryId: args.categoryId,
         name: args.name,
@@ -4989,6 +5182,10 @@ export const Actions = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      const actorRaw = (args as any)._actor as Actor | undefined;
+      if (actorRaw?.staff && !actorRaw.platform && !actorRaw.storeIds.includes(args.storeId)) {
+        args = { ...args, costCents: 0, packageCents: null, packageQuantityMilli: null, yieldPercent: null, category: "", supplier: "" };
+      }
       if ((args.packageCents ?? 0) > 0 !== (args.packageQuantityMilli ?? 0) > 0) {
         throw new Error("Pacote precisa do valor e de quanto ele traz (ex.: R$ 72,00 com 120 fatias).");
       }
@@ -5391,6 +5588,9 @@ export const Actions = {
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
       const current = await requireStore(db, args.storeId);
+      const actor = (args as any)._actor as Actor | undefined;
+      const staffOnly = Boolean(actor?.staff) && !actor?.platform && !actor?.storeIds.includes(args.storeId);
+      if (staffOnly) args = { ...args, deliveryFeeCents: current.deliveryFeeCents };
       const cityUf = checkedCityUf(args.city ?? current.city ?? "", args.state ?? current.state ?? "");
       await db
         .update(schema.stores)
@@ -5440,9 +5640,10 @@ export const Actions = {
       password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72).default(""),
       createdByOwner: z.boolean().default(false), adminToken: z.string().max(300).default(""), 
     }),
-    response: z.object({ id: z.number(), slug: z.string(), referralCode: z.string(), referredByStoreId: z.number().nullable(), referredByName: z.string() }),
+    response: z.object({ id: z.number(), slug: z.string(), referralCode: z.string(), referredByStoreId: z.number().nullable(), referredByName: z.string(), accessToken: z.string() }),
     async handler(ctx, args) {
       if (args.createdByOwner) await requireOwner(args.adminToken);
+      if (!args.password || args.password.length < 4) throw new Error("Crie uma senha de pelo menos 4 caracteres para a loja. É ela que protege o painel — loja sem senha não entra mais só com e-mail/WhatsApp.");
       const db = ctx.db<typeof schema>();
       const taxDigits = args.taxId.replace(/\D/g, "");
       if (taxDigits.length !== 11 && taxDigits.length !== 14) {
@@ -5541,7 +5742,18 @@ export const Actions = {
         await db.insert(schema.categories).values({ storeId: row.id, name: starter[i]!, sortOrder: i });
       }
       ctx.invalidateQueries();
-      return { id: row.id, slug, referralCode: slug, referredByStoreId: referredBy?.id ?? null, referredByName: referredBy?.name ?? "" };
+      // Token só para quem cadastrou a própria loja (senha comprovada aqui).
+      // Loja criada pelo dono da plataforma: o lojista entra com a senha
+      // dele; o navegador do dono não vira lojista em silêncio.
+      let accessToken = "";
+      if (!args.createdByOwner) {
+        const verifiedIds = [row.id];
+        for (const other of sameOwner) {
+          if (other.passwordHash && args.password && (await verifyPassword(args.password, other.passwordHash))) verifiedIds.push(other.id);
+        }
+        accessToken = await issueStoreAccessToken(db, verifiedIds);
+      }
+      return { id: row.id, slug, referralCode: slug, referredByStoreId: referredBy?.id ?? null, referredByName: referredBy?.name ?? "", accessToken };
     },
   }),
 
@@ -5635,9 +5847,9 @@ export const Actions = {
   }),
 
   loginStore: defineAction({
-    description: "Login do lojista: encontra a loja pelo e-mail, WhatsApp ou CPF/CNPJ e confere a senha (hash). Lojas antigas sem senha cadastrada entram só com o identificador e podem criar a senha no Perfil.",
+    description: "Login do lojista: encontra a loja pelo e-mail, WhatsApp ou CPF/CNPJ, confere a senha (hash) e emite token de acesso só para as lojas comprovadas por essa senha. Loja antiga sem senha não entra só com identificador: cria a senha por Esqueci a Senha/suporte.",
     request: z.object({ identifier: z.string().trim().min(3).max(120), password: z.string().max(72).default("") }),
-    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), hasPassword: z.boolean(), totalOrders: z.number(), city: z.string(), state: z.string(), cityLabel: z.string() })) }),
+    response: z.object({ stores: z.array(z.object({ id: z.number(), name: z.string(), slug: z.string(), hasPassword: z.boolean(), totalOrders: z.number(), city: z.string(), state: z.string(), cityLabel: z.string() })), accessToken: z.string() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const raw = args.identifier.trim();
@@ -5654,33 +5866,49 @@ export const Actions = {
       if (matches.length === 0) throw new Error("Nenhuma loja encontrada com esse e-mail, WhatsApp ou CPF/CNPJ. Confira o dado ou crie sua loja.");
       const ok: typeof matches = [];
       for (const s of matches) {
-        if (!s.passwordHash) { ok.push(s); continue; }
-        if (args.password && (await verifyPassword(args.password, s.passwordHash))) ok.push(s);
+        if (s.passwordHash && args.password && (await verifyPassword(args.password, s.passwordHash))) ok.push(s);
       }
-      if (ok.length === 0) throw new Error("Senha incorreta para esta loja. Tente de novo ou use a recuperação de senha.");
+      if (ok.length === 0) {
+        if (matches.every((s) => !s.passwordHash)) throw new Error("Esta loja ainda não tem senha principal. Toque em Esqueci a Senha para criar a senha com o código do e-mail cadastrado ou do suporte — sem senha, o painel não abre mais só com e-mail/WhatsApp.");
+        throw new Error("Senha incorreta para esta loja. Tente de novo ou use a recuperação de senha.");
+      }
+      // Outras lojas do mesmo dono só entram no token se a MESMA senha
+      // conferir nelas também (prova, não só dado compartilhado).
+      const tokenStoreIds = new Set(ok.map((s) => s.id));
+      for (const s of ok) {
+        for (const other of sameOwnerStores(rows, s.id)) {
+          if (!tokenStoreIds.has(other.id) && other.passwordHash && args.password && (await verifyPassword(args.password, other.passwordHash))) tokenStoreIds.add(other.id);
+        }
+      }
       // totalOrders ajuda a distinguir cadastros duplicados com o mesmo nome
       // na tela de escolha: a loja de verdade é a que tem pedidos/cardápio.
       const allOrders = await db.select({ storeId: schema.orders.storeId }).from(schema.orders);
       const countByStore = new Map<number, number>();
       for (const o of allOrders) countByStore.set(o.storeId, (countByStore.get(o.storeId) ?? 0) + 1);
-      return { stores: ok.map((s) => ({ id: s.id, name: s.name, slug: s.slug, hasPassword: Boolean(s.passwordHash), totalOrders: countByStore.get(s.id) ?? 0, city: normalizeCity(s.city), state: normalizeUf(s.state), cityLabel: cityLabelOf(s) })) };
+      const accessToken = await issueStoreAccessToken(db, [...tokenStoreIds]);
+      return { stores: ok.map((s) => ({ id: s.id, name: s.name, slug: s.slug, hasPassword: Boolean(s.passwordHash), totalOrders: countByStore.get(s.id) ?? 0, city: normalizeCity(s.city), state: normalizeUf(s.state), cityLabel: cityLabelOf(s) })), accessToken };
     },
   }),
 
   setStorePassword: defineAction({
-    description: "Define ou troca a senha da loja (salva só o hash). Loja que JÁ tem senha: só troca com a senha atual correta ou com a sessão do dono da plataforma — ninguém troca a senha da loja dos outros (ex.: pelo link de indicação) para depois entrar no painel dela. Primeira senha de loja antiga continua pelo Perfil.",
+    description: "Define ou troca a senha principal da loja (salva só o hash), só com token do dono da loja + senha atual, ou sessão do dono da plataforma. Trocar a senha encerra os tokens antigos da loja e emite um novo para quem trocou.",
     request: z.object({ storeId: z.number().int().positive(), password: z.string().min(4, "A senha precisa de pelo menos 4 caracteres.").max(72), currentPassword: z.string().max(72).default(""), adminToken: z.string().max(300).default("") }),
-    response: z.object({ ok: z.literal(true) }),
-    async handler(ctx, args): Promise<{ ok: true }> {
+    response: z.object({ ok: z.literal(true), accessToken: z.string() }),
+    async handler(ctx, args): Promise<{ ok: true; accessToken: string }> {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
+      const actor = (args as any)._actor as Actor | undefined;
+      const byPlatform = Boolean(actor?.platform) || (Boolean(args.adminToken) && (await isOwnerTokenValid(args.adminToken)));
       if (store.passwordHash) {
-        const byOwner = Boolean(args.adminToken) && (await isOwnerTokenValid(args.adminToken));
         const byCurrent = Boolean(args.currentPassword) && (await verifyPassword(args.currentPassword, store.passwordHash));
-        if (!byOwner && !byCurrent) throw new Error("Para trocar a senha desta loja, digite a senha atual dela. Sem a senha atual, fale com o suporte do Maia Food.");
+        if (!byPlatform && !byCurrent) throw new Error("Para trocar a senha desta loja, digite a senha atual dela. Sem a senha atual, use Esqueci a Senha ou fale com o suporte do Maia Food.");
+      } else if (!byPlatform) {
+        throw new Error("Esta loja ainda não tem senha principal. Crie a senha por Esqueci a Senha (código no e-mail cadastrado ou liberado pelo suporte).");
       }
       await db.update(schema.stores).set({ passwordHash: await hashPassword(args.password) }).where(eq(schema.stores.id, args.storeId));
-      ctx.invalidateQueries(); return { ok: true };
+      const accessToken = byPlatform ? "" : await issueStoreAccessToken(db, actor?.storeIds?.length ? actor.storeIds : [args.storeId]);
+      await revokeStoreAccessSessions(db, [args.storeId], accessToken);
+      ctx.invalidateQueries(); return { ok: true, accessToken };
     },
   }),
 
@@ -5770,8 +5998,8 @@ export const Actions = {
       password: z.string().min(6, "A senha nova precisa de pelo menos 6 caracteres.").max(72),
       publicRef: z.string().trim().max(20).default(""),
     }),
-    response: z.object({ ok: z.literal(true), stores: z.array(z.object({ id: z.number(), name: z.string() })) }),
-    async handler(ctx, args): Promise<{ ok: true; stores: { id: number; name: string }[] }> {
+    response: z.object({ ok: z.literal(true), stores: z.array(z.object({ id: z.number(), name: z.string() })), accessToken: z.string() }),
+    async handler(ctx, args): Promise<{ ok: true; stores: { id: number; name: string }[]; accessToken: string }> {
       const db = ctx.db<typeof schema>();
       const now = new Date();
       const allStores = await db.select().from(schema.stores).orderBy(asc(schema.stores.id));
@@ -5830,17 +6058,19 @@ export const Actions = {
       // num aparelho perdido não continua dentro depois da recuperação.
       const sessions = await db.select().from(schema.deviceSessions);
       for (const session of sessions.filter((row) => row.storeId && storeIds.includes(row.storeId))) {
-        await db.update(schema.deviceSessions).set({ storeId: null, storeTokenHash: "", updatedAt: now })
+        await db.update(schema.deviceSessions).set({ storeId: null, storeIdsJson: "[]", storeTokenHash: "", updatedAt: now })
           .where(eq(schema.deviceSessions.id, session.id));
       }
       const viewerRows = await db.select().from(schema.viewerSessions);
       for (const row of viewerRows.filter((item) => item.storeId && storeIds.includes(item.storeId))) {
-        await db.update(schema.viewerSessions).set({ storeId: null, updatedAt: now })
+        await db.update(schema.viewerSessions).set({ storeId: null, storeIdsJson: "[]", updatedAt: now })
           .where(eq(schema.viewerSessions.id, row.id));
       }
+      await revokeStoreAccessSessions(db, storeIds);
+      const accessToken = await issueStoreAccessToken(db, storeIds);
       await auditLog(db, "senha_recuperacao_usada", `Pedido ${request.publicRef} usado; senha nova criada para ${stores.map((store) => store.name).join(", ")}.`);
       ctx.invalidateQueries();
-      return { ok: true, stores: stores.map((store) => ({ id: store.id, name: store.name })) };
+      return { ok: true, stores: stores.map((store) => ({ id: store.id, name: store.name })), accessToken };
     },
   }),
 
@@ -6416,6 +6646,7 @@ export const Actions = {
       }
       await db.delete(schema.socialPosts).where(eq(schema.socialPosts.storeId, args.storeId));
       await db.delete(schema.socialFollows).where(eq(schema.socialFollows.storeId, args.storeId));
+      await revokeStoreAccessSessions(db, [args.storeId]);
       await db.delete(schema.stores).where(eq(schema.stores.id, args.storeId));
       ctx.invalidateQueries();
       return { ok: true };
@@ -6734,6 +6965,10 @@ export const Actions = {
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
       const currentStore = await requireStore(db, args.storeId);
+      const actorFull = (args as any)._actor as Actor | undefined;
+      if (actorFull?.staff && !actorFull.platform && !actorFull.storeIds.includes(args.storeId)) {
+        args = { ...args, email: currentStore.email ?? "", taxId: currentStore.taxId ?? "", deliveryFeeCents: currentStore.deliveryFeeCents, pixKey: currentStore.pixKey ?? "", paymentMethods: currentStore.paymentMethods ?? args.paymentMethods, loyaltyEnabled: currentStore.loyaltyEnabled ?? false, cashbackPercent: currentStore.cashbackPercent ?? 5 };
+      }
       const nextAcceptsDelivery = args.acceptsDelivery ?? currentStore.acceptsDelivery ?? true;
       const nextAcceptsPickup = args.acceptsPickup ?? currentStore.acceptsPickup ?? true;
       if (!nextAcceptsDelivery && !nextAcceptsPickup) throw new Error("Deixe pelo menos um tipo de pedido ligado: Delivery ou Retirada.");
@@ -7500,6 +7735,10 @@ export const Actions = {
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
+      const actorExtras = (args as any)._actor as Actor | undefined;
+      if (args.deleted && actorExtras?.staff && !actorExtras.platform && !(args.storeId && actorExtras.storeIds.includes(args.storeId))) {
+        throw new Error("Apagar produto é só do dono da loja. Gerente pode pausar o que acabou e reativar depois.");
+      }
       if (args.storeId) { const [it] = await db.select().from(schema.items).where(eq(schema.items.id, args.id)); if (it && it.storeId !== args.storeId) throw new Error("Este item pertence a outra loja."); }
       await db.update(schema.items).set({ code: args.code, tag: args.tag, stock: args.stock, isUpsell: args.isUpsell, isHighlight: args.isHighlight, complements: args.complements, deleted: args.deleted }).where(eq(schema.items.id, args.id));
       ctx.invalidateQueries(); return { ok: true };
@@ -8024,7 +8263,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [found] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!found) throw new Error("Pedido não encontrado.");
-      if (found.customerPhone && args.phone && !phonesMatch(found.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
+      if (found.customerPhone && !phonesMatch(found.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
       const order = await syncPixOrderPayment(db, found).catch(() => found);
       const store = await requireStore(db, order.storeId);
       ctx.invalidateQueries();
@@ -8047,7 +8286,7 @@ export const Actions = {
       const db = ctx.db<typeof schema>();
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
-      if (order.customerPhone && args.phone && !phonesMatch(order.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
+      if (order.customerPhone && !phonesMatch(order.customerPhone, args.phone)) throw new Error("Telefone não confere com o deste pedido.");
       if (order.status !== "aguardando_pagamento") throw new Error("Este pedido não está aguardando pagamento — não dá para cancelar por aqui. Fale com a loja.");
       const updated = await cancelUnpaidPixOrder(db, order, "cancelado");
       ctx.invalidateQueries();
@@ -8066,8 +8305,7 @@ export const Actions = {
     response: z.object({ ok: z.boolean(), paid: z.boolean(), invoiceId: z.number().nullable(), orderId: z.number().nullable(), storeId: z.number().nullable(), blocked: z.boolean() }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
-      const expected = envVar("PAYMENT_WEBHOOK_SECRET");
-      if (!expected || args.secret !== expected) throw new Error("Webhook recusado: segredo inválido ou não configurado no servidor.");
+      if (!paymentWebhookSecretOk(args.secret)) throw new Error("Webhook recusado: segredo inválido ou não configurado no servidor.");
       const provider = paymentProvider();
       if (provider.name === "stub") {
         // Simula a order mudando de estado no "provedor" (só teste local);
@@ -8075,11 +8313,13 @@ export const Actions = {
         const stubOrder = stubOrders().get(args.chargeId);
         if (stubOrder) {
           const st = args.status.toLowerCase();
-          if (["paid", "processed", "accredited", "approved"].includes(st)) {
+          if (["paid", "processed", "accredited", "approved", "paid_wrong_amount", "paid_wrong_ref"].includes(st)) {
+            if (st === "paid_wrong_amount") stubOrder.total_amount = (Number(stubOrder.total_amount || 0) + 1).toFixed(2);
+            if (st === "paid_wrong_ref") stubOrder.external_reference = "maiafood-mensalidade-999999-2000-01-teste";
             stubOrder.status = "processed"; stubOrder.status_detail = "accredited";
             stubOrder.transactions.payments[0].status = "processed";
             stubOrder.transactions.payments[0].status_detail = "accredited";
-          } else if (["expired", "canceled", "cancelled", "failed"].includes(st)) {
+          } else if (["expired", "canceled", "cancelled", "failed", "refunded"].includes(st)) {
             stubOrder.status = st === "cancelled" ? "canceled" : st;
             stubOrder.status_detail = stubOrder.status;
             stubOrder.transactions.payments[0].status = stubOrder.status;
@@ -8097,9 +8337,19 @@ export const Actions = {
       }
       const rows = await db.select().from(schema.invoices).where(eq(schema.invoices.providerChargeId, args.chargeId));
       const invoice = rows[0] ?? null;
-      if (!invoice) return { ok: true, paid: false, invoiceId: null, orderId: null, storeId: null, blocked: false };
+      if (!invoice) {
+        // Cobrança antiga substituída por regeneração e paga tarde cai aqui:
+        // não inventa baixa; deixa rastro para o dono conferir no provedor.
+        await auditLog(db, "webhook_cobranca_sem_fatura", `Webhook de cobrança ${args.chargeId} sem fatura/pedido correspondente; nenhuma baixa automática.`);
+        return { ok: true, paid: false, invoiceId: null, orderId: null, storeId: null, blocked: false };
+      }
       if (invoice.status === "pago") {
+        const details = await providerChargeDetails(args.chargeId).catch(() => null);
         const { blocked } = await refreshBillingBlock(db, invoice.storeId);
+        if (details && (details.state === "failed" || details.state === "canceled")) {
+          await auditLog(db, "mensalidade_estorno_alerta", `Fatura ${invoice.id} da loja ${invoice.storeId} consta paga, mas o provedor informou ${details.state} na cobrança ${args.chargeId}; conferir estorno antes de qualquer bloqueio manual.`);
+          return { ok: true, paid: false, invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked };
+        }
         return { ok: true, paid: true, invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked };
       }
       if (provider.name === "stub") {
@@ -8108,11 +8358,13 @@ export const Actions = {
         const order = stubOrders().get(args.chargeId);
         if (order) {
           const st = args.status.toLowerCase();
-          if (["paid", "processed", "accredited", "approved"].includes(st)) {
+          if (["paid", "processed", "accredited", "approved", "paid_wrong_amount", "paid_wrong_ref"].includes(st)) {
+            if (st === "paid_wrong_amount") order.total_amount = (Number(order.total_amount || 0) + 1).toFixed(2);
+            if (st === "paid_wrong_ref") order.external_reference = "maiafood-mensalidade-999999-2000-01-teste";
             order.status = "processed"; order.status_detail = "accredited";
             order.transactions.payments[0].status = "processed";
             order.transactions.payments[0].status_detail = "accredited";
-          } else if (["expired", "canceled", "cancelled", "failed"].includes(st)) {
+          } else if (["expired", "canceled", "cancelled", "failed", "refunded"].includes(st)) {
             order.status = st === "cancelled" ? "canceled" : st;
             order.status_detail = order.status;
             order.transactions.payments[0].status = order.status;
@@ -8120,10 +8372,24 @@ export const Actions = {
           }
         }
       }
-      const chargeState = await providerChargeState(args.chargeId);
-      const paid = chargeState === "paid";
+      const details = await providerChargeDetails(args.chargeId);
+      const paid = details.state === "paid";
       if (!paid) return { ok: true, paid: false, invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked: isInvoiceBlockingAt(invoice.dueDate, invoice.status, billingNow()) };
-      await db.update(schema.invoices).set({ status: "pago", paidAt: new Date() }).where(eq(schema.invoices.id, invoice.id));
+      const expectedRefPrefix = `maiafood-mensalidade-${invoice.storeId}-${invoice.referenceMonth}-`;
+      const amountOk = details.amountCents === null || details.amountCents === invoice.amountCents;
+      const refOk = !details.externalReference || details.externalReference.startsWith(expectedRefPrefix);
+      const providerOk = !invoice.provider || invoice.provider === "manual" || invoice.provider === provider.name || !args.provider || invoice.provider === args.provider;
+      if (!amountOk || !refOk || !providerOk) {
+        await auditLog(db, "mensalidade_webhook_divergente", `Fatura ${invoice.id} da loja ${invoice.storeId}: cobrança paga com valor/referência/provedor divergente; fatura não baixada automaticamente.`);
+        return { ok: true, paid: false, invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked: isInvoiceBlockingAt(invoice.dueDate, invoice.status, billingNow()) };
+      }
+      const [paidRow] = await db.update(schema.invoices).set({ status: "pago", paidAt: new Date() })
+        .where(and(eq(schema.invoices.id, invoice.id), eq(schema.invoices.status, "aberto"))).returning();
+      if (!paidRow) {
+        const [again] = await db.select().from(schema.invoices).where(eq(schema.invoices.id, invoice.id));
+        const { blocked } = await refreshBillingBlock(db, invoice.storeId);
+        return { ok: true, paid: again?.status === "pago", invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked };
+      }
       const { blocked } = await refreshBillingBlock(db, invoice.storeId);
       ctx.invalidateQueries();
       return { ok: true, paid: true, invoiceId: invoice.id, orderId: null, storeId: invoice.storeId, blocked };
@@ -8642,8 +8908,8 @@ export const Actions = {
   courierLogin: defineAction({
     description: "Entrada do motoboy na conta dele: e-mail + senha dele, cadastrados pela loja em Configurações > Motoboys. Motoboy antigo sem e-mail entra com o telefone no lugar do e-mail e o código antigo como senha. Devolve só os dados do próprio motoboy e da loja dele.",
     request: z.object({ email: z.string().trim().min(3).max(120), password: z.string().trim().min(1).max(60) }),
-    response: z.object({ courierId: z.number(), storeId: z.number(), courierName: z.string(), storeName: z.string() }),
-    async handler(ctx, args): Promise<{ courierId: number; storeId: number; courierName: string; storeName: string }> {
+    response: z.object({ courierId: z.number(), storeId: z.number(), courierName: z.string(), storeName: z.string(), credential: z.string() }),
+    async handler(ctx, args): Promise<{ courierId: number; storeId: number; courierName: string; storeName: string; credential: string }> {
       const db = ctx.db<typeof schema>();
       const idf = args.email.trim().toLowerCase();
       const digits = idf.replace(/\D/g, "");
@@ -8653,7 +8919,9 @@ export const Actions = {
         const hash = c.passwordHash || c.accessCodeHash;
         if (hash && (await verifyPassword(args.password, hash))) {
           const store = await requireStore(db, c.storeId);
-          return { courierId: c.id, storeId: c.storeId, courierName: c.name, storeName: store.name };
+          const credential = `sessao-${newSessionToken()}`;
+          await db.update(schema.couriers).set({ sessionTokenHash: await hashSessionToken(credential) }).where(eq(schema.couriers.id, c.id));
+          return { courierId: c.id, storeId: c.storeId, courierName: c.name, storeName: store.name, credential };
         }
       }
       throw new Error("E-mail ou senha não conferem. Confira com a sua loja.");
@@ -8726,19 +8994,19 @@ export const Actions = {
   }),
 
   rememberStoreSession: defineAction({
-    description: "Guarda a sessão da loja neste aparelho de forma durável: gera um token, guarda só o hash dele no servidor (amarrado ao aparelho) e devolve o token para o aparelho guardar. Fechar o app não encerra a sessão — só o botão Sair encerra.",
+    description: "Guarda a sessão da loja neste aparelho SOMENTE com token válido do dono daquela loja (login com senha): gera token do aparelho, guarda só o hash e as lojas alcançadas. Sem token do dono, ninguém guarda sessão de loja alheia. Dono da plataforma entrando no painel não amarra o aparelho como lojista.",
     request: z.object({ deviceKey: z.string().trim().min(8).max(80), storeId: z.number().int().positive() }),
     response: z.object({ token: z.string() }),
     async handler(ctx, args): Promise<{ token: string }> {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      const actor = (args as any)._actor as Actor | undefined;
+      if (!actor?.storeIds.includes(args.storeId)) return { token: "" };
       const token = newSessionToken();
-      await saveDeviceSessionRow(db, args.deviceKey, { storeId: args.storeId, storeTokenHash: await hashSessionToken(token) });
-      // Amarra também à conta de quem está usando: é esta amarração que faz a
-      // sessão sobreviver mesmo quando o celular apaga TODO o armazenamento
-      // do aparelho (as cópias em localStorage/cookie/IndexedDB somem juntas).
+      const storeIdsJson = JSON.stringify(actor.storeIds);
+      await saveDeviceSessionRow(db, args.deviceKey, { storeId: args.storeId, storeIdsJson, storeTokenHash: await hashSessionToken(token) });
       const viewerKey = viewerKeyOf(ctx);
-      if (viewerKey) await saveViewerSessionRow(db, viewerKey, { storeId: args.storeId });
+      if (viewerKey) await saveViewerSessionRow(db, viewerKey, { storeId: args.storeId, storeIdsJson });
       return { token };
     },
   }),
@@ -8746,23 +9014,24 @@ export const Actions = {
   resumeStoreSession: defineAction({
     description: "Reabre a sessão salva da loja: confere o token que o aparelho guardou e devolve a loja conectada, para o Maia Food cair direto no painel sem pedir e-mail e senha de novo. Token errado ou sessão encerrada devolve null.",
     request: z.object({ deviceKey: z.string().trim().min(8).max(80), token: z.string().trim().min(16).max(128) }),
-    response: z.object({ storeId: z.number().nullable() }),
-    async handler(ctx, args): Promise<{ storeId: number | null }> {
+    response: z.object({ storeId: z.number().nullable(), accessToken: z.string() }),
+    async handler(ctx, args): Promise<{ storeId: number | null; accessToken: string }> {
       const db = ctx.db<typeof schema>();
       const tokenHash = await hashSessionToken(args.token);
       let row = await getDeviceSessionRow(db, args.deviceKey);
       if (!row || !row.storeId || !row.storeTokenHash || !sameHash(tokenHash, row.storeTokenHash)) {
-        // A chave deste aparelho não bate (o aparelho perdeu a chave antiga):
-        // procura a sessão pelo próprio token e reamarra à chave atual.
         const byToken = await findDeviceSessionByStoreTokenHash(db, tokenHash);
-        if (!byToken || !byToken.storeId) return { storeId: null };
+        if (!byToken || !byToken.storeId) return { storeId: null, accessToken: "" };
         await rebindStoreSession(db, byToken, args.deviceKey);
         row = byToken;
       }
       const storeId = row.storeId;
-      if (!storeId) return { storeId: null };
+      if (!storeId) return { storeId: null, accessToken: "" };
       const [store] = await db.select().from(schema.stores).where(eq(schema.stores.id, storeId));
-      return { storeId: store ? store.id : null };
+      if (!store) return { storeId: null, accessToken: "" };
+      const ids = parseStoreIdsJson(row.storeIdsJson ?? "[]");
+      const accessToken = await issueStoreAccessToken(db, ids.includes(store.id) ? ids : [store.id]);
+      return { storeId: store.id, accessToken };
     },
   }),
 
@@ -8775,16 +9044,18 @@ export const Actions = {
       // Sair também desamarra a sessão da conta de quem está usando — senão ela
       // voltaria sozinha na próxima abertura e o Sair não serviria para nada.
       const viewerKey = viewerKeyOf(ctx);
-      if (viewerKey) await saveViewerSessionRow(db, viewerKey, { storeId: null });
+      if (viewerKey) await saveViewerSessionRow(db, viewerKey, { storeId: null, storeIdsJson: "[]" });
+      const auth = (args as any)._auth as AuthEnvelope | undefined;
+      if (auth?.storeToken) await revokeStoreAccessToken(db, auth.storeToken);
+      for (const token of auth?.storeTokens ?? []) await revokeStoreAccessToken(db, token);
       const row = await getDeviceSessionRow(db, args.deviceKey);
       if (row && row.storeId && (!row.storeTokenHash || !args.token || sameHash(await hashSessionToken(args.token), row.storeTokenHash))) {
-        await saveDeviceSessionRow(db, args.deviceKey, { storeId: null, storeTokenHash: "" });
+        await saveDeviceSessionRow(db, args.deviceKey, { storeId: null, storeIdsJson: "[]", storeTokenHash: "" });
         return { ok: true };
       }
-      // Chave do aparelho trocou desde o login: encerra a sessão achada pelo token.
       if (args.token) {
         const byToken = await findDeviceSessionByStoreTokenHash(db, await hashSessionToken(args.token));
-        if (byToken) await saveDeviceSessionRow(db, byToken.deviceKey, { storeId: null, storeTokenHash: "" });
+        if (byToken) await saveDeviceSessionRow(db, byToken.deviceKey, { storeId: null, storeIdsJson: "[]", storeTokenHash: "" });
       }
       return { ok: true };
     },
@@ -8861,17 +9132,22 @@ export const Actions = {
   getViewerSession: defineAction({
     description: "Devolve a sessão salva da CONTA de quem está abrindo o Maia Food agora (loja e/ou motoboy que essa pessoa entrou por último), para reabrir direto no painel mesmo quando o celular apagou todo o armazenamento do aparelho. A identidade vem do runtime (ctx.viewer), não de nada guardado no aparelho; sem sessão salva para esta conta, devolve tudo vazio. O Sair é a única coisa que apaga essa sessão.",
     request: z.object({}),
-    response: z.object({ storeId: z.number().nullable(), courierId: z.number().nullable(), courierCredential: z.string() }),
-    async handler(ctx): Promise<{ storeId: number | null; courierId: number | null; courierCredential: string }> {
+    response: z.object({ storeId: z.number().nullable(), courierId: z.number().nullable(), courierCredential: z.string(), accessToken: z.string() }),
+    async handler(ctx): Promise<{ storeId: number | null; courierId: number | null; courierCredential: string; accessToken: string }> {
       const db = ctx.db<typeof schema>();
       const viewerKey = viewerKeyOf(ctx);
-      if (!viewerKey) return { storeId: null, courierId: null, courierCredential: "" };
+      if (!viewerKey) return { storeId: null, courierId: null, courierCredential: "", accessToken: "" };
       const [row] = await db.select().from(schema.viewerSessions).where(eq(schema.viewerSessions.viewerKey, viewerKey));
-      if (!row) return { storeId: null, courierId: null, courierCredential: "" };
+      if (!row) return { storeId: null, courierId: null, courierCredential: "", accessToken: "" };
       let storeId: number | null = null;
+      let accessToken = "";
       if (row.storeId) {
         const [store] = await db.select().from(schema.stores).where(eq(schema.stores.id, row.storeId));
-        if (store) storeId = store.id;
+        if (store) {
+          storeId = store.id;
+          const ids = parseStoreIdsJson(row.storeIdsJson ?? "[]");
+          accessToken = await issueStoreAccessToken(db, ids.includes(store.id) ? ids : [store.id]);
+        }
       }
       let courierId: number | null = null;
       let courierCredential = "";
@@ -8885,7 +9161,7 @@ export const Actions = {
           await db.update(schema.couriers).set({ sessionTokenHash: await hashSessionToken(courierCredential) }).where(eq(schema.couriers.id, courier.id));
         }
       }
-      return { storeId, courierId, courierCredential };
+      return { storeId, courierId, courierCredential, accessToken };
     },
   }),
 
@@ -9742,3 +10018,369 @@ export const Actions = {
   }),
 
 } satisfies ActionsModule;
+
+/* ================= Segurança por loja em TODAS as ações =================
+   As ações acima são o miolo (RawActions). O que o servidor expõe é o
+   invólucro abaixo: ele lê o envelope _auth que o cliente manda, resolve
+   quem está chamando (dono da plataforma / dono lojista por token / pessoa
+   da equipe por sessão), descobre a loja alvo (storeId ou a loja do item/
+   pedido/etc. pelo id) e só chama o handler se a política da ação permitir.
+   Ação sem política = negada. Cliente público continua sem token só no
+   cardápio, pedido, acompanhamento com telefone, fidelidade pelo telefone,
+   rede social e cadastro/login/recuperação. */
+const RawActions = ActionsInternal;
+
+type ActionPolicy =
+  | { kind: "public" }
+  | { kind: "credential" }
+  | { kind: "platform" }
+  | { kind: "owner" }
+  | { kind: "staff"; permissions: StaffPermission[] }
+  | { kind: "anyPanel" }
+  | { kind: "staffList" };
+
+const pub: ActionPolicy = { kind: "public" };
+const cred: ActionPolicy = { kind: "credential" };
+const plat: ActionPolicy = { kind: "platform" };
+const own: ActionPolicy = { kind: "owner" };
+const anyPanel: ActionPolicy = { kind: "anyPanel" };
+const staff = (...permissions: StaffPermission[]): ActionPolicy => ({ kind: "staff", permissions });
+
+export const ACTION_POLICIES: Record<string, ActionPolicy> = {
+  ownerLogin: pub, ownerSession: pub, listStores: pub, listMyStores: own,
+  listStoreStaff: { kind: "staffList" }, saveStoreStaff: own, deleteStoreStaff: own,
+  loginStaff: cred, resumeStaffSession: cred, logoutStaff: cred,
+  getStoreCities: pub, setMultiCityEnabled: staff("configuracoes"),
+  saveStoreCity: staff("configuracoes"), deleteStoreCity: staff("configuracoes"),
+  restoreStoreCity: staff("configuracoes"), purgeStoreCity: staff("configuracoes"),
+  getMenu: pub, placeOrder: pub, getOrderStatus: pub, rateOrder: pub,
+  listStoreReviews: pub, validateCoupon: pub,
+  listOrders: staff("pedidos"), updateOrderStatus: staff("pedidos"),
+  saveCategory: staff("cardapio"), deleteCategory: own,
+  saveItem: staff("cardapio"), generateItemDescription: staff("cardapio", "marketing"),
+  deleteItem: own, setItemAvailable: staff("cardapio", "pedidos"),
+  setComplementPaused: staff("cardapio", "pedidos"),
+  setCategoryAvailable: staff("cardapio", "pedidos"),
+  trashItem: own, restoreItem: staff("cardapio"), purgeItem: own,
+  duplicateItem: staff("cardapio"), adjustItemStock: staff("estoque", "cardapio"),
+  listRawMaterials: staff("estoque"), saveRawMaterial: staff("estoque"),
+  deleteRawMaterial: staff("estoque"), adjustRawStock: staff("estoque"),
+  getItemRecipe: staff("estoque", "cardapio"), saveItemRecipe: staff("estoque", "cardapio"),
+  getCmv: own, saveCmv: own, addCmvIngredient: own,
+  uploadItemImage: staff("cardapio", "marketing"), listStorePhotos: staff("cardapio", "marketing"),
+  updateStoreSettings: staff("configuracoes"), getPlanTiers: pub, createStore: pub,
+  resolveReferralCode: pub, updateStoreSlug: own, getStoreBySlug: pub,
+  findStoresForLogin: pub, loginStore: pub, setStorePassword: own,
+  requestPasswordReset: pub, resetPasswordWithCode: pub,
+  listPasswordResetRequests: plat, approvePasswordResetRequest: plat,
+  cancelPasswordResetRequest: plat, setStoreApproval: plat,
+  saveLoyaltyConfig: staff("marketing"), saveLoyaltyReward: staff("marketing"),
+  deleteLoyaltyReward: staff("marketing"), getLoyaltyAdmin: staff("marketing"),
+  getCustomerLoyalty: pub, redeemReward: pub,
+  createSocialPost: staff("marketing"), deleteSocialPost: staff("marketing"),
+  toggleSocialLike: pub, addSocialComment: pub, deleteSocialComment: staff("marketing"),
+  toggleSocialFollow: pub, listSocialFeed: pub,
+  listAllOrders: plat, listAllInvoices: plat, grantFreePeriod: plat,
+  listFreePeriods: plat, revokeFreePeriod: plat, listAdminAudit: plat,
+  updateStoreSubscription: plat, deleteStore: plat, seedDemo: plat,
+  createManualOrder: staff("pdv", "pedidos", "mesas"),
+  saveOptionalFeatures: own, updateStoreSettingsFull: staff("configuracoes"),
+  updateDeliveryFee: own,
+  listTables: staff("mesas", "pdv", "pedidos"), saveTable: staff("mesas", "configuracoes"),
+  deleteTable: staff("mesas", "configuracoes"), setTableStatus: staff("mesas", "pdv"),
+  getComandas: staff("mesas", "caixa", "pdv"), closeComanda: staff("mesas", "caixa"),
+  getCash: staff("caixa"), openCash: staff("caixa"), closeCash: staff("caixa"),
+  addCashMovement: staff("caixa"), setCashAutoOpen: staff("configuracoes", "caixa"),
+  getReports: own, getAnnualReport: own,
+  listCoupons: staff("marketing", "pdv"), saveCoupon: staff("marketing"),
+  deleteCoupon: staff("marketing"),
+  listCustomers: staff("marketing", "pdv", "caixa"), saveCustomer: staff("marketing", "pdv"),
+  adjustCustomerBalance: staff("marketing"), deleteCustomer: staff("marketing"),
+  listBroadcasts: staff("marketing"), saveBroadcast: staff("marketing"),
+  deleteBroadcast: staff("marketing"), getMarketing: staff("marketing"),
+  saveMarketingSettings: staff("marketing"), trackAbandonedCart: pub,
+  setAbandonedCartStatus: staff("marketing"), drawRaffle: staff("marketing"),
+  saveIfoodConfig: own, getOwnerOverview: plat,
+  setStoreChannels: staff("configuracoes", "pedidos"),
+  saveStoreFlags: staff("configuracoes", "marketing"),
+  searchCustomers: staff("pdv", "pedidos", "caixa"),
+  getCustomerOrders: staff("pdv", "pedidos", "caixa"),
+  updateItemExtras: staff("cardapio"), getCashDetail: staff("caixa"),
+  listBills: own, saveBill: own, setBillDeleted: own, saveBillCategory: own,
+  deleteBillCategory: own, saveBillSupplier: own, deleteBillSupplier: own,
+  getPlatformSettings: pub, savePlatformSettings: plat,
+  listInvoices: own, getMensalidade: own, getMensalidadeNotice: own,
+  generateMonthlyInvoice: own, getMercadoPagoStatus: own,
+  startMercadoPagoConnect: own, mercadoPagoOAuthCallback: cred,
+  setMercadoPagoPixEnabled: own, disconnectMercadoPago: own,
+  getOrderPixStatus: pub, cancelPixOrder: pub, paymentWebhook: cred,
+  saveInvoice: plat, listReferrals: own, saveReferral: own, saveReferralBank: own,
+  listPartners: pub, savePartner: plat, deletePartner: plat,
+  listPlatformUpdates: pub, savePlatformUpdate: plat, deletePlatformUpdate: plat,
+  sendSuggestion: anyPanel, listMySuggestions: anyPanel,
+  listSuggestionsOwner: plat, replySuggestion: plat,
+  setOrderPaidCourier: staff("pedidos", "caixa"), updateOrderCustomerPhone: staff("pedidos"),
+  listCouriers: staff("pedidos", "configuracoes"), saveCourier: staff("configuracoes"),
+  deleteCourier: staff("configuracoes"), setShowCourierName: staff("configuracoes"),
+  getWhatsAppAutomation: own, saveWhatsAppAutomation: own, testWhatsAppAutomation: own,
+  assignCourierAndDispatch: staff("pedidos"),
+  courierLogin: cred, listCourierDeliveries: cred, courierConfirmDelivery: cred,
+  courierReportProblem: cred, rememberStoreSession: own, resumeStoreSession: pub,
+  forgetStoreSession: pub, rememberCourierSession: cred, resumeCourierSession: pub,
+  forgetCourierSession: pub, getViewerSession: pub,
+  saveAiSupportConfig: staff("configuracoes"), getAiChat: pub, sendAiChatMessage: pub,
+  listAiChats: staff("pedidos"), getAiChatMessages: staff("pedidos"),
+  runHealthCheck: staff("configuracoes"), listHealthEvents: staff("configuracoes", "pedidos"),
+  runPlatformHealthCheck: plat, resolveHealthEvent: staff("configuracoes"),
+  markAiChatHandled: staff("pedidos"), trackMenuVisit: pub,
+  getReportsDetail: own, getCourierReport: own,
+  createPrintPairingCode: staff("configuracoes"), pairPrintAgent: cred,
+  getPrintAgentStatus: staff("configuracoes"), revokePrintAgent: staff("configuracoes"),
+  enqueuePrintJob: staff("pedidos", "configuracoes"), enqueuePrintTest: staff("configuracoes"),
+  retryPrintJob: staff("pedidos", "configuracoes"), cancelPrintJob: staff("pedidos", "configuracoes"),
+  printAgentHeartbeat: cred, claimPrintJobs: cred, completePrintJob: cred,
+};
+
+const ENTITY_STORE: Record<string, { table: any; field: string }> = {
+  updateOrderStatus: { table: schema.orders, field: "orderId" },
+  setOrderPaidCourier: { table: schema.orders, field: "orderId" },
+  updateOrderCustomerPhone: { table: schema.orders, field: "orderId" },
+  assignCourierAndDispatch: { table: schema.orders, field: "orderId" },
+  saveCategory: { table: schema.categories, field: "id" },
+  deleteCategory: { table: schema.categories, field: "id" },
+  setCategoryAvailable: { table: schema.categories, field: "id" },
+  saveItem: { table: schema.items, field: "id" },
+  deleteItem: { table: schema.items, field: "id" },
+  setItemAvailable: { table: schema.items, field: "id" },
+  setComplementPaused: { table: schema.items, field: "id" },
+  trashItem: { table: schema.items, field: "id" },
+  restoreItem: { table: schema.items, field: "id" },
+  purgeItem: { table: schema.items, field: "id" },
+  duplicateItem: { table: schema.items, field: "id" },
+  adjustItemStock: { table: schema.items, field: "id" },
+  updateItemExtras: { table: schema.items, field: "id" },
+  getItemRecipe: { table: schema.items, field: "itemId" },
+  saveItemRecipe: { table: schema.items, field: "itemId" },
+  saveRawMaterial: { table: schema.rawMaterials, field: "id" },
+  deleteRawMaterial: { table: schema.rawMaterials, field: "id" },
+  adjustRawStock: { table: schema.rawMaterials, field: "rawMaterialId" },
+  saveLoyaltyReward: { table: schema.loyaltyRewards, field: "id" },
+  deleteLoyaltyReward: { table: schema.loyaltyRewards, field: "id" },
+  deleteSocialPost: { table: schema.socialPosts, field: "id" },
+  saveTable: { table: schema.tablesStore, field: "id" },
+  deleteTable: { table: schema.tablesStore, field: "id" },
+  setTableStatus: { table: schema.tablesStore, field: "id" },
+  closeComanda: { table: schema.tablesStore, field: "tableId" },
+  saveCoupon: { table: schema.coupons, field: "id" },
+  deleteCoupon: { table: schema.coupons, field: "id" },
+  saveCustomer: { table: schema.customers, field: "id" },
+  adjustCustomerBalance: { table: schema.customers, field: "id" },
+  deleteCustomer: { table: schema.customers, field: "id" },
+  saveBroadcast: { table: schema.broadcasts, field: "id" },
+  deleteBroadcast: { table: schema.broadcasts, field: "id" },
+  saveBill: { table: schema.bills, field: "id" },
+  setBillDeleted: { table: schema.bills, field: "id" },
+  saveBillCategory: { table: schema.billCategories, field: "id" },
+  deleteBillCategory: { table: schema.billCategories, field: "id" },
+  saveBillSupplier: { table: schema.billSuppliers, field: "id" },
+  deleteBillSupplier: { table: schema.billSuppliers, field: "id" },
+  saveCourier: { table: schema.couriers, field: "id" },
+  deleteCourier: { table: schema.couriers, field: "id" },
+  saveStoreStaff: { table: schema.storeStaff, field: "id" },
+  deleteStoreStaff: { table: schema.storeStaff, field: "id" },
+  saveStoreCity: { table: schema.storeCities, field: "id" },
+  deleteStoreCity: { table: schema.storeCities, field: "id" },
+  restoreStoreCity: { table: schema.storeCities, field: "id" },
+  purgeStoreCity: { table: schema.storeCities, field: "id" },
+  getAiChatMessages: { table: schema.aiChats, field: "chatId" },
+  markAiChatHandled: { table: schema.aiChats, field: "chatId" },
+  resolveHealthEvent: { table: schema.healthEvents, field: "eventId" },
+  retryPrintJob: { table: schema.printJobs, field: "jobId" },
+  cancelPrintJob: { table: schema.printJobs, field: "jobId" },
+};
+
+async function resolveActor(db: Db, auth: AuthEnvelope, args: any): Promise<Actor> {
+  const adminToken = auth.adminToken || args?.adminToken || "";
+  const platform = Boolean(adminToken) && (await isOwnerTokenValid(adminToken));
+  const tokens = [...new Set([auth.storeToken ?? "", ...(auth.storeTokens ?? [])].map((t) => String(t ?? "").trim()).filter(Boolean))];
+  const storeIds = new Set<number>();
+  for (const token of tokens) {
+    for (const id of await validateStoreAccessToken(db, token)) storeIds.add(id);
+  }
+  let staffActor: Actor["staff"] = null;
+  const staffId = Number(auth.staffId || args?.staffId || 0);
+  const staffToken = String(auth.staffToken || args?.staffToken || "");
+  if (staffId > 0 && staffToken) {
+    const [row] = await db.select().from(schema.storeStaff).where(eq(schema.storeStaff.id, staffId));
+    if (row && (row.active ?? true) && row.sessionTokenHash && sameHash(await hashSessionToken(staffToken), row.sessionTokenHash)) {
+      staffActor = { id: row.id, storeId: row.storeId, permissions: staffPermissionsOf(row), role: row.role };
+    }
+  }
+  return { platform, storeIds: [...storeIds], staff: staffActor };
+}
+
+async function targetStoreId(db: Db, action: string, args: any): Promise<number | null> {
+  let entityStore: number | null = null;
+  const entity = ENTITY_STORE[action];
+  if (entity) {
+    const id = Number(args?.[entity.field] ?? 0);
+    if (id > 0) {
+      const [row] = await db.select().from(entity.table).where(eq(entity.table.id, id));
+      if (row && typeof row.storeId === "number") entityStore = row.storeId;
+      else if (row && action === "resolveHealthEvent") entityStore = typeof row.storeId === "number" ? row.storeId : null;
+    }
+  }
+  if (action === "deleteSocialComment") {
+    const [comment] = await db.select().from(schema.socialComments).where(eq(schema.socialComments.id, Number(args?.id ?? 0)));
+    if (comment) {
+      const [post] = await db.select().from(schema.socialPosts).where(eq(schema.socialPosts.id, comment.postId));
+      if (post) entityStore = post.storeId;
+    }
+  }
+  const declared = Number(args?.storeId ?? 0) > 0 ? Number(args.storeId) : null;
+  if (entityStore && declared && entityStore !== declared) {
+    throw new Error("Registro não encontrado nesta loja.");
+  }
+  return entityStore ?? declared;
+}
+
+function actorCanSeeStore(actor: Actor, storeId: number): boolean {
+  return actor.platform || actor.storeIds.includes(storeId) || actor.staff?.storeId === storeId;
+}
+
+function sanitizeStoreForActor(store: any, actor: Actor): any {
+  if (!store || typeof store !== "object") return store;
+  const full = actor.platform || actor.storeIds.includes(store.id);
+  if (full) return store;
+  // Cliente e equipe: sem e-mail/CPF do dono, sem vendas, plano, mensalidade,
+  // pendentes, impressora/iFood interno nem regra interna da IA.
+  return {
+    ...store,
+    email: "", taxId: "", referredByStoreId: null,
+    plan: "gratis", monthlyFeeCents: 0,
+    subscriptionStatus: store.billingBlocked ? "bloqueada" : "ativa",
+    pixKey: actor.staff?.storeId === store.id ? "" : store.pixKey,
+    autoPrint: false, printerName: "",
+    ifoodMerchantId: "", ifoodStatus: "desconectado", ifoodSyncMenu: false,
+    approvalReason: "", aiHandoffRules: "",
+    pendingOrders: 0, monthSalesCents: 0, monthOrdersCount: 0,
+    todaySalesCents: 0, todayOrdersCount: 0,
+    amountToNextTierCents: null, nextTierLabel: null,
+    billingDueDate: "", billingMonthLabel: "", suggestedFeeCents: null,
+    tierKey: "gratis", tierLabel: "", tierRangeLabel: "",
+  };
+}
+
+function sanitizeResult(action: string, result: any, actor: Actor, targetId: number | null): any {
+  if (!result || typeof result !== "object") return result;
+  if (action === "listStores" && Array.isArray(result.stores)) {
+    return { ...result, stores: result.stores.map((s: any) => sanitizeStoreForActor(s, actor)) };
+  }
+  if (action === "listMyStores" && Array.isArray(result.stores)) {
+    return { ...result, stores: result.stores.map((s: any) => sanitizeStoreForActor(s, actor)) };
+  }
+  if (action === "getMenu") {
+    const storeId = result.store?.id ?? targetId ?? 0;
+    const fullMenu = actor.platform || actor.storeIds.includes(storeId)
+      || (actor.staff?.storeId === storeId && actor.staff!.permissions.some((p) => p === "cardapio" || p === "estoque"));
+    const categories = Array.isArray(result.categories) ? result.categories.map((cat: any) => ({
+      ...cat,
+      items: (cat.items ?? [])
+        .filter((it: any) => fullMenu || !it.deleted)
+        .map((it: any) => fullMenu && (actor.platform || actor.storeIds.includes(storeId)) ? it : {
+          ...it, costCents: null, pdvId: "", code: fullMenu ? it.code : "",
+          stock: fullMenu ? it.stock : null, stockControlled: fullMenu ? it.stockControlled : false,
+        }),
+    })) : result.categories;
+    return { ...result, store: sanitizeStoreForActor(result.store, actor), categories };
+  }
+  if (action === "getStoreCities" && !(targetId && actorCanSeeStore(actor, targetId))) {
+    return { ...result, cities: (result.cities ?? []).filter((c: any) => c.active !== false), deletedCities: [] };
+  }
+  if (action === "listRawMaterials" && actor.staff && !actor.platform && !(targetId && actor.storeIds.includes(targetId))) {
+    const strip = (m: any) => ({ ...m, costCents: 0, packageCents: 0, supplier: "", consumedCostCents: 0 });
+    return {
+      ...result,
+      materials: Array.isArray(result.materials) ? result.materials.map(strip) : result.materials,
+      items: Array.isArray(result.items) ? result.items.map(strip) : result.items,
+    };
+  }
+  if (action === "getItemRecipe" && actor.staff && !actor.platform && !(targetId && actor.storeIds.includes(targetId))) {
+    return {
+      ...result, ingredientCostCents: null, totalCostCents: null,
+      ingredients: Array.isArray(result.ingredients)
+        ? result.ingredients.map((i: any) => ({ ...i, costCents: 0, unitCostCents: 0, packageCents: 0 }))
+        : result.ingredients,
+    };
+  }
+  return result;
+}
+
+const authEnvelopeShape = z.object({
+  storeToken: z.string().max(200).default(""),
+  storeTokens: z.array(z.string().max(200)).max(100).default([]),
+  staffId: z.number().int().positive().nullable().default(null),
+  staffToken: z.string().max(200).default(""),
+  adminToken: z.string().max(300).default(""),
+}).default({ storeToken: "", storeTokens: [], staffId: null, staffToken: "", adminToken: "" });
+
+function secureAction(name: string, def: any): any {
+  return {
+    ...def,
+    request: def.request.extend({ _auth: authEnvelopeShape }),
+    async handler(ctx: Ctx, args: any) {
+      const policy = ACTION_POLICIES[name];
+      if (!policy) throw new Error("Ação sem política de segurança definida. Acesso negado.");
+      const db = ctx.db<typeof schema>();
+      const auth = (args?._auth ?? {}) as AuthEnvelope;
+      const actor = await resolveActor(db, auth, args);
+      const targetId = await targetStoreId(db, name, args);
+      const deny = (message: string): never => { throw new Error(message); };
+      if (policy.kind === "platform") {
+        if (!actor.platform) deny("Acesso restrito ao dono da plataforma. Entre com a senha do dono para continuar.");
+      } else if (policy.kind === "owner") {
+        if (!actor.platform) {
+          if (!targetId) deny("Entre na sua loja com e-mail e senha para continuar.");
+          if (!actor.storeIds.includes(targetId!)) {
+            deny(actor.staff
+              ? "Esta parte é só do dono da loja, no acesso principal dele. Gerente e funcionário não abrem financeiro, relatórios, mensalidade, Pix, taxa de entrega nem apagam produto/grupo/loja."
+              : "Sessão da loja encerrada ou de outra loja. Entre de novo com o e-mail e a senha da sua loja.");
+          }
+        }
+      } else if (policy.kind === "staff" || policy.kind === "anyPanel") {
+        if (!actor.platform) {
+          const ownerOk = targetId ? actor.storeIds.includes(targetId) : actor.storeIds.length > 0;
+          const staffOk = actor.staff && (targetId ? actor.staff.storeId === targetId : true)
+            && (policy.kind === "anyPanel" || policy.permissions.some((p) => actor.staff!.permissions.includes(p)));
+          if (!ownerOk && !staffOk) {
+            deny(actor.staff
+              ? "O dono não liberou esta parte para o seu acesso, ou ela é de outra loja. Fale com o dono da loja se precisar."
+              : "Sessão da loja encerrada ou de outra loja. Entre de novo com o e-mail e a senha da sua loja.");
+          }
+        }
+      } else if (policy.kind === "staffList") {
+        if (!actor.platform && !(targetId && actor.storeIds.includes(targetId))
+          && !(actor.staff && actor.staff.storeId === targetId && actor.staff.permissions.includes("equipe"))) {
+          deny("Equipe é o espacinho do dono: entre com o acesso principal da loja.");
+        }
+        // Dono lojista com token válido não precisa redigitar a senha
+        // principal para ver a lista; mexer continua pedindo a senha no handler.
+        if (targetId && actor.storeIds.includes(targetId) && !args.ownerPassword && !args.adminToken && !args.staffId) {
+          const [store] = await db.select().from(schema.stores).where(eq(schema.stores.id, targetId));
+          void store;
+          // O handler confere senha principal; sem ela, devolve a lista em
+          // modo leitura chamando com a marca interna abaixo.
+          args = { ...args, staffId: null, staffToken: "", _ownerTokenList: true };
+        }
+      }
+      const { _auth, ...rest } = args ?? {};
+      const result = await def.handler(ctx, { ...rest, _auth: auth, _actor: actor });
+      return sanitizeResult(name, result, actor, targetId);
+    },
+  };
+}
+
+export const Actions = Object.fromEntries(
+  Object.entries(RawActions).map(([name, def]) => [name, secureAction(name, def)]),
+) as typeof RawActions;
+
