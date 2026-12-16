@@ -142,6 +142,12 @@ export function staffDefaultPermissionsClient(role: StaffRole): StaffPermission[
   }
 }
 export const OWNER_ONLY_PERMISSIONS: readonly StaffPermission[] = ["financeiro", "relatorios", "mensalidade"];
+/** Configuração crítica só do dono (Eduardo, 2026-12-16): taxa de entrega e
+    formas de pagamento/Pix não abrem para gerente/funcionário. Senha
+    principal e apagar loja ficam em Minhas lojas/Perfil, que já são só do
+    dono. O gerente PODE pausar/desligar produto que acabou (Pausar Itens e
+    a chavinha no cardápio) — só não apaga produto/grupo. */
+export const OWNER_ONLY_CONFIG_SUBS: readonly ConfigSub[] = ["taxa", "pagamento"];
 export function hasStaffPermission(access: PanelAccess, permission: StaffPermission): boolean {
   if (access.kind === "dono") return true;
   if (OWNER_ONLY_PERMISSIONS.includes(permission)) return false;
@@ -4192,6 +4198,16 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
           <li><strong>Permissões:</strong> você liga só o que cada um pode abrir. <strong>Financeiro, Relatórios, Mensalidade e Pix são só seus, no seu acesso principal (Minhas lojas)</strong> — gerente e funcionário não abrem essa parte de jeito nenhum, nem marcando aqui. As outras ferramentas funcionam normal para eles.</li>
           <li>Desativar, excluir ou trocar a senha derruba a sessão da pessoa na hora.</li>
         </ul>
+        <div className="mt-3 grid gap-2 sm:grid-cols-2">
+          <div className="rounded-xl bg-emerald-50 px-3 py-2.5">
+            <p className="font-display font-black text-emerald-900">✅ Gerente pode</p>
+            <p className="mt-1">Trabalhar na loja com o que você liberou: pedidos, PDV, mesas, caixa, estoque e <strong>pausar/desligar produto que acabou</strong> (ex.: acabou o bacon, desliga o smash; acabou a Coca, desliga a Coca) e reativar quando voltar.</p>
+          </div>
+          <div className="rounded-xl bg-amber-50 px-3 py-2.5">
+            <p className="font-display font-black text-amber-900">🔒 Gerente não pode / sem acesso</p>
+            <p className="mt-1"><strong>Apagar produto, grupo ou loja; mudar a senha principal; mudar a taxa de entrega; financeiro, relatórios, mensalidade e Pix</strong> (chave Pix e conectar/desconectar o Mercado Pago). Isso é só seu, dono lojista, no acesso principal em Minhas lojas — nem marcando permissão aqui libera.</p>
+          </div>
+        </div>
       </div>
 
       {isOwner && !unlocked && (
@@ -4275,7 +4291,7 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
                 </label>
               ))}
             </div>
-            <p className="mt-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">🔒 Financeiro, Relatórios, Mensalidade e Pix (chave Pix e conectar/desconectar o Mercado Pago): só você, dono, no seu acesso principal. Não aparece aqui porque não tem como liberar para gerente nem funcionário.</p>
+            <p className="mt-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2.5 text-sm font-semibold text-amber-900">🔒 Financeiro, Relatórios, Mensalidade, Pix (chave Pix e conectar/desconectar o Mercado Pago), taxa de entrega, senha principal e apagar produto/grupo/loja: só você, dono, no seu acesso principal. Não aparece aqui porque não tem como liberar para gerente nem funcionário — ele só pausa/desliga o produto que acabou.</p>
           </fieldset>
           <div>
             <label htmlFor="staff-new-pass" className={labelCls}>{editingId ? "Senha nova (vazio = mantém a atual)" : "Senha dele *"}</label>
@@ -4647,7 +4663,7 @@ function PainelView({
       {screen === "pdv" && <NovoPedidoTab storeId={storeId} menu={menu.data} loading={menu.isPending} onVerPedidos={() => go("pedidos")} />}
       {screen === "mesas" && <MesasTab storeId={storeId} onVerPedidos={() => go("pedidos")} onNovo={() => go("pdv")} />}
       {screen === "caixa" && store && <CaixaTab key={store.id} store={store} />}
-      {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} />}
+      {screen === "cardapio" && <MenuEditTab storeId={storeId} menu={menu.data} loading={menu.isPending} access={access} />}
       {screen === "pausar" && <PauseTab storeId={storeId} menu={menu.data} loading={menu.isPending} onNavigate={go} />}
       {screen === "cmv" && store && <CmvTab key={store.id} storeId={storeId} menu={menu.data} loading={menu.isPending} access={access} />}
       {screen === "disparos" && store && <DisparosTab storeId={storeId} store={store} />}
@@ -6101,7 +6117,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
 }
 
 
-function ItemExtrasForm({ item, onClose, onSaved }: { item: MenuItem; onClose: () => void; onSaved: () => void }) {
+function ItemExtrasForm({ item, onClose, onSaved, isOwner = true }: { item: MenuItem; onClose: () => void; onSaved: () => void; isOwner?: boolean }) {
   const [code, setCode] = useState(item.code);
   const [tag, setTag] = useState(item.tag);
   const [stock, setStock] = useState(item.stock === null ? "" : String(item.stock));
@@ -6126,7 +6142,7 @@ function ItemExtrasForm({ item, onClose, onSaved }: { item: MenuItem; onClose: (
       <div className="flex flex-wrap gap-3 text-sm font-semibold">
         <label className="flex items-center gap-2"><input type="checkbox" checked={isUpsell} onChange={(e) => setIsUpsell(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Item upsell</label>
         <label className="flex items-center gap-2"><input type="checkbox" checked={isHighlight} onChange={(e) => setIsHighlight(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /> Destaque</label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={deleted} onChange={(e) => setDeleted(e.target.checked)} className="h-5 w-5 accent-red-600" /> Excluído (lixeira)</label>
+        {isOwner && <label className="flex items-center gap-2"><input type="checkbox" checked={deleted} onChange={(e) => setDeleted(e.target.checked)} className="h-5 w-5 accent-red-600" /> Excluído (lixeira)</label>}
       </div>
       {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}
       <div className="flex gap-2"><button type="submit" disabled={save.isPending} className={btnPrimary}>Salvar ações</button><button type="button" onClick={onClose} className={btnGhost}>Fechar</button></div>
@@ -7173,7 +7189,8 @@ function EstoqueTab({ storeId, menu, loading }: { storeId: number; menu: Menu | 
   );
 }
 
-function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu | undefined; loading: boolean }) {
+function MenuEditTab({ storeId, menu, loading, access = OWNER_ACCESS }: { storeId: number; menu: Menu | undefined; loading: boolean; access?: PanelAccess }) {
+  const isOwner = access.kind === "dono"; // apagar produto/grupo: só dono; equipe pausa/desliga
   const [itemFilter, setItemFilter] = useState("");
   const [viewMode, setViewMode] = useState<"todos" | "upsell" | "destaques" | "estoque" | "excluidos" | "complementos" | "ordenar" | "materia">("todos");
   const [extrasItem, setExtrasItem] = useState<number | null>(null);
@@ -7269,6 +7286,7 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
     <section className="mt-5">
       {error && <p role="alert" className="mb-3 text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>}
       <p className="font-display text-2xl font-black">Editar Cardápio</p>
+      {!isOwner && <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">Acabou um produto? <strong>Pause/desligue</strong> na chavinha dele (ou em Pausar Itens) e reative quando voltar. <strong>Apagar produto ou grupo é só do dono</strong> — por isso não aparece no seu acesso.</p>}
       <p className="text-sm text-[var(--dim)]">Total de {menu.categories.length} {menu.categories.length === 1 ? "grupo" : "grupos"}, {totalItems} {totalItems === 1 ? "item cadastrado" : "itens cadastrados"}{deletedCount > 0 ? ` · ${deletedCount} na lixeira` : ""}</p>
       <div className="mt-4 grid grid-cols-2 gap-2.5">
         <button type="button" onClick={() => document.getElementById("new-category-name")?.focus()} className="rounded-xl bg-emerald-600 px-4 py-3.5 font-display font-black text-white">
@@ -7365,11 +7383,11 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
                 <button type="button" disabled={toggleCategory.isPending} onClick={() => toggleCategory.mutate({ id: cat.id, available: cat.available === false })} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-bold disabled:opacity-50">
                   {cat.available === false ? "Ativar grupo" : "Desativar grupo"}
                 </button>
-                {confirmDeleteCat === cat.id ? (
+                {isOwner && (confirmDeleteCat === cat.id ? (
                   <button type="button" onClick={() => deleteCategory.mutate(cat.id)} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white">Excluir grupo e itens?</button>
                 ) : (
                   <button type="button" onClick={() => setConfirmDeleteCat(cat.id)} className="rounded-lg border border-red-300 bg-[var(--surface)] px-3 py-2 text-sm font-bold text-red-600">Excluir grupo</button>
-                )}
+                ))}
               </div>
             )}
             <ul className="mt-3 divide-y divide-[var(--border)]">
@@ -7387,21 +7405,21 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
                       <p className="text-sm text-[var(--dim)]">{fmt(item.priceCents)}{!item.available && " · pausado"}{item.code && ` · cód. ${item.code}`}{item.tag && ` · ${item.tag}`}{item.stock !== null && ` · estoque ${item.stock}`}{item.deleted && " · excluído"}</p>
                       {extrasItem === item.id && (
                         <div>
-                          <ItemExtrasForm item={item} onClose={() => setExtrasItem(null)} onSaved={() => { setExtrasItem(null); invalidate(); }} />
+                          <ItemExtrasForm item={item} isOwner={isOwner} onClose={() => setExtrasItem(null)} onSaved={() => { setExtrasItem(null); invalidate(); }} />
                           <div className="mt-2 flex flex-wrap gap-2">
                             <button type="button" disabled={duplicateItem.isPending} onClick={() => duplicateItem.mutate(item.id)} className="rounded-lg border border-[var(--border)] bg-[var(--surface)] px-3 py-2 text-sm font-bold disabled:opacity-50">Duplicar item</button>
                             {item.deleted ? (
                               <>
                                 <button type="button" disabled={restoreItem.isPending} onClick={() => restoreItem.mutate(item.id)} className="rounded-lg bg-emerald-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Restaurar</button>
-                                {confirmPurge === item.id ? (
+                                {isOwner && (confirmPurge === item.id ? (
                                   <button type="button" disabled={purgeItem.isPending} onClick={() => purgeItem.mutate(item.id)} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">Apagar de vez?</button>
                                 ) : (
                                   <button type="button" onClick={() => setConfirmPurge(item.id)} className="rounded-lg border border-red-300 bg-[var(--surface)] px-3 py-2 text-sm font-bold text-red-600">Apagar definitivamente</button>
-                                )}
+                                ))}
                               </>
-                            ) : (
+                            ) : isOwner ? (
                               <button type="button" disabled={trashItem.isPending} onClick={() => trashItem.mutate(item.id)} className="rounded-lg border border-red-300 bg-[var(--surface)] px-3 py-2 text-sm font-bold text-red-600 disabled:opacity-50">Mandar para Excluídos</button>
-                            )}
+                            ) : null}
                           </div>
                         </div>
                       )}
@@ -7427,7 +7445,7 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
                         <Pencil size={16} />
                       </button>
                     )}
-                    {item.deleted ? (
+                    {isOwner && (item.deleted ? (
                       confirmPurge === item.id ? (
                         <button type="button" disabled={purgeItem.isPending} onClick={() => purgeItem.mutate(item.id)} className="rounded-lg bg-red-600 px-2.5 py-2 text-xs font-bold text-white disabled:opacity-50">Apagar de vez?</button>
                       ) : (
@@ -7439,7 +7457,7 @@ function MenuEditTab({ storeId, menu, loading }: { storeId: number; menu: Menu |
                       <button type="button" aria-label={`Excluir ${item.name}`} disabled={trashItem.isPending} onClick={() => trashItem.mutate(item.id)} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)] disabled:opacity-50">
                         <Trash2 size={16} />
                       </button>
-                    )}
+                    ))}
                   </li>
                 );
               })}
@@ -8413,7 +8431,7 @@ function DeliveryFeeCard({ store }: { store: Store }) {
   );
 }
 
-function MotoboysSettings({ store }: { store: Store }) {
+function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; access?: PanelAccess }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["couriers", store.id], queryFn: () => api.listCouriers({ storeId: store.id }) });
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -8454,7 +8472,7 @@ function MotoboysSettings({ store }: { store: Store }) {
   const couriers = q.data?.couriers ?? [];
   return (
     <div className="rounded-2xl border border-[var(--border)] bg-white p-4">
-      <DeliveryFeeCard store={store} />
+      {access.kind === "dono" ? <DeliveryFeeCard store={store} /> : <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">🔒 Taxa de entrega é só do dono — gerente/funcionário não muda a taxa.</p>}
       <p className="text-sm leading-relaxed">Cadastre os motoboys da sua loja aqui, com nome, telefone, <strong>e-mail e senha dele</strong>. Cada um entra na <strong>conta dele</strong> pelo botão <strong>“Sou motoboy — entrar”</strong> na tela inicial do MaiaFood, com o e-mail e a senha dele — e cai direto no painel dele, onde só vê as entregas despachadas para ele, nada do painel da loja. O telefone fica para você ligar ou chamar ele no WhatsApp. Para despachar, abra <strong>Pedidos</strong>, escolha o motoboy no pedido e toque em Despachar.</p>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       {okMsg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{okMsg}</p>}
@@ -8988,10 +9006,10 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
   ] as { key: ConfigSub; label: string; icon: ReactNode }[])
     .filter((i) => i.key !== "usuarios" || hasStaffPermission(access, "equipe"))
     // Formas de Pagamento (chave Pix + Mercado Pago) é financeiro: só dono.
-    .filter((i) => i.key !== "pagamento" || access.kind === "dono")
+    .filter((i) => !OWNER_ONLY_CONFIG_SUBS.includes(i.key) || access.kind === "dono")
     .map((i) => ({ ...i, label: CONFIG_SUB_TITLES[i.key] }));
   const current = items.find((i) => i.key === sub);
-  const hasFields = sub !== null && ["gerais", "tipos", "horarios", "agendamento", "descontos", "taxa", "pagamento"].includes(sub) && !(sub === "pagamento" && access.kind !== "dono");
+  const hasFields = sub !== null && ["gerais", "tipos", "horarios", "agendamento", "descontos", "taxa", "pagamento"].includes(sub) && !(OWNER_ONLY_CONFIG_SUBS.includes(sub) && access.kind !== "dono");
   const navBtn = (target: PanelScreen, label: string) => onNavigate ? (
     <button type="button" onClick={() => onNavigate(target)} className={`${btnPrimary} mt-3`}>{label}</button>
   ) : null;
@@ -9051,7 +9069,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
             {navBtn("equipe", "Abrir Minhas lojas → Equipe")}
           </div>
         )}
-        {sub === "motoboys" && <MotoboysSettings store={store} />}
+        {sub === "motoboys" && <MotoboysSettings store={store} access={access} />}
         {sub === "horarios" && (<>
           <div><label htmlFor="set-hours" className={labelCls}>Horário resumido (texto do cardápio)</label><input id="set-hours" {...FIELDS.updateStoreSettingsFull.hours} className={inputCls} value={hours} onChange={(e) => setHours(e.target.value)} placeholder="Ex.: Ter a Dom, das 18h às 3h da manhã (vazio = usa os horários abaixo)" /></div>
           <OpeningHoursEditor value={weekHours} onChange={setWeekHours} />
@@ -9069,7 +9087,13 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
           <p className="text-sm text-[var(--dim)]">Cupons de desconto têm tela própria — nada de desconto misturado aqui.</p>
           {navBtn("cupons", "Abrir Cupons")}
         </>)}
-        {sub === "taxa" && (<>
+        {sub === "taxa" && access.kind !== "dono" && (
+          <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4 text-sm leading-relaxed" role="status">
+            <p className="font-display font-black">🔒 Taxa de entrega é só do dono</p>
+            <p className="mt-1">Mudar a taxa de entrega, o pedido mínimo e o raio fica no acesso principal do dono. Gerente e funcionário não mudam a taxa — o resto das configurações liberadas funciona normal.</p>
+          </div>
+        )}
+        {sub === "taxa" && access.kind === "dono" && (<>
           <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">A taxa de entrega é da loja: pode colocar <strong>mesmo sem nenhum motoboy cadastrado</strong>. Motoboy cadastrado é só para despachar e ele acompanhar as entregas dele. Taxa 0,00 = entrega grátis.</p>
           <div className="grid grid-cols-2 gap-3">
             <div><label htmlFor="set-fee" className={labelCls}>Taxa de entrega (R$)</label><input id="set-fee" aria-label="Taxa de entrega em reais" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} inputMode="decimal" /></div>
