@@ -1048,7 +1048,7 @@ await check("caixa: abertura, operação, vendas do dia por pagamento/tipo, filt
   await call("createManualOrder", { storeId: loja.id, customerName: "Débito", paymentMethod: "Cartão Débito", orderType: "delivery", lines: [{ itemId: item.id, qty: 1 }] });
   await call("createManualOrder", { storeId: loja.id, customerName: "Vale", paymentMethod: "Vale Refeição", orderType: "retirada", lines: [{ itemId: item.id, qty: 1 }] });
   await call("createManualOrder", { storeId: loja.id, customerName: "Online", paymentMethod: "Pagamento Online", orderType: "retirada", lines: [{ itemId: item.id, qty: 1 }] });
-  const fiado = await call("createManualOrder", { storeId: loja.id, customerName: "Fiado Cancelado", paymentMethod: "Fiado", orderType: "delivery", lines: [{ itemId: item.id, qty: 1 }] });
+  const fiado = await call("createManualOrder", { storeId: loja.id, customerName: "Fiado Cancelado", customerPhone: "43988880000", paymentMethod: "Fiado", orderType: "delivery", lines: [{ itemId: item.id, qty: 1 }] });
   await call("updateOrderStatus", { orderId: fiado.orderId, status: "cancelado", refusalReason: "teste caixa" });
   await call("addCashMovement", { storeId: loja.id, type: "sangria", amountCents: 2000, description: "depósito" });
   await call("addCashMovement", { storeId: loja.id, type: "suprimento", amountCents: 500, description: "troco" });
@@ -1143,20 +1143,20 @@ await check("relatórios: menu detalhado, visitantes, auditoria item/pagamento, 
   if (d.visitors.today !== 2 || d.visitors.uniqueToday !== 2 || d.visitors.last7Days.length !== 7) throw new Error(`visitantes: ${JSON.stringify(d.visitors)}`);
   if (!d.itemAudit.some((a) => a.action === "criado") || !d.itemAudit.some((a) => a.action === "editado" && /preço/.test(a.detail)) || !d.itemAudit.some((a) => a.action.includes("lixeira"))) throw new Error(`auditoria item: ${JSON.stringify(d.itemAudit)}`);
   if (!d.paymentAudit.some((a) => /formas de pagamento/.test(a.action)) || !d.paymentAudit.some((a) => /chave PIX alterada/.test(a.action)) || JSON.stringify(d.paymentAudit).includes("chave-teste")) throw new Error(`auditoria pagamento: ${JSON.stringify(d.paymentAudit)}`);
-  if (d.dre.orders !== 2 || d.dre.expensesPaidCents !== 100000 || d.dre.receivablesOpenCents !== 50000 || d.dre.resultCents !== d.dre.revenueCents - 100000 - d.dre.mensalidadePaidCents) throw new Error(`DRE: ${JSON.stringify(d.dre)}`);
+  if (d.dre.orders !== 2 || d.dre.expensesPaidCents !== 100000 || d.dre.receivablesOpenCents !== 52500 || d.dre.resultCents !== d.dre.revenueCents - 100000 - d.dre.mensalidadePaidCents) throw new Error(`DRE: ${JSON.stringify(d.dre)}`);
   if (!d.customers.some((c) => c.name === "Cliente Rel" && c.points === 30 && c.daysSinceLastOrder === 0)) throw new Error(`clientes: ${JSON.stringify(d.customers)}`);
   if (d.inactiveCustomers.some((c) => c.name === "Cliente Rel")) throw new Error("cliente que pediu hoje não pode estar inativo");
   if (!d.loyalty.additions.some((a) => a.pointsDelta === 30)) throw new Error(`adições fidelidade: ${JSON.stringify(d.loyalty)}`);
   if (!d.neighborhoods.some((n) => n.name === "Centro" && n.orders === 1)) throw new Error(`bairros: ${JSON.stringify(d.neighborhoods)}`);
   if (!d.scheduledOrders.some((o) => o.customerName === "Fiado Rel")) throw new Error(`agendados: ${JSON.stringify(d.scheduledOrders)}`);
   if (!d.couponsReport.some((c) => c.code === "REL10" && c.ordersWithCoupon === 1 && c.discountCents > 0)) throw new Error(`cupons: ${JSON.stringify(d.couponsReport)}`);
-  if (d.fiado.orders.length !== 1 || d.fiado.ordersTotalCents <= 0 || d.fiado.receivablesOpenCents !== 50000) throw new Error(`fiado: ${JSON.stringify(d.fiado)}`);
+  if (d.fiado.orders.length !== 0 || d.fiado.entries.length !== 1 || !d.fiado.entries[0].orderId || d.fiado.entries[0].customerName !== "Fiado Rel" || d.fiado.entries[0].customerPhone !== "43977775555" || d.fiado.entries[0].amountCents !== 2500 || d.fiado.entriesOpenCents !== 2500 || d.fiado.receivablesOpenCents !== 52500) throw new Error(`fiado automatico do pedido: ${JSON.stringify(d.fiado)}`);
   if (!d.rawMaterialsReport.materials.some((m) => m.name === "Insumo Rel" && m.consumedMilli === 3000 && m.consumedCostCents === 600)) throw new Error(`matéria-prima: ${JSON.stringify(d.rawMaterialsReport)}`);
   if (!d.intelligence.insights.length || d.intelligence.onlineOrders30d !== 1) throw new Error(`inteligência: ${JSON.stringify(d.intelligence)}`);
   return "visitantes 2 (dedupe), auditoria item/pagamento sem PIX, DRE, cliente/fidelidade, bairro Centro, agendado, cupom, fiado, matéria-prima 600 ok";
 });
 
-await check("fiado lançado: telefone/nome/valor, listar, baixar, reabrir, apagar", async () => {
+await check("fiado: lançado na mão + automático do pedido, listar, baixar, reabrir, apagar", async () => {
   const loja = await call("createStore", { name: "Loja Fiado Teste", email: `fiado-${stamp}@exemplo.com`, taxId: "99900033344", whatsapp: `43955${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
   const outra = await call("createStore", { name: "Loja Fiado Outra", email: `fiado2-${stamp}@exemplo.com`, taxId: "99900044455", whatsapp: `43966${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
   const e1 = await call("addFiadoEntry", { storeId: loja.id, customerName: "João Fiado", customerPhone: "(43) 99999-1111", amountCents: 4500 });
@@ -1184,7 +1184,32 @@ await check("fiado lançado: telefone/nome/valor, listar, baixar, reabrir, apaga
   // aparece em Contas a Pagar e Receber como conta a receber categoria Fiado
   const bills = await call("listBills", { storeId: loja.id, includeDeleted: false });
   if (!bills.bills.some((b) => b.id === e1.id && b.kind === "receber" && b.category === "Fiado")) throw new Error(`fiado em contas: ${JSON.stringify(bills.bills)}`);
-  return "fiado telefone/nome/valor lançado, listado, baixado, reaberto, apagado, isolado por loja ok";
+  // fiado AUTOMATICO do pedido: PDV e cardapio online lancam sozinhos
+  // nome/telefone/valor; baixar marca o pedido pago; cancelar tira da lista
+  const catF = await call("saveCategory", { storeId: loja.id, name: "Fiado" });
+  const itemF = await call("saveItem", { storeId: loja.id, categoryId: catF.id, name: "Item Fiado", priceCents: 3200 });
+  await callExpectError("createManualOrder", { storeId: loja.id, customerName: "Sem Telefone Fiado", paymentMethod: "Fiado", orderType: "retirada", lines: [{ itemId: itemF.id, qty: 1 }] });
+  const pedFiado = await call("createManualOrder", { storeId: loja.id, customerName: "Zé Fiado", customerPhone: "43999993333", paymentMethod: "Fiado", orderType: "retirada", lines: [{ itemId: itemF.id, qty: 2 }] });
+  d = await call("getReportsDetail", { storeId: loja.id });
+  const auto = d.fiado.entries.find((e) => e.orderId === pedFiado.orderId);
+  if (!auto || auto.customerName !== "Zé Fiado" || auto.customerPhone !== "43999993333" || auto.amountCents !== 6400 || auto.paid) throw new Error(`fiado automatico PDV: ${JSON.stringify(d.fiado.entries)}`);
+  if (d.fiado.orders.some((o) => o.id === pedFiado.orderId)) throw new Error(`fiado automatico nao pode duplicar em pedidos: ${JSON.stringify(d.fiado.orders)}`);
+  // baixar o fiado marca o pedido pago; reabrir desmarca
+  await call("setFiadoEntryPaid", { id: auto.id, storeId: loja.id, paid: true });
+  let ords = await call("listOrders", { storeId: loja.id, limit: 200 });
+  if (!ords.orders.find((o) => o.id === pedFiado.orderId)?.paid) throw new Error("baixar fiado tinha que marcar o pedido pago");
+  await call("setFiadoEntryPaid", { id: auto.id, storeId: loja.id, paid: false });
+  ords = await call("listOrders", { storeId: loja.id, limit: 200 });
+  if (ords.orders.find((o) => o.id === pedFiado.orderId)?.paid) throw new Error("reabrir fiado tinha que desmarcar o pedido pago");
+  // pedido online no fiado tambem entra sozinho
+  const pedOnline = await call("placeOrder", { storeId: loja.id, customerName: "Ana Fiado", customerPhone: "43988884444", address: "Rua C, 30 — Centro", paymentMethod: "Fiado", lines: [{ itemId: itemF.id, qty: 1 }] });
+  d = await call("getReportsDetail", { storeId: loja.id });
+  if (!d.fiado.entries.some((e) => e.orderId === pedOnline.orderId && e.customerName === "Ana Fiado" && e.amountCents === pedOnline.totalCents)) throw new Error(`fiado automatico online: ${JSON.stringify(d.fiado.entries)}`);
+  // cancelar o pedido tira o fiado da lista
+  await call("updateOrderStatus", { orderId: pedOnline.orderId, status: "cancelado", refusalReason: "teste fiado" });
+  d = await call("getReportsDetail", { storeId: loja.id });
+  if (d.fiado.entries.some((e) => e.orderId === pedOnline.orderId)) throw new Error(`fiado de pedido cancelado tinha que sair: ${JSON.stringify(d.fiado.entries)}`);
+  return "fiado telefone/nome/valor lançado, automático do pedido PDV/online, listado sem duplicar, baixado marcando pedido pago, reaberto, cancelado fora, apagado, isolado por loja ok";
 });
 
 await check("contas a pagar/receber: categorias/fornecedores CRUD, baixar, excluir/restaurar", async () => {

@@ -330,6 +330,13 @@
       "when": 1797163000000,
       "tag": "0047_fiado_lancamento_telefone_nome_valor",
       "breakpoints": true
+    },
+    {
+      "idx": 48,
+      "version": "6",
+      "when": 1797164000000,
+      "tag": "0048_fiado_automatico_do_pedido",
+      "breakpoints": true
     }
   ]
 }

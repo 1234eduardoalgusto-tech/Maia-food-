@@ -492,6 +492,9 @@ export const bills = sqliteTable("bills", {
   // Fiado lançado na mão (Relatórios > Fiado): nome e telefone de quem deve.
   customerName: text("customer_name").notNull().default(""),
   customerPhone: text("customer_phone").notNull().default(""),
+  // Fiado automático do pedido: pedido pago no fiado lança esta conta
+  // sozinho (nome/telefone/valor do pedido); baixar marca o pedido pago.
+  orderId: integer("order_id"),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 

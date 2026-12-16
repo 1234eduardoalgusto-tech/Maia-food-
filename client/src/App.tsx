@@ -9136,7 +9136,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
         )}
         {sub === "pagamento" && access.kind === "dono" && (<>
           <div><label htmlFor="set-pix" className={labelCls}>Chave Pix da loja</label><input id="set-pix" {...FIELDS.updateStoreSettingsFull.pixKey} className={inputCls} value={pixKey} onChange={(e) => setPixKey(e.target.value)} placeholder="E-mail, telefone, CPF/CNPJ ou chave aleatória" /></div>
-          <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no PDV e nos pedidos manuais. Cartão é na maquininha, na entrega/retirada.</p></div>
+          <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no cardápio do cliente; no PDV o Fiado já vem sempre. Pedido no Fiado entra sozinho na lista do Fiado (nome, telefone e valor) para baixar depois — só coloque Fiado aqui se o cliente também puder escolher fiado no cardápio. Cartão é na maquininha, na entrega/retirada.</p></div>
           <MercadoPagoPixSettings store={store} />
         </>)}
         {sub === "ifood" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
@@ -9252,14 +9252,18 @@ function NovoPedidoTab({ storeId, menu, loading, onVerPedidos }: { storeId: numb
       return next;
     });
   };
-  const payOptions = (menu?.store.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((s) => s.trim()).filter(Boolean);
+  const payOptionsBase = (menu?.store.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((s) => s.trim()).filter(Boolean);
+  // Fiado sempre no PDV: escolhendo Fiado, o valor vai direto para a lista
+  // do Fiado (nome/telefone/valor do pedido), para baixar depois.
+  const payOptions = payOptionsBase.some((o) => o.toLowerCase().includes("fiado")) ? payOptionsBase : [...payOptionsBase, "Fiado"];
+  const isFiadoPay = paymentMethod.toLowerCase().includes("fiado") || paymentMethod.toLowerCase().includes("a receber");
   const pdvAcceptsDelivery = menu?.store.acceptsDelivery ?? true;
   const pdvAcceptsPickup = menu?.store.acceptsPickup ?? true;
   const pdvTypes = (["delivery", "retirada", "express", "mesa"] as const).filter((tp) => tp === "mesa" || (tp === "retirada" ? pdvAcceptsPickup : pdvAcceptsDelivery));
   const effectiveOrderType = pdvTypes.includes(orderType) ? orderType : (pdvTypes[0] ?? "mesa");
   const create = useMutation({
     mutationFn: async () => api.createManualOrder({ storeId, customerName: customerName.trim() || "Cliente balcão", customerPhone: customerPhone.trim(), address: [street, streetNumber].filter(Boolean).join(", "), notes: notes.trim(), paymentMethod, source, orderType: effectiveOrderType, scheduledAt: scheduledAt.trim(), neighborhood: neighborhood.trim(), street: street.trim(), streetNumber: streetNumber.trim(), complement: complement.trim(), email: email.trim(), birthday: birthday.trim(), setDefaultAddress, tableId: tableId ? Number(tableId) : null, couponCode: couponCode.trim(), manualDiscountCents: parseBRL(discount) ?? 0, discountPassword, includeDeliveryFee: includeFee, lines: lines.map((l) => ({ itemId: l.item.id, qty: l.qty, note: l.note, sizeName: l.selections.sizeName, flavorNames: l.selections.flavorNames, extraNames: l.selections.extraNames, compSelections: l.selections.compSelections })) }),
-    onSuccess: (r) => { if (menu?.store.optionalFeatures.notifyPdvOrder) { try { if ("Notification" in window && Notification.permission === "granted") new Notification(`Novo pedido PDV #${r.orderId}`); } catch { /* notificação opcional */ } } setMsg(`Pedido #${r.orderId} criado — total ${fmt(r.totalCents)}${r.discountCents > 0 ? ` (desconto ${fmt(r.discountCents)})` : ""}. Ele já aparece em Pedidos.`); setCart({}); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onSuccess: (r) => { if (menu?.store.optionalFeatures.notifyPdvOrder) { try { if ("Notification" in window && Notification.permission === "granted") new Notification(`Novo pedido PDV #${r.orderId}`); } catch { /* notificação opcional */ } } setMsg(`Pedido #${r.orderId} criado — total ${fmt(r.totalCents)}${r.discountCents > 0 ? ` (desconto ${fmt(r.discountCents)})` : ""}. Ele já aparece em Pedidos.${isFiadoPay ? " No fiado: já entrou na lista do Fiado (Relatórios > Fiado / À Receber) com nome, telefone e valor — baixe lá quando receber." : ""}`); setCart({}); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
     onError: (e) => setErr(e instanceof Error ? e.message : "Não foi possível criar o pedido."),
   });
   if (loading) return <p className="mt-5 text-[var(--dim)]">Carregando cardápio…</p>;
@@ -9384,6 +9388,7 @@ function NovoPedidoTab({ storeId, menu, loading, onVerPedidos }: { storeId: numb
           <ul className="mt-2 space-y-1 text-sm">{lines.map((l) => (<li key={l.key} className="flex items-center justify-between gap-2"><span className="min-w-0"><span className="block font-semibold">{l.item.name}</span>{l.optionsText && <span className="block text-xs text-[var(--dim)]">{l.optionsText}</span>}</span><span className="flex items-center gap-1"><button type="button" aria-label={`Diminuir ${l.item.name}`} onClick={() => setLineQty(l, l.qty - 1)} className="flex h-7 w-7 items-center justify-center rounded-full border border-[var(--border)]"><Minus size={14} /></button><strong>{l.qty}</strong><button type="button" aria-label={`Aumentar ${l.item.name}`} onClick={() => setLineQty(l, l.qty + 1)} className="flex h-7 w-7 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--on-accent)]"><Plus size={14} /></button></span><span className="font-semibold">{fmt(l.unitPriceCents * l.qty)}</span></li>))}{lines.length === 0 && <li className="text-[var(--dim)]">Nenhum item ainda.</li>}</ul>
           <div className="mt-3 space-y-2">
             <div className="grid grid-cols-2 gap-2"><div><label htmlFor="pdv-source" className={labelCls}>Origem</label><select id="pdv-source" className={inputCls} value={source} onChange={(e) => setSource(e.target.value as typeof source)}><option value="balcao">Balcão</option><option value="mesa">Mesa</option><option value="telefone">Telefone</option><option value="ifood">iFood</option></select></div><div><label htmlFor="pdv-pay" className={labelCls}>Pagamento</label><select id="pdv-pay" className={inputCls} value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>{payOptions.map((o) => <option key={o}>{o}</option>)}</select></div></div>
+            {isFiadoPay && <p className="rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">Fiado: o valor deste pedido vai direto para a lista do Fiado com o nome e o telefone do cliente, para baixar depois em Relatórios &gt; Fiado / À Receber.</p>}
             {(source === "mesa" || effectiveOrderType === "mesa") && (<div><label htmlFor="pdv-table" className={labelCls}>Mesa</label><select id="pdv-table" className={inputCls} value={tableId} onChange={(e) => setTableId(e.target.value)}><option value="">Selecione…</option>{(tables.data?.tables ?? []).map((tb) => <option key={tb.id} value={tb.id}>{tb.name}</option>)}</select></div>)}
             <div className="grid grid-cols-2 gap-2">{menu.store.couponsTextEnabled && (<div><label htmlFor="pdv-coupon" className={labelCls}>Cupom</label><input id="pdv-coupon" {...FIELDS.createManualOrder.couponCode} className={inputCls} value={couponCode} onChange={(e) => setCouponCode(e.target.value)} placeholder="Ex.: BEMVINDO10" /></div>)}{!menu.store.couponsTextEnabled && <p className="self-end pb-2 text-sm text-[var(--dim)]">Cupons de texto desligados em Cupons de Desconto.</p>}<div><label htmlFor="pdv-disc" className={labelCls}>Desconto manual (R$)</label><input id="pdv-disc" className={inputCls} value={discount} onChange={(e) => setDiscount(e.target.value)} placeholder="0,00" inputMode="decimal" /></div></div>
             {(parseBRL(discount) ?? 0) > 0 && menu.store.optionalFeatures.discountPasswordEnabled && (
@@ -9752,10 +9757,11 @@ function RelatorioAnual({ storeId }: { storeId: number }) {
   );
 }
 
-// Relatórios > Fiado / À Receber: lançar fiado na mão (telefone, nome e
-// valor de quem ficou devendo), listar e baixar quando receber. O lançamento
-// vira conta a receber categoria Fiado, então aparece também em Contas a
-// Pagar e Receber. Só o dono abre Relatórios (barreira do gerente).
+// Relatórios > Fiado / À Receber: pedido pago no Fiado entra sozinho aqui
+// (nome, telefone e valor do pedido) e o lojista também pode lançar na mão
+// (telefone, nome e valor). Baixar quando receber — baixar o fiado do
+// pedido marca o pedido pago. Vira conta a receber categoria Fiado, então
+// aparece também em Contas a Pagar e Receber. Só o dono abre Relatórios.
 function FiadoReport({ storeId, det }: { storeId: number; det: Awaited<ReturnType<typeof api.getReportsDetail>> }) {
   const qc = useQueryClient();
   const [name, setName] = useState("");
@@ -9806,7 +9812,7 @@ function FiadoReport({ storeId, det }: { storeId: number; det: Awaited<ReturnTyp
             ? <a className="font-semibold text-emerald-700 underline" href={`https://wa.me/${digits.startsWith("55") ? digits : `55${digits}`}`} target="_blank" rel="noreferrer">{e.customerPhone}</a>
             : e.customerPhone}</> : null}
           <span className="block text-[var(--dim)]">
-            Lançado em {new Date(e.createdAt).toLocaleDateString("pt-BR")}
+            {e.orderId ? `Pedido #${e.orderId} · automático · ` : ""}Lançado em {new Date(e.createdAt).toLocaleDateString("pt-BR")}
             {e.paid ? ` · recebido${e.paidAt ? ` em ${e.paidAt.split("-").reverse().join("/")}` : ""}` : " · em aberto"}
           </span>
         </span>
@@ -9815,10 +9821,10 @@ function FiadoReport({ storeId, det }: { storeId: number; det: Awaited<ReturnTyp
           {e.paid
             ? <button type="button" className={btnGhost} disabled={settle.isPending} onClick={() => settle.mutate({ id: e.id, paid: false, customerName: e.customerName })}>Reabrir</button>
             : <button type="button" className={btnPrimary} disabled={settle.isPending} onClick={() => settle.mutate({ id: e.id, paid: true, customerName: e.customerName })}>Baixar — recebi</button>}
-          <button type="button" aria-label={`Apagar fiado de ${e.customerName}`} className={btnGhost} disabled={del.isPending}
+          {!e.orderId && <button type="button" aria-label={`Apagar fiado de ${e.customerName}`} className={btnGhost} disabled={del.isPending}
             onClick={() => { if (window.confirm(`Apagar o fiado de ${e.customerName} (${fmt(e.amountCents)})?`)) del.mutate(e.id); }}>
             <Trash2 size={16} />
-          </button>
+          </button>}
         </span>
       </div>
     );
@@ -9826,14 +9832,14 @@ function FiadoReport({ storeId, det }: { storeId: number; det: Awaited<ReturnTyp
   return (
     <div className="space-y-3">
       <div className="grid gap-3 sm:grid-cols-3">
-        {stat(fmt(det.fiado.entriesOpenCents), `Fiado lançado em aberto (${open.length})`)}
+        {stat(fmt(det.fiado.entriesOpenCents), `Fiado em aberto — pedidos + lançado (${open.length})`)}
         {stat(fmt(det.fiado.ordersTotalCents), `Pedidos fiado/à receber em aberto (${det.fiado.orders.length})`)}
         {stat(fmt(det.fiado.receivablesOpenCents), "Contas à receber em aberto (total)")}
       </div>
 
       <div className={card}>
         <h4 className="font-display font-black">Lançar fiado</h4>
-        <p className="mt-1 text-sm text-[var(--dim)]">Quem ficou devendo: coloque o nome, o telefone e o valor. Fica na lista aqui embaixo até você baixar quando receber.</p>
+        <p className="mt-1 text-sm text-[var(--dim)]">Pedido pago no Fiado já entra sozinho na lista aqui embaixo, com nome, telefone e valor do pedido. Aqui você lança na mão quem ficou devendo fora de um pedido: nome, telefone e valor. Baixe quando receber.</p>
         <div className="mt-3 grid gap-3 sm:grid-cols-3">
           <div><label htmlFor="fiado-nome" className={labelCls}>Nome *</label><input id="fiado-nome" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: João da esquina" autoComplete="off" /></div>
           <div><label htmlFor="fiado-telefone" className={labelCls}>Telefone *</label><input id="fiado-telefone" className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: (43) 99999-9999" inputMode="tel" autoComplete="off" /></div>
@@ -9848,17 +9854,19 @@ function FiadoReport({ storeId, det }: { storeId: number; det: Awaited<ReturnTyp
       </div>
 
       <div className={card}>
-        <h4 className="font-display font-black">Fiado lançado — em aberto</h4>
+        <h4 className="font-display font-black">Fiado — em aberto</h4>
         <div className="mt-1">{open.length ? open.map(entryRow)
-          : <p className="text-sm text-[var(--dim)]">Nenhum fiado em aberto. Lance o primeiro aqui em cima: nome, telefone e valor.</p>}</div>
+          : <p className="text-sm text-[var(--dim)]">Nenhum fiado em aberto. Pedido no Fiado entra aqui sozinho; ou lance na mão aqui em cima: nome, telefone e valor.</p>}</div>
         {settled.length > 0 && <>
           <h4 className="mt-4 font-display font-black">Já baixados (recebidos)</h4>
           <div className="mt-1">{settled.map(entryRow)}</div>
         </>}
-        <h4 className="mt-4 font-display font-black">Pedidos fiado em aberto</h4>
-        <div className="mt-1">{det.fiado.orders.length ? det.fiado.orders.map((o) => (
-          <p key={o.id} className={row}><span><strong>#{o.id} {o.customerName}</strong>{o.customerPhone ? ` · ${o.customerPhone}` : ""}<span className="block text-[var(--dim)]">{o.paymentMethod} · {o.status} · {new Date(o.createdAt).toLocaleDateString("pt-BR")}</span></span><strong>{fmt(o.totalCents)}</strong></p>
-        )) : <p className="text-sm text-[var(--dim)]">Nenhum pedido fiado em aberto.</p>}</div>
+        {det.fiado.orders.length > 0 && <>
+          <h4 className="mt-4 font-display font-black">Pedidos fiado em aberto</h4>
+          <div className="mt-1">{det.fiado.orders.map((o) => (
+            <p key={o.id} className={row}><span><strong>#{o.id} {o.customerName}</strong>{o.customerPhone ? ` · ${o.customerPhone}` : ""}<span className="block text-[var(--dim)]">{o.paymentMethod} · {o.status} · {new Date(o.createdAt).toLocaleDateString("pt-BR")}</span></span><strong>{fmt(o.totalCents)}</strong></p>
+          ))}</div>
+        </>}
         <h4 className="mt-4 font-display font-black">Contas à receber</h4>
         <div className="mt-1">{det.fiado.receivables.length ? det.fiado.receivables.map((b) => (
           <p key={b.id} className={row}><span>{b.description}{b.dueDate ? ` · vence ${b.dueDate}` : ""}</span><strong className={b.paid ? "text-emerald-700" : ""}>{fmt(b.amountCents)}{b.paid ? " · recebido" : ""}</strong></p>

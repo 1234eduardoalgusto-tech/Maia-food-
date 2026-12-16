@@ -842,6 +842,52 @@ export function paymentMethodIsPix(method: string): boolean {
   return method.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().includes("pix");
 }
 
+/** Forma de pagamento fiado/à receber: o valor vai direto para a lista do
+ *  Fiado (Relatórios > Fiado / À Receber), para baixar quando o cliente pagar. */
+export function paymentMethodIsFiado(method: string): boolean {
+  const m = method.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+  return m.includes("fiado") || m.includes("a receber");
+}
+
+/**
+ * Fiado automático do pedido (Eduardo, 2026-12-16): pedido com pagamento
+ * Fiado lança sozinho na lista do Fiado com nome, telefone e valor do
+ * pedido — o lojista não lança na mão de novo. Um lançamento por pedido
+ * (bills.order_id): repetir a chamada só sincroniza nome/telefone/valor.
+ * Pedido cancelado/recusado tira o lançamento da lista; pedido marcado pago
+ * baixa o fiado; reabrir o pagamento reabre o fiado. Baixar pelo Fiado marca
+ * o pedido pago (setFiadoEntryPaid). Nunca trava o pedido: se algo falhar
+ * aqui, o pedido segue e o relatório ainda mostra o pedido fiado em aberto.
+ */
+async function syncFiadoEntryForOrder(db: Db, order: typeof schema.orders.$inferSelect): Promise<void> {
+  try {
+    if (!paymentMethodIsFiado(order.paymentMethod ?? "") || order.totalCents <= 0) return;
+    const [existing] = await db.select().from(schema.bills).where(eq(schema.bills.orderId, order.id));
+    const cancelled = order.status === "cancelado" || order.status === "recusado" || order.status === "aguardando_pagamento";
+    if (cancelled) {
+      if (existing && !existing.deleted) await db.update(schema.bills).set({ deleted: true }).where(eq(schema.bills.id, existing.id));
+      return;
+    }
+    const today = new Date().toISOString().slice(0, 10);
+    const paid = Boolean(order.paid);
+    if (existing) {
+      await db.update(schema.bills).set({
+        description: `Fiado — ${order.customerName} (pedido #${order.id})`,
+        amountCents: order.totalCents, customerName: order.customerName, customerPhone: order.customerPhone,
+        paid, paidAt: paid ? (existing.paidAt || today) : "", deleted: false,
+      }).where(eq(schema.bills.id, existing.id));
+      return;
+    }
+    await ensureBillNames(db, order.storeId, ["Fiado"], []);
+    await db.insert(schema.bills).values({
+      storeId: order.storeId, kind: "receber", description: `Fiado — ${order.customerName} (pedido #${order.id})`,
+      category: "Fiado", supplier: "", amountCents: order.totalCents, dueDate: "",
+      paid, paidAt: paid ? today : "", paymentMethod: "Fiado",
+      customerName: order.customerName, customerPhone: order.customerPhone, orderId: order.id,
+    });
+  } catch { /* fiado automático nunca pode travar o pedido */ }
+}
+
 /** Token do lojista pronto para cobrar: renova sozinho antes de vencer
  *  (refresh token rotaciona — o novo é salvo na hora). */
 async function mercadoPagoSellerToken(db: Db, store: typeof schema.stores.$inferSelect): Promise<string> {
@@ -2911,6 +2957,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   // Tipo do pedido conferido no servidor contra o que a loja aceita
   // (Configurações > Tipos de Pedido). Sem tipo informado, infere pelo
   // endereço: com endereço = delivery, sem = retirada.
+  if (paymentMethodIsFiado(input.paymentMethod) && input.customerPhone.replace(/\D/g, "").length < 8) throw new Error("Pedido no fiado precisa do telefone/WhatsApp de quem ficou devendo.");
   const accepted = acceptedOrderTypes(store);
   const orderType = input.orderType ?? (input.address.trim() ? "delivery" : "retirada");
   if (orderType === "delivery" && !accepted.delivery) throw new Error("Esta loja não trabalha com entrega — o pedido é só para retirada na loja.");
@@ -3064,6 +3111,8 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
       throw new Error(`Não foi possível gerar o Pix agora (${e instanceof Error ? e.message : "erro no Mercado Pago"}). Tente de novo em instantes ou escolha outra forma de pagamento.`);
     }
   }
+  // Fiado: valor vai direto para a lista do Fiado (nome/telefone/valor).
+  await syncFiadoEntryForOrder(db, order);
   // Comanda automática na fila do agente local (PC da loja), se houver.
   // Pedido aguardando Pix nunca imprime: só depois de pago e liberado.
   await enqueueOrderPrintJob(db, store, order, lineRows.map((r) => ({ ...r, id: 0, orderId: order.id })) as (typeof schema.orderItems.$inferSelect)[]);
@@ -4712,6 +4761,7 @@ const ActionsInternal = {
         refusalReason: args.status === "recusado" || args.status === "cancelado" ? args.refusalReason : (order.refusalReason ?? ""),
         finishedAt: isFinal ? (wasFinal ? (order.finishedAt ?? null) : new Date()) : null,
       }).where(eq(schema.orders.id, args.orderId));
+      await syncFiadoEntryForOrder(db, { ...order, status: args.status });
       const store = await requireStore(db, order.storeId);
       const phone = order.customerPhone.replace(/\D/g, "");
       // Fidelidade: credita pontos quando o pedido é entregue
@@ -6757,6 +6807,7 @@ const ActionsInternal = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
+      if (paymentMethodIsFiado(args.paymentMethod) && args.customerPhone.replace(/\D/g, "").length < 8) throw new Error("Pedido no fiado precisa do nome e do telefone/WhatsApp de quem ficou devendo — é assim que ele entra na lista do Fiado para baixar depois.");
       await assertStoreCanReceiveOrders(db, store);
       const acceptedTypes = acceptedOrderTypes(store);
       if ((args.orderType === "delivery" || args.orderType === "express") && !acceptedTypes.delivery) throw new Error("Esta loja não trabalha com entrega — desligue o Delivery em Configurações > Tipos de Pedido ou escolha Retirada/Mesa.");
@@ -6869,6 +6920,9 @@ const ActionsInternal = {
           }
         }
       }
+      // Fiado: valor vai direto para a lista do Fiado (nome/telefone/valor
+      // do pedido), para baixar depois em Relatórios > Fiado / À Receber.
+      await syncFiadoEntryForOrder(db, order);
       // Comanda automática na fila do agente local (PC da loja), se houver.
       await enqueueOrderPrintJob(db, store, order, lineRows.map((r) => ({ ...r, id: 0, orderId: order.id })) as (typeof schema.orderItems.$inferSelect)[]);
       ctx.invalidateQueries();
@@ -7121,6 +7175,7 @@ const ActionsInternal = {
       const mine = open.filter((o) => o.status !== "entregue" && o.status !== "cancelado" && o.status !== "aguardando_pagamento");
       for (const o of mine) {
         await db.update(schema.orders).set({ status: "entregue", paid: true, deliveredAt: o.deliveredAt ?? new Date(), finishedAt: new Date() }).where(eq(schema.orders.id, o.id));
+        await syncFiadoEntryForOrder(db, { ...o, status: "entregue", paid: true });
       }
       await db.update(schema.tablesStore).set({ status: "livre", customerName: "", openedAt: null }).where(eq(schema.tablesStore.id, args.tableId));
       ctx.invalidateQueries();
@@ -7897,6 +7952,11 @@ const ActionsInternal = {
         if (!existing) throw new Error("Conta não encontrada nesta loja.");
         const paidAt = args.paid ? (existing.paid && existing.paidAt ? existing.paidAt : today) : "";
         await db.update(schema.bills).set({ kind: args.kind, description: args.description, category: args.category, supplier: args.supplier, amountCents: args.amountCents, dueDate: args.dueDate, paid: args.paid, paidAt, paymentMethod: args.paymentMethod }).where(and(eq(schema.bills.id, args.id), eq(schema.bills.storeId, args.storeId)));
+        // Fiado automático do pedido baixado/reaberto por Contas: o pedido acompanha.
+        if (existing.orderId) {
+          await db.update(schema.orders).set({ paid: args.paid, paidAt: args.paid ? new Date() : null, paymentStatus: args.paid ? "pago" as const : "" as const })
+            .where(and(eq(schema.orders.id, existing.orderId), eq(schema.orders.storeId, args.storeId)));
+        }
         ctx.invalidateQueries(); return { id: args.id };
       }
       const [row] = await db.insert(schema.bills).values({ storeId: args.storeId, kind: args.kind, description: args.description, category: args.category, supplier: args.supplier, amountCents: args.amountCents, dueDate: args.dueDate, paid: args.paid, paidAt: args.paid ? today : "", paymentMethod: args.paymentMethod }).returning();
@@ -7938,7 +7998,7 @@ const ActionsInternal = {
   }),
 
   setFiadoEntryPaid: defineAction({
-    description: "Baixa (recebeu) ou reabre um fiado lançado na mão. Baixar grava a data; reabrir limpa. Só vale para lançamento de fiado da própria loja.",
+    description: "Baixa (recebeu) ou reabre um fiado — lançado na mão ou automático do pedido. Baixar grava a data e, se veio de um pedido, marca o pedido pago; reabrir desfaz os dois. Só vale para fiado da própria loja.",
     request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive(), paid: z.boolean() }),
     response: z.object({ ok: z.literal(true), paid: z.boolean() }),
     async handler(ctx, args): Promise<{ ok: true; paid: boolean }> {
@@ -7950,6 +8010,11 @@ const ActionsInternal = {
       const today = new Date().toISOString().slice(0, 10);
       const paidAt = args.paid ? (existing.paid && existing.paidAt ? existing.paidAt : today) : "";
       await db.update(schema.bills).set({ paid: args.paid, paidAt }).where(and(eq(schema.bills.id, args.id), eq(schema.bills.storeId, args.storeId)));
+      // Fiado que veio do pedido: baixar marca o pedido pago, reabrir desmarca.
+      if (existing.orderId) {
+        await db.update(schema.orders).set({ paid: args.paid, paidAt: args.paid ? new Date() : null, paymentStatus: args.paid ? "pago" as const : "" as const })
+          .where(and(eq(schema.orders.id, existing.orderId), eq(schema.orders.storeId, args.storeId)));
+      }
       ctx.invalidateQueries(); return { ok: true, paid: args.paid };
     },
   }),
@@ -8755,6 +8820,10 @@ const ActionsInternal = {
       if (args.paid !== null) patch.paid = args.paid;
       if (args.courier !== null) patch.courier = args.courier;
       if (Object.keys(patch).length > 0) await db.update(schema.orders).set(patch).where(eq(schema.orders.id, args.orderId));
+      if (args.paid !== null) {
+        const [ord] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+        if (ord) await syncFiadoEntryForOrder(db, ord);
+      }
       ctx.invalidateQueries(); return { ok: true };
     },
   }),
@@ -8771,6 +8840,7 @@ const ActionsInternal = {
       const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
       if (!order) throw new Error("Pedido não encontrado.");
       await db.update(schema.orders).set({ customerPhone: args.phone.trim() }).where(eq(schema.orders.id, args.orderId));
+      await syncFiadoEntryForOrder(db, { ...order, customerPhone: args.phone.trim() });
       ctx.invalidateQueries(); return { ok: true };
     },
   }),
@@ -9538,7 +9608,7 @@ const ActionsInternal = {
         orders: z.array(z.object({ id: z.number(), customerName: z.string(), customerPhone: z.string(), paymentMethod: z.string(), totalCents: z.number(), status: z.string(), createdAt: z.string() })),
         ordersTotalCents: z.number(),
         // Fiado lançado na mão (telefone/nome/valor) — baixar quando receber.
-        entries: z.array(z.object({ id: z.number(), customerName: z.string(), customerPhone: z.string(), amountCents: z.number(), paid: z.boolean(), paidAt: z.string(), createdAt: z.string() })),
+        entries: z.array(z.object({ id: z.number(), orderId: z.number().nullable(), customerName: z.string(), customerPhone: z.string(), amountCents: z.number(), paid: z.boolean(), paidAt: z.string(), createdAt: z.string() })),
         entriesOpenCents: z.number(),
         receivables: z.array(z.object({ id: z.number(), description: z.string(), amountCents: z.number(), dueDate: z.string(), paid: z.boolean() })),
         receivablesOpenCents: z.number(),
@@ -9666,15 +9736,18 @@ const ActionsInternal = {
         const next = new Date(d); next.setDate(next.getDate() + 1);
         return { label: d.toLocaleDateString("pt-BR", { weekday: "short", day: "2-digit" }), visits: visits.filter((v) => v.createdAt >= d && v.createdAt < next).length };
       });
+      // Pedido fiado já lançado automático na lista (bills.order_id) não
+      // repete aqui embaixo — a dívida aparece uma vez só, para baixar.
+      const fiadoOrderIds = new Set(bills.filter((b) => !b.deleted && b.orderId).map((b) => b.orderId));
       const fiadoOrders = valid
-        .filter((o) => /fiado|a receber|à receber/i.test(o.paymentMethod) && !o.paid)
+        .filter((o) => paymentMethodIsFiado(o.paymentMethod) && !o.paid && !fiadoOrderIds.has(o.id))
         .sort((a, b) => b.id - a.id).slice(0, 50)
         .map((o) => ({ id: o.id, customerName: o.customerName, customerPhone: o.customerPhone, paymentMethod: o.paymentMethod, totalCents: o.totalCents, status: o.status, createdAt: o.createdAt.toISOString() }));
       const isFiadoEntry = (b: (typeof liveBills)[number]) => b.kind === "receber"
         && ((b.customerName ?? "").trim() !== "" || b.category.trim().toLowerCase() === "fiado");
       const fiadoEntries = liveBills.filter(isFiadoEntry).sort((a, b) => b.id - a.id).slice(0, 100)
         .map((b) => ({
-          id: b.id,
+          id: b.id, orderId: b.orderId ?? null,
           customerName: (b.customerName ?? "").trim() || b.description.replace(/^fiado\s*[—-]\s*/i, ""),
           customerPhone: b.customerPhone ?? "", amountCents: b.amountCents,
           paid: b.paid, paidAt: b.paidAt ?? "", createdAt: b.createdAt.toISOString(),
