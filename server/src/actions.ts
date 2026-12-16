@@ -7918,6 +7918,42 @@ const ActionsInternal = {
     },
   }),
 
+  addFiadoEntry: defineAction({
+    description: "Lança um fiado na mão em Relatórios > Fiado / À Receber: telefone, nome e valor de quem ficou devendo. Vira conta a receber categoria Fiado (aparece também em Contas a Pagar e Receber) e fica em aberto até baixar.",
+    request: z.object({ storeId: z.number().int().positive(), customerName: z.string().trim().min(1, "Coloque o nome de quem ficou devendo.").max(80), customerPhone: z.string().trim().min(8, "Coloque o telefone de quem ficou devendo.").max(25), amountCents: z.number().int().positive("Coloque o valor do fiado.").max(100000000) }),
+    response: z.object({ id: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await ensureBillNames(db, args.storeId, ["Fiado"], []);
+      const [row] = await db.insert(schema.bills).values({
+        storeId: args.storeId, kind: "receber", description: `Fiado — ${args.customerName}`,
+        category: "Fiado", supplier: "", amountCents: args.amountCents, dueDate: "",
+        paid: false, paidAt: "", paymentMethod: "",
+        customerName: args.customerName, customerPhone: args.customerPhone,
+      }).returning();
+      if (!row) throw new Error("Não foi possível lançar o fiado.");
+      ctx.invalidateQueries(); return { id: row.id };
+    },
+  }),
+
+  setFiadoEntryPaid: defineAction({
+    description: "Baixa (recebeu) ou reabre um fiado lançado na mão. Baixar grava a data; reabrir limpa. Só vale para lançamento de fiado da própria loja.",
+    request: z.object({ id: z.number().int().positive(), storeId: z.number().int().positive(), paid: z.boolean() }),
+    response: z.object({ ok: z.literal(true), paid: z.boolean() }),
+    async handler(ctx, args): Promise<{ ok: true; paid: boolean }> {
+      const db = ctx.db<typeof schema>();
+      const [existing] = await db.select().from(schema.bills).where(and(eq(schema.bills.id, args.id), eq(schema.bills.storeId, args.storeId)));
+      const isFiado = existing && existing.kind === "receber" && !existing.deleted
+        && ((existing.customerName ?? "").trim() !== "" || existing.category.trim().toLowerCase() === "fiado");
+      if (!isFiado) throw new Error("Fiado não encontrado nesta loja.");
+      const today = new Date().toISOString().slice(0, 10);
+      const paidAt = args.paid ? (existing.paid && existing.paidAt ? existing.paidAt : today) : "";
+      await db.update(schema.bills).set({ paid: args.paid, paidAt }).where(and(eq(schema.bills.id, args.id), eq(schema.bills.storeId, args.storeId)));
+      ctx.invalidateQueries(); return { ok: true, paid: args.paid };
+    },
+  }),
+
   saveBillCategory: defineAction({
     description: "Cria ou renomeia uma categoria das Contas a Pagar/Receber da loja. Renomear atualiza as contas que usam o nome antigo.",
     request: z.object({ id: z.number().int().positive().nullable().default(null), storeId: z.number().int().positive(), name: z.string().trim().min(1).max(60) }),
@@ -9501,6 +9537,9 @@ const ActionsInternal = {
       fiado: z.object({
         orders: z.array(z.object({ id: z.number(), customerName: z.string(), customerPhone: z.string(), paymentMethod: z.string(), totalCents: z.number(), status: z.string(), createdAt: z.string() })),
         ordersTotalCents: z.number(),
+        // Fiado lançado na mão (telefone/nome/valor) — baixar quando receber.
+        entries: z.array(z.object({ id: z.number(), customerName: z.string(), customerPhone: z.string(), amountCents: z.number(), paid: z.boolean(), paidAt: z.string(), createdAt: z.string() })),
+        entriesOpenCents: z.number(),
         receivables: z.array(z.object({ id: z.number(), description: z.string(), amountCents: z.number(), dueDate: z.string(), paid: z.boolean() })),
         receivablesOpenCents: z.number(),
       }),
@@ -9631,7 +9670,17 @@ const ActionsInternal = {
         .filter((o) => /fiado|a receber|à receber/i.test(o.paymentMethod) && !o.paid)
         .sort((a, b) => b.id - a.id).slice(0, 50)
         .map((o) => ({ id: o.id, customerName: o.customerName, customerPhone: o.customerPhone, paymentMethod: o.paymentMethod, totalCents: o.totalCents, status: o.status, createdAt: o.createdAt.toISOString() }));
-      const receivables = liveBills.filter((b) => b.kind === "receber").sort((a, b) => b.id - a.id).slice(0, 50)
+      const isFiadoEntry = (b: (typeof liveBills)[number]) => b.kind === "receber"
+        && ((b.customerName ?? "").trim() !== "" || b.category.trim().toLowerCase() === "fiado");
+      const fiadoEntries = liveBills.filter(isFiadoEntry).sort((a, b) => b.id - a.id).slice(0, 100)
+        .map((b) => ({
+          id: b.id,
+          customerName: (b.customerName ?? "").trim() || b.description.replace(/^fiado\s*[—-]\s*/i, ""),
+          customerPhone: b.customerPhone ?? "", amountCents: b.amountCents,
+          paid: b.paid, paidAt: b.paidAt ?? "", createdAt: b.createdAt.toISOString(),
+        }));
+      // Contas à receber sem repetir o fiado lançado (ele tem lista própria).
+      const receivables = liveBills.filter((b) => b.kind === "receber" && !isFiadoEntry(b)).sort((a, b) => b.id - a.id).slice(0, 50)
         .map((b) => ({ id: b.id, description: b.description, amountCents: b.amountCents, dueDate: b.dueDate, paid: b.paid }));
       // Matéria-prima: valor em estoque + consumo estimado pelas fichas técnicas
       // dos itens vendidos (pedidos válidos).
@@ -9696,6 +9745,8 @@ const ActionsInternal = {
         },
         fiado: {
           orders: fiadoOrders, ordersTotalCents: fiadoOrders.reduce((s, o) => s + o.totalCents, 0),
+          entries: fiadoEntries,
+          entriesOpenCents: fiadoEntries.filter((e) => !e.paid).reduce((s, e) => s + e.amountCents, 0),
           receivables, receivablesOpenCents,
         },
         itemAudit: auditRows.filter((r) => r.kind === "item").slice(0, 50).map((r) => ({ id: r.id, action: r.action, detail: r.detail, createdAt: r.createdAt.toISOString() })),
@@ -10106,7 +10157,8 @@ export const ACTION_POLICIES: Record<string, ActionPolicy> = {
   searchCustomers: staff("pdv", "pedidos", "caixa"),
   getCustomerOrders: staff("pdv", "pedidos", "caixa"),
   updateItemExtras: staff("cardapio"), getCashDetail: staff("caixa"),
-  listBills: own, saveBill: own, setBillDeleted: own, saveBillCategory: own,
+  listBills: own, saveBill: own, setBillDeleted: own, addFiadoEntry: own,
+  setFiadoEntryPaid: own, saveBillCategory: own,
   deleteBillCategory: own, saveBillSupplier: own, deleteBillSupplier: own,
   getPlatformSettings: pub, savePlatformSettings: plat,
   listInvoices: own, getMensalidade: own, getMensalidadeNotice: own,
@@ -10180,6 +10232,7 @@ const ENTITY_STORE: Record<string, { table: any; field: string }> = {
   deleteBroadcast: { table: schema.broadcasts, field: "id" },
   saveBill: { table: schema.bills, field: "id" },
   setBillDeleted: { table: schema.bills, field: "id" },
+  setFiadoEntryPaid: { table: schema.bills, field: "id" },
   saveBillCategory: { table: schema.billCategories, field: "id" },
   deleteBillCategory: { table: schema.billCategories, field: "id" },
   saveBillSupplier: { table: schema.billSuppliers, field: "id" },

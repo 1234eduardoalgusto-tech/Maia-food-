@@ -489,6 +489,9 @@ export const bills = sqliteTable("bills", {
   deleted: integer("deleted", { mode: "boolean" }).notNull().default(false),
   paymentMethod: text("payment_method").notNull().default(""),
   paidAt: text("paid_at").notNull().default(""),
+  // Fiado lançado na mão (Relatórios > Fiado): nome e telefone de quem deve.
+  customerName: text("customer_name").notNull().default(""),
+  customerPhone: text("customer_phone").notNull().default(""),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 

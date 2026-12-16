@@ -1156,6 +1156,37 @@ await check("relatórios: menu detalhado, visitantes, auditoria item/pagamento, 
   return "visitantes 2 (dedupe), auditoria item/pagamento sem PIX, DRE, cliente/fidelidade, bairro Centro, agendado, cupom, fiado, matéria-prima 600 ok";
 });
 
+await check("fiado lançado: telefone/nome/valor, listar, baixar, reabrir, apagar", async () => {
+  const loja = await call("createStore", { name: "Loja Fiado Teste", email: `fiado-${stamp}@exemplo.com`, taxId: "99900033344", whatsapp: `43955${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const outra = await call("createStore", { name: "Loja Fiado Outra", email: `fiado2-${stamp}@exemplo.com`, taxId: "99900044455", whatsapp: `43966${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
+  const e1 = await call("addFiadoEntry", { storeId: loja.id, customerName: "João Fiado", customerPhone: "(43) 99999-1111", amountCents: 4500 });
+  const e2 = await call("addFiadoEntry", { storeId: loja.id, customerName: "Maria Fiado", customerPhone: "43988882222", amountCents: 3000 });
+  await callExpectError("addFiadoEntry", { storeId: loja.id, customerName: "", customerPhone: "43999991111", amountCents: 1000 });
+  await callExpectError("addFiadoEntry", { storeId: loja.id, customerName: "Sem Telefone", customerPhone: "123", amountCents: 1000 });
+  await callExpectError("addFiadoEntry", { storeId: loja.id, customerName: "Sem Valor", customerPhone: "43999991111", amountCents: 0 });
+  let d = await call("getReportsDetail", { storeId: loja.id });
+  if (d.fiado.entries.length !== 2 || d.fiado.entriesOpenCents !== 7500 || d.fiado.receivablesOpenCents !== 7500) throw new Error(`fiado lançado: ${JSON.stringify(d.fiado)}`);
+  if (!d.fiado.entries.some((e) => e.id === e1.id && e.customerName === "João Fiado" && e.customerPhone === "(43) 99999-1111" && e.amountCents === 4500 && !e.paid)) throw new Error(`fiado nome/telefone/valor: ${JSON.stringify(d.fiado.entries)}`);
+  if (d.fiado.receivables.length !== 0) throw new Error(`fiado não pode duplicar em contas à receber: ${JSON.stringify(d.fiado.receivables)}`);
+  // outra loja não vê nem baixa o fiado desta
+  const dOutra = await call("getReportsDetail", { storeId: outra.id });
+  if (dOutra.fiado.entries.length !== 0) throw new Error(`fiado vazou para outra loja: ${JSON.stringify(dOutra.fiado.entries)}`);
+  await callExpectError("setFiadoEntryPaid", { id: e1.id, storeId: outra.id, paid: true });
+  // baixar (recebeu) sai do aberto; reabrir volta; apagar some da lista
+  await call("setFiadoEntryPaid", { id: e1.id, storeId: loja.id, paid: true });
+  d = await call("getReportsDetail", { storeId: loja.id });
+  const baixado = d.fiado.entries.find((e) => e.id === e1.id);
+  if (!baixado?.paid || !baixado.paidAt || d.fiado.entriesOpenCents !== 3000) throw new Error(`fiado baixar: ${JSON.stringify(d.fiado)}`);
+  await call("setFiadoEntryPaid", { id: e1.id, storeId: loja.id, paid: false });
+  await call("setBillDeleted", { id: e2.id, storeId: loja.id, deleted: true });
+  d = await call("getReportsDetail", { storeId: loja.id });
+  if (d.fiado.entries.length !== 1 || d.fiado.entriesOpenCents !== 4500) throw new Error(`fiado reabrir/apagar: ${JSON.stringify(d.fiado)}`);
+  // aparece em Contas a Pagar e Receber como conta a receber categoria Fiado
+  const bills = await call("listBills", { storeId: loja.id, includeDeleted: false });
+  if (!bills.bills.some((b) => b.id === e1.id && b.kind === "receber" && b.category === "Fiado")) throw new Error(`fiado em contas: ${JSON.stringify(bills.bills)}`);
+  return "fiado telefone/nome/valor lançado, listado, baixado, reaberto, apagado, isolado por loja ok";
+});
+
 await check("contas a pagar/receber: categorias/fornecedores CRUD, baixar, excluir/restaurar", async () => {
   const loja = await call("createStore", { name: "Loja Contas Teste", email: `contas-${stamp}@exemplo.com`, taxId: "99900022233", whatsapp: `43944${String(Date.now() % 1000000).padStart(6, "0")}`, createdByOwner: false });
   const now = new Date();

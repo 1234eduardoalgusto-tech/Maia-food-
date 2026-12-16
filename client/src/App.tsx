@@ -9752,6 +9752,122 @@ function RelatorioAnual({ storeId }: { storeId: number }) {
   );
 }
 
+// Relatórios > Fiado / À Receber: lançar fiado na mão (telefone, nome e
+// valor de quem ficou devendo), listar e baixar quando receber. O lançamento
+// vira conta a receber categoria Fiado, então aparece também em Contas a
+// Pagar e Receber. Só o dono abre Relatórios (barreira do gerente).
+function FiadoReport({ storeId, det }: { storeId: number; det: Awaited<ReturnType<typeof api.getReportsDetail>> }) {
+  const qc = useQueryClient();
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [amount, setAmount] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const inv = () => {
+    qc.invalidateQueries({ queryKey: ["reports-detail", storeId] });
+    qc.invalidateQueries({ queryKey: ["bills", storeId] });
+  };
+  const onErr = (e: unknown) => { setMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível salvar. Tente de novo."); };
+  const add = useMutation({
+    mutationFn: async () => {
+      const cents = parseBRL(amount);
+      if (!name.trim()) throw new Error("Coloque o nome de quem ficou devendo.");
+      if (phone.replace(/\D/g, "").length < 8) throw new Error("Coloque o telefone de quem ficou devendo.");
+      if (!cents || cents <= 0) throw new Error("Coloque o valor do fiado. Ex.: 45,00");
+      return api.addFiadoEntry({ storeId, customerName: name.trim(), customerPhone: phone.trim(), amountCents: cents });
+    },
+    onSuccess: () => { setMsg(`✅ Fiado de ${name.trim()} lançado: ${fmt(parseBRL(amount) ?? 0)}. Fica na lista aqui embaixo até você baixar.`); setErr(""); setName(""); setPhone(""); setAmount(""); inv(); },
+    onError: onErr,
+  });
+  const settle = useMutation({
+    mutationFn: async (a: { id: number; paid: boolean; customerName: string }) => ({ ...(await api.setFiadoEntryPaid({ id: a.id, storeId, paid: a.paid })), customerName: a.customerName }),
+    onSuccess: (r) => { setMsg(r.paid ? `✅ Fiado de ${r.customerName} baixado — recebido.` : `Fiado de ${r.customerName} reaberto.`); setErr(""); inv(); },
+    onError: onErr,
+  });
+  const del = useMutation({
+    mutationFn: async (id: number) => api.setBillDeleted({ id, storeId, deleted: true }),
+    onSuccess: () => { setMsg("Lançamento de fiado apagado."); setErr(""); inv(); },
+    onError: onErr,
+  });
+  const card = "rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4";
+  const row = "flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] py-2.5 text-sm last:border-0";
+  const stat = (value: string, label: string) => (
+    <div className={card}><p className="font-display text-2xl font-black">{value}</p><p className="text-sm text-[var(--dim)]">{label}</p></div>
+  );
+  const open = det.fiado.entries.filter((e) => !e.paid);
+  const settled = det.fiado.entries.filter((e) => e.paid);
+  const entryRow = (e: (typeof det.fiado.entries)[number]) => {
+    const digits = e.customerPhone.replace(/\D/g, "");
+    return (
+      <div key={e.id} className={row}>
+        <span className="min-w-0">
+          <strong>{e.customerName}</strong>
+          {e.customerPhone ? <> · {digits.length >= 10
+            ? <a className="font-semibold text-emerald-700 underline" href={`https://wa.me/${digits.startsWith("55") ? digits : `55${digits}`}`} target="_blank" rel="noreferrer">{e.customerPhone}</a>
+            : e.customerPhone}</> : null}
+          <span className="block text-[var(--dim)]">
+            Lançado em {new Date(e.createdAt).toLocaleDateString("pt-BR")}
+            {e.paid ? ` · recebido${e.paidAt ? ` em ${e.paidAt.split("-").reverse().join("/")}` : ""}` : " · em aberto"}
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-2">
+          <strong className={e.paid ? "text-emerald-700" : ""}>{fmt(e.amountCents)}</strong>
+          {e.paid
+            ? <button type="button" className={btnGhost} disabled={settle.isPending} onClick={() => settle.mutate({ id: e.id, paid: false, customerName: e.customerName })}>Reabrir</button>
+            : <button type="button" className={btnPrimary} disabled={settle.isPending} onClick={() => settle.mutate({ id: e.id, paid: true, customerName: e.customerName })}>Baixar — recebi</button>}
+          <button type="button" aria-label={`Apagar fiado de ${e.customerName}`} className={btnGhost} disabled={del.isPending}
+            onClick={() => { if (window.confirm(`Apagar o fiado de ${e.customerName} (${fmt(e.amountCents)})?`)) del.mutate(e.id); }}>
+            <Trash2 size={16} />
+          </button>
+        </span>
+      </div>
+    );
+  };
+  return (
+    <div className="space-y-3">
+      <div className="grid gap-3 sm:grid-cols-3">
+        {stat(fmt(det.fiado.entriesOpenCents), `Fiado lançado em aberto (${open.length})`)}
+        {stat(fmt(det.fiado.ordersTotalCents), `Pedidos fiado/à receber em aberto (${det.fiado.orders.length})`)}
+        {stat(fmt(det.fiado.receivablesOpenCents), "Contas à receber em aberto (total)")}
+      </div>
+
+      <div className={card}>
+        <h4 className="font-display font-black">Lançar fiado</h4>
+        <p className="mt-1 text-sm text-[var(--dim)]">Quem ficou devendo: coloque o nome, o telefone e o valor. Fica na lista aqui embaixo até você baixar quando receber.</p>
+        <div className="mt-3 grid gap-3 sm:grid-cols-3">
+          <div><label htmlFor="fiado-nome" className={labelCls}>Nome *</label><input id="fiado-nome" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: João da esquina" autoComplete="off" /></div>
+          <div><label htmlFor="fiado-telefone" className={labelCls}>Telefone *</label><input id="fiado-telefone" className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: (43) 99999-9999" inputMode="tel" autoComplete="off" /></div>
+          <div><label htmlFor="fiado-valor" className={labelCls}>Valor (R$) *</label><input id="fiado-valor" className={inputCls} value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="Ex.: 45,00" inputMode="decimal" autoComplete="off"
+            onKeyDown={(e) => { if (e.key === "Enter" && !add.isPending) add.mutate(); }} /></div>
+        </div>
+        <button type="button" className={btnPrimary + " mt-3"} disabled={add.isPending} onClick={() => add.mutate()}>
+          {add.isPending ? "Lançando…" : "+ Lançar fiado"}
+        </button>
+        {msg && <p role="status" className="mt-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-800">{msg}</p>}
+        {err && <p role="alert" className="mt-3 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">{err}</p>}
+      </div>
+
+      <div className={card}>
+        <h4 className="font-display font-black">Fiado lançado — em aberto</h4>
+        <div className="mt-1">{open.length ? open.map(entryRow)
+          : <p className="text-sm text-[var(--dim)]">Nenhum fiado em aberto. Lance o primeiro aqui em cima: nome, telefone e valor.</p>}</div>
+        {settled.length > 0 && <>
+          <h4 className="mt-4 font-display font-black">Já baixados (recebidos)</h4>
+          <div className="mt-1">{settled.map(entryRow)}</div>
+        </>}
+        <h4 className="mt-4 font-display font-black">Pedidos fiado em aberto</h4>
+        <div className="mt-1">{det.fiado.orders.length ? det.fiado.orders.map((o) => (
+          <p key={o.id} className={row}><span><strong>#{o.id} {o.customerName}</strong>{o.customerPhone ? ` · ${o.customerPhone}` : ""}<span className="block text-[var(--dim)]">{o.paymentMethod} · {o.status} · {new Date(o.createdAt).toLocaleDateString("pt-BR")}</span></span><strong>{fmt(o.totalCents)}</strong></p>
+        )) : <p className="text-sm text-[var(--dim)]">Nenhum pedido fiado em aberto.</p>}</div>
+        <h4 className="mt-4 font-display font-black">Contas à receber</h4>
+        <div className="mt-1">{det.fiado.receivables.length ? det.fiado.receivables.map((b) => (
+          <p key={b.id} className={row}><span>{b.description}{b.dueDate ? ` · vence ${b.dueDate}` : ""}</span><strong className={b.paid ? "text-emerald-700" : ""}>{fmt(b.amountCents)}{b.paid ? " · recebido" : ""}</strong></p>
+        )) : <p className="text-sm text-[var(--dim)]">Nenhuma outra conta à receber lançada. Lance em Contas a Pagar e Receber.</p>}</div>
+      </div>
+    </div>
+  );
+}
+
 function RelatoriosTab({ storeId, view, setView }: { storeId: number; view: string; setView: (v: string) => void }) {
   // TODAS as consultas ficam ANTES de qualquer retorno condicional: com os
   // hooks depois do `if (q.isPending) return`, o React chamava mais hooks na
@@ -10007,24 +10123,7 @@ function RelatoriosTab({ storeId, view, setView }: { storeId: number; view: stri
           </div>
         ) : detailLoading)}
 
-        {view === "fiado" && (det ? (
-          <div className="space-y-3">
-            <div className="grid gap-3 sm:grid-cols-2">
-              {stat(fmt(det.fiado.ordersTotalCents), `Pedidos fiado/à receber em aberto (${det.fiado.orders.length})`)}
-              {stat(fmt(det.fiado.receivablesOpenCents), "Contas à receber em aberto")}
-            </div>
-            <div className={card}>
-              <h4 className="font-display font-black">Pedidos fiado em aberto</h4>
-              <div className="mt-2">{det.fiado.orders.length ? det.fiado.orders.map((o) => (
-                <p key={o.id} className={row}><span><strong>#{o.id} {o.customerName}</strong>{o.customerPhone ? ` · ${o.customerPhone}` : ""}<span className="block text-[var(--dim)]">{o.paymentMethod} · {o.status} · {new Date(o.createdAt).toLocaleDateString("pt-BR")}</span></span><strong>{fmt(o.totalCents)}</strong></p>
-              )) : empty("Nenhum pedido fiado em aberto.")}</div>
-              <h4 className="mt-4 font-display font-black">Contas à receber</h4>
-              <div className="mt-2">{det.fiado.receivables.length ? det.fiado.receivables.map((b) => (
-                <p key={b.id} className={row}><span>{b.description}{b.dueDate ? ` · vence ${b.dueDate}` : ""}</span><strong className={b.paid ? "text-emerald-700" : ""}>{fmt(b.amountCents)}{b.paid ? " · recebido" : ""}</strong></p>
-              )) : empty("Nenhuma conta à receber lançada. Lance em Contas a Pagar e Receber.")}</div>
-            </div>
-          </div>
-        ) : detailLoading)}
+        {view === "fiado" && (det ? <FiadoReport storeId={storeId} det={det} /> : detailLoading)}
 
         {view === "itens-audit" && (det ? (
           <div className={card}>
