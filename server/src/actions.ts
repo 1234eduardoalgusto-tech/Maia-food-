@@ -4866,11 +4866,11 @@ export const Actions = {
   }),
 
   adjustRawStock: defineAction({
-    description: "Movimenta o estoque de um insumo: entrada (compra chegou), descarte (desperdicio/perda) ou ajuste (contagem). Fica registrado p/ relatorio de consumo e desperdicio. Isolado por loja.",
+    description: "Movimenta o estoque de um insumo: entrada (compra chegou), descarte (desperdicio/perda) ou ajuste (contagem, aceita zero quando acabou). Fica registrado p/ relatorio de consumo e desperdicio. Isolado por loja.",
     request: z.object({
       storeId: z.number().int().positive(), rawMaterialId: z.number().int().positive(),
       type: z.enum(["entrada", "descarte", "ajuste"]),
-      quantityMilli: z.number().int().min(1).max(1_000_000_000),
+      quantityMilli: z.number().int().min(0).max(1_000_000_000),
       note: z.string().trim().max(200).default(""),
     }),
     response: z.object({ stockMilli: z.number() }),
@@ -4879,6 +4879,7 @@ export const Actions = {
       await requireStore(db, args.storeId);
       const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, args.rawMaterialId));
       if (!raw || raw.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
+      if (args.type !== "ajuste" && args.quantityMilli === 0) throw new Error("Digite uma quantidade maior que zero.");
       const current = raw.stockMilli ?? 0;
       const next = args.type === "entrada" ? current + args.quantityMilli
         : args.type === "descarte" ? Math.max(0, current - args.quantityMilli)

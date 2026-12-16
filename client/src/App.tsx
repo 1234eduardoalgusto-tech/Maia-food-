@@ -6163,6 +6163,8 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   const [stock, setStock] = useState("");
   const [minStock, setMinStock] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [qtyDraft, setQtyDraft] = useState<Record<number, string>>({});
+  const [qtyMsg, setQtyMsg] = useState<{ id: number; text: string; error?: boolean } | null>(null);
   const [recipeItemId, setRecipeItemId] = useState<number | null>(null);
   const [recipeQty, setRecipeQty] = useState<Record<number, string>>({});
   const invalidate = () => {
@@ -6204,6 +6206,29 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
     onSuccess: invalidate,
     onError: onErr,
   });
+  // Quantidade editada direto na lista, embaixo de cada insumo: o lojista
+  // ve quanto tem e muda ali mesmo, sem subir para o formulario.
+  const adjustQty = useMutation({
+    mutationFn: async (vars: { id: number; name: string; unit: string; quantityMilli: number }) =>
+      api.adjustRawStock({ storeId, rawMaterialId: vars.id, type: "ajuste", quantityMilli: vars.quantityMilli, note: "Quantidade editada na lista de insumos" }),
+    onSuccess: (_data, vars) => {
+      setQtyDraft((prev) => { const next = { ...prev }; delete next[vars.id]; return next; });
+      setQtyMsg({ id: vars.id, text: `✅ Quantidade de ${vars.name} salva: ${(vars.quantityMilli / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} ${vars.unit}.` });
+      invalidate();
+    },
+    onError: (e, vars) => setQtyMsg({ id: vars.id, error: true, text: e instanceof Error ? e.message : "Não consegui salvar a quantidade. Tente de novo." }),
+  });
+  const salvarQuantidade = (m: { id: number; name: string; unit: string; stockMilli: number | null }) => {
+    if (adjustQty.isPending) return;
+    const raw = qtyDraft[m.id] ?? (m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ","));
+    const quantityMilli = parseQty(raw);
+    if (quantityMilli === null) {
+      setQtyMsg({ id: m.id, error: true, text: `Digite a quantidade de ${m.name} (ex.: 20). Zero também vale, quando acabou.` });
+      return;
+    }
+    setQtyMsg(null);
+    adjustQty.mutate({ id: m.id, name: m.name, unit: m.unit, quantityMilli });
+  };
   const recipe = useQuery({
     queryKey: ["item-recipe", recipeItemId],
     queryFn: () => api.getItemRecipe({ itemId: recipeItemId!, storeId }),
@@ -6249,22 +6274,48 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
         <ul className="mt-3 divide-y divide-[var(--border)]">
           {materials.map((m) => {
             const low = m.stockMilli !== null && m.stockMilli <= m.minStockMilli;
+            const qtyValue = qtyDraft[m.id] ?? (m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ","));
             return (
-              <li key={m.id} className="flex flex-wrap items-center gap-2 py-2.5">
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-semibold">{m.name}{low ? " ⚠️" : ""}</p>
-                  <p className="text-sm text-[var(--dim)]">
-                    {m.stockMilli !== null ? `tem ${(m.stockMilli / 1000).toString().replace(".", ",")} ${m.unit}` : "sem controle de quantidade"}
-                    {m.minStockMilli > 0 ? ` · mínimo ${(m.minStockMilli / 1000).toString().replace(".", ",")}` : ""}
-                    {` · entra em ${m.usedInItems} ${m.usedInItems === 1 ? "item" : "itens"}`}
-                  </p>
+              <li key={m.id} className="py-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate font-semibold">{m.name}{low ? " ⚠️" : ""}</p>
+                    <p className="text-sm text-[var(--dim)]">
+                      {m.minStockMilli > 0 ? `mínimo ${(m.minStockMilli / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} ${m.unit} · ` : ""}
+                      {`entra em ${m.usedInItems} ${m.usedInItems === 1 ? "item" : "itens"}`}
+                    </p>
+                  </div>
+                  <button type="button" aria-label={`Editar insumo ${m.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]" onClick={() => { setEditingId(m.id); setName(m.name); setUnit(m.unit); setCost((m.costCents / 100).toFixed(2).replace(".", ",")); setYieldPct(String(m.yieldPercent ?? 100)); setStock(m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ",")); setMinStock(m.minStockMilli ? String(m.minStockMilli / 1000).replace(".", ",") : ""); }}>
+                    <Pencil size={16} />
+                  </button>
+                  <button type="button" aria-label={`Excluir insumo ${m.name}`} disabled={remove.isPending} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)] disabled:opacity-50" onClick={() => remove.mutate(m.id)}>
+                    <Trash2 size={16} />
+                  </button>
                 </div>
-                <button type="button" aria-label={`Editar insumo ${m.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]" onClick={() => { setEditingId(m.id); setName(m.name); setUnit(m.unit); setCost((m.costCents / 100).toFixed(2).replace(".", ",")); setYieldPct(String(m.yieldPercent ?? 100)); setStock(m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ",")); setMinStock(m.minStockMilli ? String(m.minStockMilli / 1000).replace(".", ",") : ""); }}>
-                  <Pencil size={16} />
-                </button>
-                <button type="button" aria-label={`Excluir insumo ${m.name}`} disabled={remove.isPending} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)] disabled:opacity-50" onClick={() => remove.mutate(m.id)}>
-                  <Trash2 size={16} />
-                </button>
+                {/* Quantidade embaixo do insumo, bem visivel: e o que o
+                    lojista confere e edita na propria lista. */}
+                <div className={`mt-2 rounded-xl px-3 py-2.5 ${low ? "bg-amber-50" : "bg-emerald-50"}`}>
+                  <p className={`text-xs font-black uppercase tracking-wide ${low ? "text-amber-800" : "text-emerald-800"}`}>Quantidade em estoque</p>
+                  <p className={`font-display text-xl font-black ${low ? "text-amber-700" : "text-emerald-700"}`}>
+                    {m.stockMilli !== null ? `${(m.stockMilli / 1000).toLocaleString("pt-BR", { maximumFractionDigits: 3 })} ${m.unit}` : "Não informada"}
+                  </p>
+                  {m.stockMilli === null && <p className="text-sm text-emerald-800">Digite a quantidade aqui embaixo e toque em Salvar quantidade.</p>}
+                  {low && m.stockMilli !== null && <p className="text-sm font-semibold text-amber-800">⚠️ Chegou no mínimo ou acabou.</p>}
+                </div>
+                <div className="mt-2 grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2">
+                  <div>
+                    <label htmlFor={`raw-qty-${m.id}`} className={labelCls}>Editar quantidade ({m.unit})</label>
+                    <input id={`raw-qty-${m.id}`} className={inputCls} value={qtyValue} inputMode="decimal" placeholder="Ex.: 20"
+                      onChange={(e) => { setQtyDraft((prev) => ({ ...prev, [m.id]: e.target.value })); if (qtyMsg?.id === m.id) setQtyMsg(null); }}
+                      onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); salvarQuantidade(m); } }} />
+                  </div>
+                  <button type="button" disabled={adjustQty.isPending} onClick={() => salvarQuantidade(m)} className={`${btnPrimary} justify-center py-3 disabled:opacity-50`}>
+                    {adjustQty.isPending && adjustQty.variables?.id === m.id ? "Salvando…" : "Salvar quantidade"}
+                  </button>
+                </div>
+                {qtyMsg?.id === m.id && (
+                  <p role={qtyMsg.error ? "alert" : "status"} className={`mt-2 rounded-xl px-3 py-2.5 text-sm font-bold ${qtyMsg.error ? "bg-red-50 text-red-800" : "bg-emerald-50 text-emerald-800"}`}>{qtyMsg.text}</p>
+                )}
               </li>
             );
           })}

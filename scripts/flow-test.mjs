@@ -920,6 +920,14 @@ await check("editar cardápio: grupo liga/desliga, lixeira, estoque, matéria-pr
   if (alface2.id !== alface.id) throw new Error("Alface repetido devia reaproveitar o mesmo insumo, sem duplicar");
   const matsAlface = await call("listRawMaterials", { storeId });
   if (matsAlface.materials.filter((m) => m.name.toLowerCase() === "alface").length !== 1) throw new Error("Alface devia estar 1x na lista de insumos");
+  // Quantidade embaixo do insumo na lista, editavel ali mesmo (ajuste):
+  // Alface nasceu sem quantidade, lojista coloca 12, depois zera (acabou).
+  const qtdAlface = await call("adjustRawStock", { storeId, rawMaterialId: alface.id, type: "ajuste", quantityMilli: 12000, note: "Quantidade editada na lista de insumos" });
+  if (qtdAlface.stockMilli !== 12000) throw new Error(`quantidade da Alface devia ser 12000, foi ${qtdAlface.stockMilli}`);
+  const matsQtd = await call("listRawMaterials", { storeId });
+  if (matsQtd.materials.find((m) => m.id === alface.id)?.stockMilli !== 12000) throw new Error("lista devia mostrar a quantidade 12 da Alface embaixo do insumo");
+  const qtdZero = await call("adjustRawStock", { storeId, rawMaterialId: alface.id, type: "ajuste", quantityMilli: 0, note: "Acabou" });
+  if (qtdZero.stockMilli !== 0) throw new Error(`quantidade zero devia valer, foi ${qtdZero.stockMilli}`);
   const recipe = await call("saveItemRecipe", { itemId: item.id, storeId, ingredients: [{ rawMaterialId: raw.id, quantityMilli: 2000 }] });
   if (recipe.totalCostCents !== 600) throw new Error(`custo da ficha devia ser 600, foi ${recipe.totalCostCents}`);
   const got = await call("getItemRecipe", { itemId: item.id, storeId });
