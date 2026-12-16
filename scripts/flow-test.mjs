@@ -928,6 +928,15 @@ await check("editar cardápio: grupo liga/desliga, lixeira, estoque, matéria-pr
   if (matsQtd.materials.find((m) => m.id === alface.id)?.stockMilli !== 12000) throw new Error("lista devia mostrar a quantidade 12 da Alface embaixo do insumo");
   const qtdZero = await call("adjustRawStock", { storeId, rawMaterialId: alface.id, type: "ajuste", quantityMilli: 0, note: "Acabou" });
   if (qtdZero.stockMilli !== 0) throw new Error(`quantidade zero devia valer, foi ${qtdZero.stockMilli}`);
+  // Botao Editar na linha do insumo: nome/unidade/quantidade/minimo mudam
+  // no mesmo registro, sem duplicar; renomear p/ nome existente e recusado.
+  await call("saveRawMaterial", { id: alface.id, storeId, name: "Alface americana", unit: "kg", costCents: 0, yieldPercent: 100, stockMilli: 3000, minStockMilli: 500 });
+  const matsEdit = await call("listRawMaterials", { storeId });
+  const editada = matsEdit.materials.find((m) => m.id === alface.id);
+  if (!editada || editada.name !== "Alface americana" || editada.unit !== "kg" || editada.stockMilli !== 3000 || editada.minStockMilli !== 500) throw new Error(`edicao do insumo nao salvou: ${JSON.stringify(editada)}`);
+  if (matsEdit.materials.filter((m) => m.name.toLowerCase().startsWith("alface")).length !== 1) throw new Error("editar insumo nao podia duplicar na lista");
+  const errDup = await callExpectError("saveRawMaterial", { id: alface.id, storeId, name: "Insumo Teste", unit: "kg", costCents: 0, yieldPercent: 100, stockMilli: 3000, minStockMilli: 500 });
+  if (!/já existe/i.test(errDup)) throw new Error(`renomear p/ nome existente devia recusar: ${errDup}`);
   const recipe = await call("saveItemRecipe", { itemId: item.id, storeId, ingredients: [{ rawMaterialId: raw.id, quantityMilli: 2000 }] });
   if (recipe.totalCostCents !== 600) throw new Error(`custo da ficha devia ser 600, foi ${recipe.totalCostCents}`);
   const got = await call("getItemRecipe", { itemId: item.id, storeId });

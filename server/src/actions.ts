@@ -4811,6 +4811,14 @@ export const Actions = {
       if (editId) {
         const [old] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, editId));
         if (!old || old.storeId !== args.storeId) throw new Error("Este insumo pertence a outra loja.");
+        // Renomear editando nao pode cair num nome que ja existe na loja:
+        // ficariam dois insumos iguais na lista, sem saber qual e qual.
+        if (args.id) {
+          const norm = (s: string) => s.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+          const all = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.storeId, args.storeId));
+          const dup = all.find((r) => r.id !== editId && norm(r.name) === norm(args.name));
+          if (dup) throw new Error(`Já existe um insumo chamado ${dup.name} nesta loja. Use outro nome.`);
+        }
         // Tela de quantidade nao manda categoria/fornecedor/custo do CMV:
         // vazio preserva o que ja estava salvo, nao apaga.
         if (!args.id) fields.name = old.name; // reaproveitado pelo nome: mantem como estava

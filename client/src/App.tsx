@@ -6158,11 +6158,17 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   const [ok, setOk] = useState("");
   const [name, setName] = useState("");
   const [unit, setUnit] = useState("un");
-  const [cost, setCost] = useState("");
-  const [yieldPct, setYieldPct] = useState("100");
   const [stock, setStock] = useState("");
   const [minStock, setMinStock] = useState("");
+  // Edicao abre na propria linha do insumo (nome/unidade/quantidade):
+  // antes o lapis so preenchia o formulario la em cima, fora da tela no
+  // celular, e parecia que nao acontecia nada ("nao consigo editar").
   const [editingId, setEditingId] = useState<number | null>(null);
+  const [editName, setEditName] = useState("");
+  const [editUnit, setEditUnit] = useState("un");
+  const [editQty, setEditQty] = useState("");
+  const [editMin, setEditMin] = useState("");
+  const [editMsg, setEditMsg] = useState<{ id: number; text: string; error?: boolean } | null>(null);
   const [qtyDraft, setQtyDraft] = useState<Record<number, string>>({});
   const [qtyMsg, setQtyMsg] = useState<{ id: number; text: string; error?: boolean } | null>(null);
   const [recipeItemId, setRecipeItemId] = useState<number | null>(null);
@@ -6179,15 +6185,15 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
   };
   const save = useMutation({
     mutationFn: async () => api.saveRawMaterial({
-      id: editingId, storeId, name: name.trim(), unit: unit.trim() || "un",
-      costCents: parseBRL(cost) ?? 0,
-      yieldPercent: Math.min(100, Math.max(1, Math.round(Number(yieldPct.replace(",", ".")) || 100))),
+      id: null, storeId, name: name.trim(), unit: unit.trim() || "un",
+      costCents: 0,
+      yieldPercent: null,
       stockMilli: stock.trim() === "" ? null : parseQty(stock),
       minStockMilli: parseQty(minStock) ?? 0,
     }),
     onSuccess: () => {
       const salvo = name.trim();
-      setName(""); setCost(""); setYieldPct("100"); setStock(""); setMinStock(""); setUnit("un"); setEditingId(null); setErr("");
+      setName(""); setStock(""); setMinStock(""); setUnit("un"); setErr("");
       setOk(`✅ ${salvo} entrou na lista de insumos aqui embaixo.`);
       invalidate();
     },
@@ -6229,6 +6235,40 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
     setQtyMsg(null);
     adjustQty.mutate({ id: m.id, name: m.name, unit: m.unit, quantityMilli });
   };
+  // Editar insumo na propria linha: nome, unidade, quantidade e minimo,
+  // com aviso colado no botao. Custo/categoria/fornecedor do CMV ficam
+  // como estao (servidor preserva o que a tela nao manda).
+  const saveEdit = useMutation({
+    mutationFn: async (m: { id: number; costCents: number; yieldPercent: number }) => api.saveRawMaterial({
+      id: m.id, storeId, name: editName.trim(), unit: editUnit.trim() || "un",
+      costCents: m.costCents, yieldPercent: m.yieldPercent,
+      stockMilli: editQty.trim() === "" ? null : parseQty(editQty),
+      minStockMilli: parseQty(editMin) ?? 0,
+    }),
+    onSuccess: (_data, m) => {
+      setEditingId(null);
+      setEditMsg({ id: m.id, text: `✅ ${editName.trim()} editado e salvo.` });
+      invalidate();
+    },
+    onError: (e, m) => setEditMsg({ id: m.id, error: true, text: e instanceof Error ? e.message : "Não consegui salvar a edição. Tente de novo." }),
+  });
+  const abrirEdicao = (m: { id: number; name: string; unit: string; stockMilli: number | null; minStockMilli: number }) => {
+    if (editingId === m.id) { setEditingId(null); return; }
+    setEditingId(m.id);
+    setEditName(m.name); setEditUnit(m.unit);
+    setEditQty(m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ","));
+    setEditMin(m.minStockMilli ? String(m.minStockMilli / 1000).replace(".", ",") : "");
+    setEditMsg(null);
+  };
+  const salvarEdicao = (m: { id: number; costCents: number; yieldPercent: number }) => {
+    if (saveEdit.isPending) return;
+    if (!editName.trim()) { setEditMsg({ id: m.id, error: true, text: "Digite o nome do insumo." }); return; }
+    if (editQty.trim() !== "" && parseQty(editQty) === null) { setEditMsg({ id: m.id, error: true, text: "Quantidade inválida. Digite um número (ex.: 20) ou deixe vazio." }); return; }
+    if (editMin.trim() !== "" && parseQty(editMin) === null) { setEditMsg({ id: m.id, error: true, text: "Mínimo inválido. Digite um número (ex.: 5) ou deixe vazio." }); return; }
+    setEditMsg(null);
+    saveEdit.mutate(m);
+  };
+  const unidadesInsumo: Array<[string, string]> = [["un", "unidade (un)"], ["fatia", "fatia"], ["kg", "quilo (kg)"], ["g", "grama (g)"], ["L", "litro (L)"], ["ml", "ml"], ["pacote", "pacote"], ["caixa", "caixa"], ["pct", "pacote (pct)"]];
   const recipe = useQuery({
     queryKey: ["item-recipe", recipeItemId],
     queryFn: () => api.getItemRecipe({ itemId: recipeItemId!, storeId }),
@@ -6255,13 +6295,12 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
         <div><label htmlFor="raw-stock" className={labelCls}>Quanto tem agora? (opcional)</label><input id="raw-stock" className={inputCls} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="Ex.: 100 — vazio = sem controle" inputMode="decimal" /></div>
         <div><label htmlFor="raw-unit" className={labelCls}>Unidade</label>
           <select id="raw-unit" className={inputCls} value={unit} onChange={(e) => setUnit(e.target.value)}>
-            {[["un","unidade (un)"],["fatia","fatia"],["kg","quilo (kg)"],["g","grama (g)"],["L","litro (L)"],["ml","ml"],["pct","pacote (pct)"]].map(([u,rotulo]) => (<option key={u} value={u}>{rotulo}</option>))}
+            {unidadesInsumo.map(([u,rotulo]) => (<option key={u} value={u}>{rotulo}</option>))}
           </select>
         </div>
         <div><label htmlFor="raw-min" className={labelCls}>Avisar quando chegar em (opcional)</label><input id="raw-min" className={inputCls} value={minStock} onChange={(e) => setMinStock(e.target.value)} placeholder="Ex.: 20" inputMode="decimal" /></div>
         <div className="flex items-end gap-2">
-          <button type="button" disabled={save.isPending} onClick={salvarInsumo} className={`${btnPrimary} flex-1 justify-center py-3 text-base`}><Plus size={18} /> {save.isPending ? "Adicionando…" : editingId ? "Salvar insumo" : "Adicionar insumo"}</button>
-          {editingId && <button type="button" className={btnGhost} onClick={() => { setEditingId(null); setName(""); setCost(""); setYieldPct("100"); setStock(""); setMinStock(""); setErr(""); setOk(""); }}>Cancelar</button>}
+          <button type="button" disabled={save.isPending} onClick={salvarInsumo} className={`${btnPrimary} flex-1 justify-center py-3 text-base`}><Plus size={18} /> {save.isPending ? "Adicionando…" : "Adicionar insumo"}</button>
         </div>
       </form>
       {/* Aviso colado no botao: no celular o topo do card fica fora da tela,
@@ -6285,13 +6324,39 @@ function RawMaterialsPanel({ storeId, menu, onChanged }: { storeId: number; menu
                       {`entra em ${m.usedInItems} ${m.usedInItems === 1 ? "item" : "itens"}`}
                     </p>
                   </div>
-                  <button type="button" aria-label={`Editar insumo ${m.name}`} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)]" onClick={() => { setEditingId(m.id); setName(m.name); setUnit(m.unit); setCost((m.costCents / 100).toFixed(2).replace(".", ",")); setYieldPct(String(m.yieldPercent ?? 100)); setStock(m.stockMilli === null ? "" : String(m.stockMilli / 1000).replace(".", ",")); setMinStock(m.minStockMilli ? String(m.minStockMilli / 1000).replace(".", ",") : ""); }}>
-                    <Pencil size={16} />
+                  <button type="button" aria-label={`Editar insumo ${m.name}`} aria-expanded={editingId === m.id} className="flex items-center gap-1.5 rounded-full bg-neutral-900 px-3.5 py-2 text-sm font-bold text-white" onClick={() => abrirEdicao(m)}>
+                    <Pencil size={15} /> {editingId === m.id ? "Fechar" : "Editar"}
                   </button>
                   <button type="button" aria-label={`Excluir insumo ${m.name}`} disabled={remove.isPending} className="flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] text-[var(--dim)] disabled:opacity-50" onClick={() => remove.mutate(m.id)}>
                     <Trash2 size={16} />
                   </button>
                 </div>
+                {editingId === m.id && (
+                  <div className="mt-2 rounded-xl border-2 border-neutral-900 bg-[var(--surface-alt)] p-3">
+                    <p className="font-display font-black">Editar {m.name}</p>
+                    <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                      <div><label htmlFor={`raw-edit-name-${m.id}`} className={labelCls}>Nome do insumo</label><input id={`raw-edit-name-${m.id}`} className={inputCls} value={editName} onChange={(e) => setEditName(e.target.value)} placeholder="Ex.: Barbecue" /></div>
+                      <div><label htmlFor={`raw-edit-unit-${m.id}`} className={labelCls}>Unidade</label>
+                        <select id={`raw-edit-unit-${m.id}`} className={inputCls} value={editUnit} onChange={(e) => setEditUnit(e.target.value)}>
+                          {!unidadesInsumo.some(([u]) => u === editUnit) && <option value={editUnit}>{editUnit}</option>}
+                          {unidadesInsumo.map(([u, rotulo]) => (<option key={u} value={u}>{rotulo}</option>))}
+                        </select>
+                      </div>
+                      <div><label htmlFor={`raw-edit-qty-${m.id}`} className={labelCls}>Quantidade em estoque ({editUnit})</label><input id={`raw-edit-qty-${m.id}`} className={inputCls} value={editQty} onChange={(e) => setEditQty(e.target.value)} placeholder="Ex.: 20 — vazio = sem controle" inputMode="decimal" /></div>
+                      <div><label htmlFor={`raw-edit-min-${m.id}`} className={labelCls}>Avisar quando chegar em (opcional)</label><input id={`raw-edit-min-${m.id}`} className={inputCls} value={editMin} onChange={(e) => setEditMin(e.target.value)} placeholder="Ex.: 5" inputMode="decimal" /></div>
+                    </div>
+                    <div className="mt-3 flex gap-2">
+                      <button type="button" disabled={saveEdit.isPending} onClick={() => salvarEdicao(m)} className={`${btnPrimary} flex-1 justify-center py-3 text-base disabled:opacity-50`}><Pencil size={17} /> {saveEdit.isPending ? "Salvando…" : "Salvar edição"}</button>
+                      <button type="button" className={btnGhost} onClick={() => { setEditingId(null); setEditMsg(null); }}>Cancelar</button>
+                    </div>
+                    {editMsg?.id === m.id && editMsg.error && (
+                      <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2.5 text-sm font-bold text-red-800">{editMsg.text}</p>
+                    )}
+                  </div>
+                )}
+                {editingId !== m.id && editMsg?.id === m.id && (
+                  <p role={editMsg.error ? "alert" : "status"} className={`mt-2 rounded-xl px-3 py-2.5 text-sm font-bold ${editMsg.error ? "bg-red-50 text-red-800" : "bg-emerald-50 text-emerald-800"}`}>{editMsg.text}</p>
+                )}
                 {/* Quantidade embaixo do insumo, bem visivel: e o que o
                     lojista confere e edita na propria lista. */}
                 <div className={`mt-2 rounded-xl px-3 py-2.5 ${low ? "bg-amber-50" : "bg-emerald-50"}`}>
