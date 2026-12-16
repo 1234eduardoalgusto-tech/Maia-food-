@@ -2263,7 +2263,9 @@ function LojaView({ storeId, onAtendimento, onLojaStore }: { storeId: number; on
   const effectiveFee = couponApplied?.freeDelivery ? 0 : deliveryFee;
   const cashbackDiscount = useCashback && store?.loyaltyMode === "cashback" && loyalty?.found ? Math.min(loyalty.cashbackCents, Math.max(0, subtotal - couponDiscount + effectiveFee + nightSurcharge)) : 0;
   const total = subtotal - couponDiscount + effectiveFee + nightSurcharge - cashbackDiscount;
-  const payMethods = (store?.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim()).filter(Boolean);
+  // Fiado é só do lojista: nunca aparece como opção para o cliente, mesmo
+  // se estiver escrito nas formas de pagamento da loja.
+  const payMethods = (store?.paymentMethods ?? "Pix,Cartão,Dinheiro").split(",").map((m) => m.trim()).filter((m) => m && !m.toLowerCase().includes("fiado") && !m.toLowerCase().includes("a receber"));
   const deviceKey = useMemo(() => getDeviceKey(), []);
   // QR Code Mesa: link ?mesa=Nome identifica a mesa no pedido.
   const mesaName = useMemo(() => { try { return (new URLSearchParams(window.location.search).get("mesa") ?? "").trim().slice(0, 40); } catch { return ""; } }, []);
@@ -5496,6 +5498,13 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["orders", storeId] }),
     onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível atualizar o pedido."),
   });
+  // Fiado no pedido recebido: só o lojista vê esta opção no painel. Tocar
+  // lança o valor sozinho na lista do Fiado (nome/telefone/valor).
+  const setFiado = useMutation({
+    mutationFn: async (args: { orderId: number }) => api.setOrderFiado(args),
+    onSuccess: (r) => { setError(""); setWaNotice({ kind: "ok", text: `Pedido #${r.orderId} colocado no Fiado: ${fmt(r.totalCents)} já entrou na lista do Fiado (Relatórios gerais > Fiado / À Receber). Baixe lá quando o cliente pagar — o cliente não vê o fiado.` }); queryClient.invalidateQueries({ queryKey: ["orders", storeId] }); queryClient.invalidateQueries({ queryKey: ["stores"] }); },
+    onError: (e) => setError(e instanceof Error ? e.message : "Não foi possível colocar o pedido no fiado."),
+  });
   const dispatch = useMutation({
     mutationFn: async (args: { order: Order; courierId: number | null; courierName: string }) => api.assignCourierAndDispatch({ orderId: args.order.id, courierId: args.courierId }),
     onSuccess: (_data, args) => {
@@ -5598,6 +5607,8 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
 
   /** Mensagem completa do pedido para o WhatsApp DO CLIENTE (itens, total, status, pagamento, endereço). Fonte única: o cartão do pedido e a tela de envio usam o mesmo texto. */
   const customerWaMessage = (order: Order, kind: "pedido" | "saiu" = "pedido"): string => {
+    // Fiado é só do lojista: na mensagem para o cliente não aparece "Fiado".
+    const payLabel = order.paymentMethod.toLowerCase().includes("fiado") || order.paymentMethod.toLowerCase().includes("a receber") ? "a combinar com a loja" : order.paymentMethod;
     if (kind === "saiu") {
       return [
         `Olá, ${order.customerName.split(" ")[0]}! Aqui é da ${store.name}. 🛵`,
@@ -5605,7 +5616,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
         `Seu pedido #${order.id} saiu para entrega${order.courier ? `, com o motoboy ${order.courier}` : ""}. Já já chega aí!`,
         deliveryCodeOf(order.customerPhone) ? `Na entrega, informe o código de confirmação: *${deliveryCodeOf(order.customerPhone)}*` : "",
         order.address ? `Entrega em: ${order.address}${order.deliveryCity ? ` — ${order.deliveryCity}` : ""}` : "",
-        `Total: ${fmt(order.totalCents)} — pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
+        `Total: ${fmt(order.totalCents)} — pagamento: ${payLabel}${order.paid ? " (já pago)" : " (a receber)"}`,
       ].filter((l) => l !== "").join("\n");
     }
     const meta = ORDER_STATUS.find((s) => s.key === order.status)!;
@@ -5616,7 +5627,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
       ...order.lines.map((l) => `${l.qty}x ${l.itemName} — ${fmt(l.qty * l.unitPriceCents)}${l.optionsText ? `\n   ${l.optionsText}` : ""}${l.note ? `\n   Obs: ${l.note}` : ""}`),
       "",
       `*Total: ${fmt(order.totalCents)}*`,
-      `Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`,
+      `Pagamento: ${payLabel}${order.paid ? " (já pago)" : " (a receber)"}`,
       order.address ? `Entrega em: ${order.address}${order.deliveryCity ? ` — ${order.deliveryCity}` : ""}` : "Retirada na loja",
     ].join("\n");
   };
@@ -5708,6 +5719,9 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           {!order.paid && (
             <button type="button" disabled={setPaidCourier.isPending} onClick={() => setPaidCourier.mutate({ orderId: order.id, paid: true })} className={btnGhost}>Marcar Como Pago</button>
           )}
+          {!order.paid && order.status !== "cancelado" && order.status !== "recusado" && (order.paymentMethod.toLowerCase().includes("fiado") || order.paymentMethod.toLowerCase().includes("a receber")
+            ? <span className="inline-flex items-center rounded-xl bg-amber-100 px-4 py-2.5 font-display text-sm font-black text-amber-800">No Fiado — já está na lista do Fiado (só você vê)</span>
+            : <button type="button" disabled={setFiado.isPending} onClick={() => { if (window.confirm(`Colocar o pedido #${order.id} (${fmt(order.totalCents)}) no Fiado?\n\nO valor entra sozinho na lista do Fiado com nome e telefone do cliente, para baixar depois em Relatórios gerais > Fiado / À Receber. O cliente não vê o fiado.`)) setFiado.mutate({ orderId: order.id }); }} className="inline-flex items-center justify-center rounded-xl bg-amber-500 px-4 py-2.5 font-display font-bold text-white disabled:opacity-50">Colocar no Fiado</button>)}
           <button type="button" aria-label={`Ver comanda completa do pedido ${order.id}`} onClick={() => printOrder(order)} className={btnGhost}>Ver comanda completa</button>
           <button type="button" aria-label={`Imprimir comanda do pedido ${order.id}`} onClick={() => printOrder(order)} className={btnGhost}><Printer size={16} /> Imprimir</button>
           {waCustValid ? (
@@ -9136,7 +9150,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
         )}
         {sub === "pagamento" && access.kind === "dono" && (<>
           <div><label htmlFor="set-pix" className={labelCls}>Chave Pix da loja</label><input id="set-pix" {...FIELDS.updateStoreSettingsFull.pixKey} className={inputCls} value={pixKey} onChange={(e) => setPixKey(e.target.value)} placeholder="E-mail, telefone, CPF/CNPJ ou chave aleatória" /></div>
-          <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no cardápio do cliente; no PDV o Fiado já vem sempre. Pedido no Fiado entra sozinho na lista do Fiado (nome, telefone e valor) para baixar depois — só coloque Fiado aqui se o cliente também puder escolher fiado no cardápio. Cartão é na maquininha, na entrega/retirada.</p></div>
+          <div><label htmlFor="set-paymethods" className={labelCls}>Formas de pagamento aceitas</label><input id="set-paymethods" {...FIELDS.updateStoreSettingsFull.paymentMethods} className={inputCls} value={paymentMethods} onChange={(e) => setPaymentMethods(e.target.value)} placeholder="Pix,Cartão,Dinheiro" /><p className="mt-1 text-xs text-[var(--dim)]">Separe por vírgula. Essas opções aparecem no cardápio do cliente. Fiado é só seu, lojista: o cliente não vê nem escolhe — você coloca no fiado no PDV ou no pedido recebido, e o valor entra sozinho na lista do Fiado (nome, telefone e valor) para baixar depois. Cartão é na maquininha, na entrega/retirada.</p></div>
           <MercadoPagoPixSettings store={store} />
         </>)}
         {sub === "ifood" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">

@@ -1201,15 +1201,28 @@ await check("fiado: lançado na mão + automático do pedido, listar, baixar, re
   await call("setFiadoEntryPaid", { id: auto.id, storeId: loja.id, paid: false });
   ords = await call("listOrders", { storeId: loja.id, limit: 200 });
   if (ords.orders.find((o) => o.id === pedFiado.orderId)?.paid) throw new Error("reabrir fiado tinha que desmarcar o pedido pago");
-  // pedido online no fiado tambem entra sozinho
-  const pedOnline = await call("placeOrder", { storeId: loja.id, customerName: "Ana Fiado", customerPhone: "43988884444", address: "Rua C, 30 — Centro", paymentMethod: "Fiado", lines: [{ itemId: itemF.id, qty: 1 }] });
+  // cliente NAO ve nem escolhe fiado: placeOrder no fiado e recusado.
+  // Quem coloca e o lojista, no pedido recebido (setOrderFiado).
+  await callExpectError("placeOrder", { storeId: loja.id, customerName: "Ana Fiado", customerPhone: "43988884444", address: "Rua C, 30 — Centro", paymentMethod: "Fiado", lines: [{ itemId: itemF.id, qty: 1 }] });
+  const pedOnline = await call("placeOrder", { storeId: loja.id, customerName: "Ana Fiado", customerPhone: "43988884444", address: "Rua C, 30 — Centro", paymentMethod: "Pix", lines: [{ itemId: itemF.id, qty: 1 }] });
+  await call("setOrderFiado", { orderId: pedOnline.orderId });
+  ords = await call("listOrders", { storeId: loja.id, limit: 200 });
+  if (ords.orders.find((o) => o.id === pedOnline.orderId)?.paymentMethod !== "Fiado") throw new Error("setOrderFiado tinha que mudar o pagamento do pedido recebido para Fiado");
   d = await call("getReportsDetail", { storeId: loja.id });
-  if (!d.fiado.entries.some((e) => e.orderId === pedOnline.orderId && e.customerName === "Ana Fiado" && e.amountCents === pedOnline.totalCents)) throw new Error(`fiado automatico online: ${JSON.stringify(d.fiado.entries)}`);
+  if (!d.fiado.entries.some((e) => e.orderId === pedOnline.orderId && e.customerName === "Ana Fiado" && e.customerPhone === "43988884444" && e.amountCents === pedOnline.totalCents && !e.paid)) throw new Error(`fiado do pedido recebido: ${JSON.stringify(d.fiado.entries)}`);
+  // acompanhamento do cliente nao expoe fiado
+  const tracking = await call("getOrderStatus", { orderId: pedOnline.orderId, phone: "43988884444" });
+  if ("paymentMethod" in tracking) throw new Error(`cliente nao pode ver fiado no acompanhamento: ${JSON.stringify(tracking)}`);
+  // sem telefone nao entra no fiado; ja pago tambem nao
+  const semTel = await call("createManualOrder", { storeId: loja.id, customerName: "Sem Telefone", paymentMethod: "Dinheiro", orderType: "retirada", lines: [{ itemId: itemF.id, qty: 1 }] });
+  await callExpectError("setOrderFiado", { orderId: semTel.orderId });
+  await call("setOrderPaidCourier", { orderId: semTel.orderId, paid: true });
+  await callExpectError("setOrderFiado", { orderId: semTel.orderId });
   // cancelar o pedido tira o fiado da lista
   await call("updateOrderStatus", { orderId: pedOnline.orderId, status: "cancelado", refusalReason: "teste fiado" });
   d = await call("getReportsDetail", { storeId: loja.id });
   if (d.fiado.entries.some((e) => e.orderId === pedOnline.orderId)) throw new Error(`fiado de pedido cancelado tinha que sair: ${JSON.stringify(d.fiado.entries)}`);
-  return "fiado telefone/nome/valor lançado, automático do pedido PDV/online, listado sem duplicar, baixado marcando pedido pago, reaberto, cancelado fora, apagado, isolado por loja ok";
+  return "fiado telefone/nome/valor lançado, automático PDV, pedido recebido colocado no fiado pelo lojista (cliente nao ve/escolhe), listado sem duplicar, baixado marcando pedido pago, reaberto, cancelado fora, apagado, isolado por loja ok";
 });
 
 await check("contas a pagar/receber: categorias/fornecedores CRUD, baixar, excluir/restaurar", async () => {

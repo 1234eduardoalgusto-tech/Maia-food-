@@ -2957,7 +2957,9 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   // Tipo do pedido conferido no servidor contra o que a loja aceita
   // (Configurações > Tipos de Pedido). Sem tipo informado, infere pelo
   // endereço: com endereço = delivery, sem = retirada.
-  if (paymentMethodIsFiado(input.paymentMethod) && input.customerPhone.replace(/\D/g, "").length < 8) throw new Error("Pedido no fiado precisa do telefone/WhatsApp de quem ficou devendo.");
+  // Fiado e so do lojista (Eduardo, 2026-12-16): cliente nao ve nem escolhe
+  // fiado no cardapio/IA. Quem coloca no fiado e o lojista, no pedido recebido.
+  if (paymentMethodIsFiado(input.paymentMethod)) throw new Error("Forma de pagamento indisponível para este pedido. Escolha outra forma de pagamento.");
   const accepted = acceptedOrderTypes(store);
   const orderType = input.orderType ?? (input.address.trim() ? "delivery" : "retirada");
   if (orderType === "delivery" && !accepted.delivery) throw new Error("Esta loja não trabalha com entrega — o pedido é só para retirada na loja.");
@@ -8828,6 +8830,24 @@ const ActionsInternal = {
     },
   }),
 
+  setOrderFiado: defineAction({
+    description: "Coloca um pedido recebido no Fiado — opção só do lojista no painel (o cliente não vê nem escolhe fiado no cardápio). Muda o pagamento do pedido para Fiado e lança sozinho na lista do Fiado (Relatórios gerais > Fiado / À Receber) com nome, telefone e valor do pedido, para baixar quando receber. Exige telefone do cliente no pedido e pedido ainda não pago/cancelado.",
+    request: z.object({ orderId: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true), orderId: z.number(), totalCents: z.number() }),
+    async handler(ctx, args): Promise<{ ok: true; orderId: number; totalCents: number }> {
+      const db = ctx.db<typeof schema>();
+      const [order] = await db.select().from(schema.orders).where(eq(schema.orders.id, args.orderId));
+      if (!order) throw new Error("Pedido não encontrado.");
+      if (order.status === "cancelado" || order.status === "recusado" || order.status === "aguardando_pagamento") throw new Error("Este pedido não pode ir para o fiado.");
+      if (order.paid) throw new Error("Este pedido já está pago — não precisa ir para o fiado.");
+      if ((order.customerPhone ?? "").replace(/\D/g, "").length < 8) throw new Error("Para colocar no fiado, preencha o telefone/WhatsApp do cliente no cartão do pedido — é assim que ele entra na lista do Fiado.");
+      const updated = { ...order, paymentMethod: "Fiado", paid: false, changeForCents: null };
+      await db.update(schema.orders).set({ paymentMethod: "Fiado", paid: false, changeForCents: null }).where(eq(schema.orders.id, order.id));
+      await syncFiadoEntryForOrder(db, updated);
+      ctx.invalidateQueries(); return { ok: true, orderId: order.id, totalCents: order.totalCents };
+    },
+  }),
+
   updateOrderCustomerPhone: defineAction({
     description: "Corrige o telefone/WhatsApp do cliente gravado num pedido (quando faltou ou veio incompleto na compra), para a loja conseguir chamar o cliente no WhatsApp a partir do cartão do pedido.",
     request: z.object({ orderId: z.number().int().positive(), phone: z.string().trim().min(10, "Digite o WhatsApp do cliente com DDD.").max(30) }),
@@ -10244,7 +10264,7 @@ export const ACTION_POLICIES: Record<string, ActionPolicy> = {
   listPlatformUpdates: pub, savePlatformUpdate: plat, deletePlatformUpdate: plat,
   sendSuggestion: anyPanel, listMySuggestions: anyPanel,
   listSuggestionsOwner: plat, replySuggestion: plat,
-  setOrderPaidCourier: staff("pedidos", "caixa"), updateOrderCustomerPhone: staff("pedidos"),
+  setOrderPaidCourier: staff("pedidos", "caixa"), setOrderFiado: staff("pedidos"), updateOrderCustomerPhone: staff("pedidos"),
   listCouriers: staff("pedidos", "configuracoes"), saveCourier: staff("configuracoes"),
   deleteCourier: staff("configuracoes"), setShowCourierName: staff("configuracoes"),
   getWhatsAppAutomation: own, saveWhatsAppAutomation: own, testWhatsAppAutomation: own,
@@ -10269,6 +10289,7 @@ export const ACTION_POLICIES: Record<string, ActionPolicy> = {
 const ENTITY_STORE: Record<string, { table: any; field: string }> = {
   updateOrderStatus: { table: schema.orders, field: "orderId" },
   setOrderPaidCourier: { table: schema.orders, field: "orderId" },
+  setOrderFiado: { table: schema.orders, field: "orderId" },
   updateOrderCustomerPhone: { table: schema.orders, field: "orderId" },
   assignCourierAndDispatch: { table: schema.orders, field: "orderId" },
   saveCategory: { table: schema.categories, field: "id" },
