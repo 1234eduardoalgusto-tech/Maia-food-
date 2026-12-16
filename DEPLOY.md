@@ -119,6 +119,51 @@ aprovação do Eduardo antes de qualquer gasto.
   token ~180 dias, refresh token rotaciona). Sem as variáveis acima, a
   tela do lojista avisa que falta liberar na plataforma.
 
+## 4d. iFood — pedidos no painel, já aceitos (base pronta, falta homologar)
+
+Estado honesto: o código está pronto e testado com iFood falso local
+(`scripts/ifood-flow-test.mjs`, 11/11), mas **nenhuma loja está conectada
+de verdade** até o aplicativo do MaiaFood ser aprovado na homologação do
+iFood e cada lojista autorizar a própria loja. Sem credencial no servidor,
+a tela Integrações/iFood avisa que falta liberar na plataforma.
+
+Modelo: **aplicativo distribuído, categoria PDV** — um app só do MaiaFood,
+cada lojista autoriza a loja dele sozinho pelo painel (código do Portal do
+Parceiro, sem token/senha). Pedido chega **já aceito (Em preparação)** com
+etiqueta iFood; confirmar/pronto/despachado/cancelado sincroniza de volta.
+
+Passos externos (dono do MaiaFood, conta profissional **CNPJ** — CPF,
+pessoal e estudante são recusados na homologação):
+
+1. Criar conta no Portal do Desenvolvedor iFood
+   (https://developer.ifood.com.br) com o CNPJ e criar o aplicativo de
+   produção na categoria **PDV**, módulos **Order + Events** (Catalog e
+   Review são opcionais e homologam depois, por chamado).
+2. No app de teste, vincular a loja de teste e conferir o fluxo inteiro
+   (conectar, pedido caindo já aceito, pronto, despachar, cancelar,
+   concluir) antes de pedir homologação — app incompleto é recusado.
+3. Guardar no servidor (Railway > serviço > Variáveis, nunca no chat/print):
+   `IFOOD_CLIENT_ID` e `IFOOD_CLIENT_SECRET` do aplicativo. Cadastrar no
+   app a URL de webhook `https://maiafood.com.br/webhooks/ifood`
+   (assinatura `X-IFood-Signature` validada no servidor). O polling de
+   eventos roda a cada 30s (`IFOOD_POLLING=0` desliga, se a homologação
+   for só por webhook). Conferir `PUBLIC_BASE_URL=https://maiafood.com.br`.
+4. Homologação: Portal do Desenvolvedor > **Homologation > New
+   homologation** (só o dono do app inicia; 1 por app a cada 4 horas).
+   Escolher UM método de eventos (Polling **ou** Webhook) e passar as
+   etapas: conectividade/presença da loja, receber e confirmar pedidos
+   (acknowledgment de todos os eventos), cancelar usando os motivos da
+   API, despachar e concluir — com prints como prova quando pedir.
+5. Aprovado: cada lojista conecta em **Integrações / iFood > Conectar meu
+   iFood**, aprova no Portal do Parceiro com a conta da loja dele e cola o
+   código de autorização no painel. Só então o pedido real cai no painel;
+   conferir com um pedido de verdade antes de divulgar.
+
+Limites: cardápio do iFood não sincroniza ainda (módulo Catalog depois);
+cancelar no painel pede o cancelamento ao iFood com motivo válido da API —
+se o iFood recusar, o aviso fica na tela Integrações/iFood e o lojista
+cancela também no Portal do Parceiro.
+
 ## 5. Teste de fumaça (antes do DNS)
 
 - [ ] Abrir a URL da Railway no Chrome do celular e no computador.

@@ -48,8 +48,22 @@ export const stores = sqliteTable("stores", {
   cashbackPercent: integer("cashback_percent").notNull().default(5),
   ifoodMerchantId: text("ifood_merchant_id").notNull().default(""),
   ifoodStatus: text("ifood_status", { enum: ["desconectado", "aguardando", "conectado"] }).notNull().default("desconectado"),
-  ifoodAutoAccept: integer("ifood_auto_accept", { mode: "boolean" }).notNull().default(false),
+  ifoodAutoAccept: integer("ifood_auto_accept", { mode: "boolean" }).notNull().default(true),
   ifoodSyncMenu: integer("ifood_sync_menu", { mode: "boolean" }).notNull().default(false),
+  // Integração iFood (app distribuído/PDV): credenciais da PLATAFORMA ficam
+  // em variáveis de ambiente (IFOOD_CLIENT_ID/SECRET); cada lojista autoriza
+  // a própria loja no Portal do Parceiro e os tokens DELE ficam só aqui no
+  // servidor — nunca no storeShape nem em resposta ao cliente/painel.
+  ifoodMerchantName: text("ifood_merchant_name").notNull().default(""),
+  ifoodAccessToken: text("ifood_access_token").notNull().default(""),
+  ifoodRefreshToken: text("ifood_refresh_token").notNull().default(""),
+  ifoodTokenExpiresAt: integer("ifood_token_expires_at", { mode: "timestamp_ms" }),
+  ifoodConnectedAt: integer("ifood_connected_at", { mode: "timestamp_ms" }),
+  ifoodLastEventAt: integer("ifood_last_event_at", { mode: "timestamp_ms" }),
+  ifoodLastError: text("ifood_last_error").notNull().default(""),
+  // Verificador do fluxo userCode (vale minutos, some ao conectar).
+  ifoodAuthVerifier: text("ifood_auth_verifier").notNull().default(""),
+  ifoodAuthVerifierExpiresAt: integer("ifood_auth_verifier_expires_at", { mode: "timestamp_ms" }),
   loyaltyMode: text("loyalty_mode", { enum: ["desativado", "fidelidade", "cashback"] }).notNull().default("desativado"),
   couponsTextEnabled: integer("coupons_text_enabled", { mode: "boolean" }).notNull().default(true),
   showInactiveCoupons: integer("show_inactive_coupons", { mode: "boolean" }).notNull().default(true),
@@ -312,6 +326,14 @@ export const orders = sqliteTable("orders", {
   cashbackCreditedCents: integer("cashback_credited_cents").notNull().default(0),
   cashbackUsedCents: integer("cashback_used_cents").notNull().default(0),
   source: text("source", { enum: ["online", "balcao", "mesa", "telefone", "ifood"] }).notNull().default("online"),
+  // Pedido vindo de plataforma externa (iFood): id/display/status de lá,
+  // para não duplicar em polling/webhook repetido e sincronizar o ciclo
+  // (confirmar/pronto/despachar/cancelar) sem perder o vínculo.
+  externalProvider: text("external_provider").notNull().default(""),
+  externalOrderId: text("external_order_id").notNull().default(""),
+  externalDisplayId: text("external_display_id").notNull().default(""),
+  externalStatus: text("external_status").notNull().default(""),
+  externalPayloadJson: text("external_payload_json").notNull().default(""),
   tableId: integer("table_id"),
   discountCents: integer("discount_cents").notNull().default(0),
   couponCode: text("coupon_code").notNull().default(""),
@@ -889,3 +911,51 @@ export const passwordResetRequests = sqliteTable("password_reset_requests", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
+
+// Eventos do iFood (polling a cada 30s e/ou webhook assinado): cada evento
+// fica gravado ANTES de processar, com id único — evento repetido não cria
+// pedido duplicado e acknowledgment só sai depois de gravado/processado.
+export const ifoodEvents = sqliteTable(
+  "ifood_events",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    storeId: integer("store_id"),
+    merchantId: text("merchant_id").notNull().default(""),
+    eventId: text("event_id").notNull(),
+    externalOrderId: text("external_order_id").notNull().default(""),
+    code: text("code").notNull().default(""),
+    fullCode: text("full_code").notNull().default(""),
+    source: text("source", { enum: ["polling", "webhook"] }).notNull().default("polling"),
+    payloadJson: text("payload_json").notNull().default("{}"),
+    processedAt: integer("processed_at", { mode: "timestamp_ms" }),
+    acknowledgedAt: integer("acknowledged_at", { mode: "timestamp_ms" }),
+    attempts: integer("attempts").notNull().default(0),
+    lastError: text("last_error").notNull().default(""),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("ifood_events_event_id_unique").on(t.eventId)],
+);
+
+// Fila de sincronização MaiaFood -> iFood (confirmar, pronto, despachar,
+// cancelar): se a API falhar, tenta de novo com espera crescente em vez de
+// perder a mudança de status que o lojista fez no painel.
+export const ifoodOutbox = sqliteTable(
+  "ifood_outbox",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    storeId: integer("store_id").notNull(),
+    orderId: integer("order_id"),
+    externalOrderId: text("external_order_id").notNull(),
+    action: text("action", { enum: ["confirm", "startPreparation", "readyToPickup", "dispatch", "requestCancellation"] }).notNull(),
+    payloadJson: text("payload_json").notNull().default("{}"),
+    status: text("status", { enum: ["pendente", "feito", "erro"] }).notNull().default("pendente"),
+    attempts: integer("attempts").notNull().default(0),
+    nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
+    lastError: text("last_error").notNull().default(""),
+    dedupeKey: text("dedupe_key"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+  },
+  (t) => [uniqueIndex("ifood_outbox_dedupe_unique").on(t.dedupeKey)],
+);

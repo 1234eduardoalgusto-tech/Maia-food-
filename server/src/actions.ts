@@ -1624,6 +1624,8 @@ const storeShape = z.object({
   loyaltyEnabled: z.boolean(),
   cashbackPercent: z.number(),
   ifoodMerchantId: z.string(),
+  ifoodMerchantName: z.string().default(""),
+  ifoodConnected: z.boolean().default(false),
   ifoodStatus: z.enum(["desconectado", "aguardando", "conectado"]),
   ifoodAutoAccept: z.boolean(),
   ifoodSyncMenu: z.boolean(),
@@ -1794,6 +1796,8 @@ const orderShape = z.object({
   paidAt: z.string().nullable(),
   refusalReason: z.string(),
   source: z.enum(["online", "balcao", "mesa", "telefone", "ifood"]),
+  externalDisplayId: z.string().default(""),
+  externalStatus: z.string().default(""),
   tableId: z.number().nullable(),
   discountCents: z.number(),
   couponCode: z.string(),
@@ -1898,7 +1902,9 @@ async function storeRow(db: Db, row: typeof schema.stores.$inferSelect) {
     loyaltyEnabled: row.loyaltyEnabled ?? false,
     cashbackPercent: row.cashbackPercent ?? 5,
     ifoodMerchantId: row.ifoodMerchantId ?? "",
-    ifoodStatus: (row.ifoodStatus ?? "desconectado") as "desconectado" | "aguardando" | "conectado",
+    ifoodMerchantName: row.ifoodMerchantName ?? "",
+    ifoodConnected: Boolean((row.ifoodMerchantId ?? "").trim() && (row.ifoodRefreshToken ?? "").trim()),
+    ifoodStatus: (Boolean((row.ifoodMerchantId ?? "").trim() && (row.ifoodRefreshToken ?? "").trim()) ? "conectado" : row.ifoodStatus === "conectado" ? "aguardando" : (row.ifoodStatus ?? "desconectado")) as "desconectado" | "aguardando" | "conectado",
     ifoodAutoAccept: row.ifoodAutoAccept ?? false,
     ifoodSyncMenu: row.ifoodSyncMenu ?? false,
     loyaltyMode: (row.loyaltyMode ?? "desativado") as "desativado" | "fidelidade" | "cashback",
@@ -2017,6 +2023,7 @@ export function buildReceiptTextServer(
   }
   if (order.pickupCode) out.push(`Senha do pedido: ${order.pickupCode}`);
   out.push(`PEDIDO #${order.id} — ${ORDER_STATUS_LABEL_SERVER[order.status] ?? order.status}`);
+  if (order.source === "ifood") out.push(`iFood${order.externalDisplayId ? ` #${order.externalDisplayId}` : ""} — pedido ja aceito`);
   out.push(order.createdAt.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }));
   out.push(`Tipo: ${order.orderType === "delivery" ? "Delivery" : order.orderType === "retirada" ? "Retirada" : order.orderType === "express" ? "Express" : "Mesa"}`);
   out.push(`Cliente: ${order.customerName}`);
@@ -4049,6 +4056,493 @@ const cmvReportShape = z.object({
   })),
 });
 
+/* -------- Integração iFood: pedidos no painel, já aceitos (2026-12-16) ----
+   Modelo: aplicativo DISTRIBUÍDO (categoria PDV) do MaiaFood no Portal do
+   Desenvolvedor iFood, conta profissional CNPJ, módulos Order + Events.
+   - Credenciais da PLATAFORMA só em variáveis de ambiente do servidor:
+     IFOOD_CLIENT_ID, IFOOD_CLIENT_SECRET (nunca no código/chat/painel).
+     Opcionais: IFOOD_API_BASE_URL (padrão https://merchant-api.ifood.com.br,
+     trocável p/ teste), IFOOD_POLLING=0 desliga o polling de 30s,
+     PUBLIC_BASE_URL (p/ mostrar a URL do webhook /webhooks/ifood).
+   - Cada lojista autoriza a PRÓPRIA loja: painel gera userCode, lojista
+     aprova no Portal do Parceiro, cola o authorizationCode no painel e o
+     servidor troca pelos tokens dele (guardados só no servidor).
+   - Sem credencial da plataforma ou sem autorização do lojista, NADA é
+     fingido: status fica "Não conectado"/"Aguardando" e pedido nenhum entra.
+   - Eventos: polling a cada 30s (Events) com acknowledgment + webhook
+     assinado (X-IFood-Signature = HMAC-SHA256 do corpo bruto com o
+     clientSecret). Evento gravado antes de processar; id único deduplica.
+   - Pedido novo (PLACED/CONFIRMED) entra JÁ ACEITO (Em preparação), com
+     etiqueta iFood, impressão automática se ligada, baixa de estoque/ficha
+     quando o item casa com o cardápio (externalCode = ID no PDV/código ou
+     nome igual) e custo gravado. Confirmar/pronto/despachar/cancelar no
+     painel sincroniza de volta pela fila ifood_outbox (tenta de novo).
+   Homologação (Portal do Desenvolvedor > Homologation > New homologation,
+   só o dono do app): app de produção categoria PDV, módulos Order+Events,
+   método Polling ou Webhook, 5 etapas com prints — conectividade, receber
+   e confirmar, cancelar (motivos), despachar e concluir. Antes disso a
+   loja de teste do app de teste gera os pedidos; produção só depois de
+   aprovado e de cada lojista autorizar a loja dele. */
+export function ifoodPlatformConfig() {
+  const clientId = envVar("IFOOD_CLIENT_ID");
+  const clientSecret = envVar("IFOOD_CLIENT_SECRET");
+  const baseUrl = (envVar("IFOOD_API_BASE_URL") || "https://merchant-api.ifood.com.br").replace(/\/$/, "");
+  const publicBase = (envVar("PUBLIC_BASE_URL") || "https://maiafood.com.br").replace(/\/$/, "");
+  return {
+    configured: Boolean(clientId && clientSecret),
+    clientId, clientSecret, baseUrl,
+    webhookUrl: `${publicBase}/webhooks/ifood`,
+    pollingEnabled: envVar("IFOOD_POLLING") !== "0",
+  };
+}
+export function ifoodConnected(store: typeof schema.stores.$inferSelect): boolean {
+  return Boolean((store.ifoodMerchantId ?? "").trim() && (store.ifoodRefreshToken ?? "").trim());
+}
+async function ifoodFetch(path: string, init: { method?: string; token?: string; body?: unknown; form?: Record<string, string>; headers?: Record<string, string> } = {}): Promise<any> {
+  const cfg = ifoodPlatformConfig();
+  if (!cfg.configured) throw new Error("iFood ainda não liberado na plataforma: falta o dono do MaiaFood cadastrar o aplicativo PDV no Portal do Desenvolvedor iFood (conta CNPJ) e guardar IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET nas variáveis do servidor. Nada foi conectado.");
+  const headers: Record<string, string> = { accept: "application/json", ...(init.headers ?? {}) };
+  let body: string | undefined;
+  if (init.form) { headers["content-type"] = "application/x-www-form-urlencoded"; body = new URLSearchParams(init.form).toString(); }
+  else if (init.body !== undefined) { headers["content-type"] = "application/json"; body = JSON.stringify(init.body); }
+  if (init.token) headers.authorization = `Bearer ${init.token}`;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 15000);
+  try {
+    const res = await fetch(`${cfg.baseUrl}${path}`, { method: init.method ?? (body ? "POST" : "GET"), headers, body, signal: ctrl.signal });
+    const text = await res.text();
+    let data: any = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    if (!res.ok) {
+      const detail = typeof data === "object" && data ? String(data.message ?? data.error ?? data.code ?? "") : String(data ?? "");
+      throw new Error(`iFood respondeu ${res.status}${detail ? `: ${detail}` : ""}`.slice(0, 300));
+    }
+    return data;
+  } finally { clearTimeout(timer); }
+}
+type IfoodTokens = { accessToken: string; refreshToken: string; expiresIn: number };
+function parseIfoodTokens(data: any): IfoodTokens {
+  const accessToken = String(data?.accessToken ?? data?.access_token ?? "");
+  const refreshToken = String(data?.refreshToken ?? data?.refresh_token ?? "");
+  if (!accessToken) throw new Error("O iFood não devolveu o token de acesso. Gere um código novo no Portal do Parceiro e tente de novo.");
+  return { accessToken, refreshToken, expiresIn: Math.max(60, Number(data?.expiresIn ?? data?.expires_in ?? 10800) || 10800) };
+}
+async function saveIfoodTokens(db: Db, storeId: number, tok: IfoodTokens, keepRefresh = "") {
+  await db.update(schema.stores).set({
+    ifoodAccessToken: tok.accessToken,
+    ifoodRefreshToken: tok.refreshToken || keepRefresh,
+    ifoodTokenExpiresAt: new Date(Date.now() + tok.expiresIn * 1000),
+  }).where(eq(schema.stores.id, storeId));
+}
+/** Token válido da loja, renovando pelo refresh antes de vencer (ou no 401). */
+export async function ifoodStoreToken(db: Db, store: typeof schema.stores.$inferSelect, forceRefresh = false): Promise<string> {
+  const cfg = ifoodPlatformConfig();
+  if (!cfg.configured) throw new Error("iFood ainda não liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET no servidor.");
+  const expiresAt = store.ifoodTokenExpiresAt?.getTime() ?? 0;
+  if (!forceRefresh && (store.ifoodAccessToken ?? "").trim() && expiresAt > Date.now() + 5 * 60 * 1000) return store.ifoodAccessToken;
+  const refreshToken = (store.ifoodRefreshToken ?? "").trim();
+  if (!refreshToken) throw new Error("Loja ainda não autorizou o MaiaFood no iFood. Conecte em Integrações / iFood para os pedidos chegarem no painel.");
+  const tok = parseIfoodTokens(await ifoodFetch("/authentication/v1.0/oauth/token", {
+    form: { grantType: "refresh_token", clientId: cfg.clientId, clientSecret: cfg.clientSecret, refreshToken },
+  }));
+  await saveIfoodTokens(db, store.id, tok, refreshToken);
+  return tok.accessToken;
+}
+async function ifoodApi(db: Db, store: typeof schema.stores.$inferSelect, path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<any> {
+  let token = await ifoodStoreToken(db, store);
+  try {
+    return await ifoodFetch(path, { ...init, token });
+  } catch (e) {
+    if (!/respondeu 401/.test(String((e as Error)?.message ?? e))) throw e;
+    token = await ifoodStoreToken(db, store, true);
+    return ifoodFetch(path, { ...init, token });
+  }
+}
+export async function ifoodListMerchants(db: Db, store: typeof schema.stores.$inferSelect, token = ""): Promise<{ id: string; name: string }[]> {
+  const data = token
+    ? await ifoodFetch("/merchant/v1.0/merchants", { token })
+    : await ifoodApi(db, store, "/merchant/v1.0/merchants");
+  const rows = Array.isArray(data) ? data : (data?.merchants ?? data?.items ?? []);
+  return (Array.isArray(rows) ? rows : []).map((m: any) => ({
+    id: String(m?.id ?? m?.merchantId ?? ""), name: String(m?.name ?? m?.corporateName ?? ""),
+  })).filter((m: { id: string }) => m.id);
+}
+
+const IFOOD_STATUS_MAP: Record<string, string> = {
+  PLACED: "preparando", ORDER_PLACED: "preparando",
+  CONFIRMED: "preparando", ORDER_CONFIRMED: "preparando",
+  PREPARATION_STARTED: "preparando", SEPARATION_STARTED: "preparando",
+  READY_TO_PICKUP: "pronto", SEPARATION_ENDED: "pronto", PREPARATION_ENDED: "pronto",
+  DISPATCHED: "saiu", DELIVERED: "entregue", CONCLUDED: "entregue",
+  CANCELLED: "cancelado", CANCELED: "cancelado",
+};
+export function ifoodLocalStatus(code: string): string | null {
+  return IFOOD_STATUS_MAP[String(code ?? "").toUpperCase()] ?? null;
+}
+function ifoodMoneyCents(value: unknown): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+}
+function ifoodText(value: unknown, max = 300): string {
+  return String(value ?? "").trim().slice(0, max);
+}
+/** Detalhe do pedido iFood -> campos do pedido MaiaFood (sem inventar valor). */
+export function mapIfoodOrderDetail(detail: any) {
+  const items = Array.isArray(detail?.items) ? detail.items : [];
+  const lines = items.map((it: any) => {
+    const qty = Math.max(1, Math.round(Number(it?.quantity) || 1));
+    const options = Array.isArray(it?.options) ? it.options : [];
+    const optionsText = options.map((o: any) => {
+      const oq = Math.max(1, Math.round(Number(o?.quantity) || 1));
+      return `${oq > 1 ? `${oq}x ` : ""}${ifoodText(o?.name, 80)}`.trim();
+    }).filter(Boolean).join(", ");
+    const totalCents = ifoodMoneyCents(it?.totalPrice ?? it?.price);
+    const unitCents = it?.unitPrice !== undefined
+      ? ifoodMoneyCents(it.unitPrice) + Math.round(ifoodMoneyCents(it?.optionsPrice) / qty)
+      : Math.round(totalCents / qty);
+    return {
+      externalItemId: ifoodText(it?.id, 80), externalCode: ifoodText(it?.externalCode, 80),
+      itemName: ifoodText(it?.name, 120) || "Item iFood", qty,
+      unitPriceCents: Math.max(0, unitCents),
+      note: ifoodText(it?.observations ?? it?.observation, 300), optionsText,
+    };
+  });
+  const subtotalCents = detail?.total?.subTotal !== undefined
+    ? ifoodMoneyCents(detail.total.subTotal)
+    : lines.reduce((s: number, l: any) => s + l.unitPriceCents * l.qty, 0);
+  const deliveryFeeCents = ifoodMoneyCents(detail?.total?.deliveryFee ?? detail?.delivery?.deliveryFee);
+  const benefitsCents = ifoodMoneyCents(detail?.total?.benefits);
+  const additionalFeesCents = ifoodMoneyCents(detail?.total?.additionalFees);
+  const totalCents = detail?.total?.orderAmount !== undefined
+    ? ifoodMoneyCents(detail.total.orderAmount)
+    : Math.max(0, subtotalCents + deliveryFeeCents - benefitsCents + additionalFeesCents);
+  const methods = Array.isArray(detail?.payments?.methods) ? detail.payments.methods : [];
+  const prepaidCents = ifoodMoneyCents(detail?.payments?.prepaid);
+  const pendingCents = ifoodMoneyCents(detail?.payments?.pending);
+  const methodLabel = methods.map((m: any) => ifoodText(m?.method, 30)).filter(Boolean).join(" + ");
+  const changeFor = methods.find((m: any) => Number(m?.cash?.changeFor) > 0)?.cash?.changeFor;
+  const addr = detail?.delivery?.deliveryAddress ?? {};
+  const address = ifoodText(addr.formattedAddress, 400) || [
+    [addr.streetName, addr.streetNumber].filter(Boolean).join(", "),
+    addr.complement, addr.district,
+    [addr.city, addr.state].filter(Boolean).join("/"),
+    addr.postalCode ? `CEP ${addr.postalCode}` : "", addr.reference,
+  ].map((v: any) => ifoodText(v, 160)).filter(Boolean).join(" · ");
+  const phoneRaw = typeof detail?.customer?.phone === "string" ? detail.customer.phone : (detail?.customer?.phone?.number ?? "");
+  const localizer = ifoodText(detail?.customer?.phone?.localizer, 30);
+  const orderTypeRaw = String(detail?.orderType ?? "DELIVERY").toUpperCase();
+  return {
+    externalOrderId: ifoodText(detail?.id, 80),
+    externalDisplayId: ifoodText(detail?.displayId, 40),
+    merchantId: ifoodText(detail?.merchant?.id, 80),
+    customerName: ifoodText(detail?.customer?.name, 120) || "Cliente iFood",
+    customerPhone: ifoodText(phoneRaw, 40).replace(/[^\d+]/g, ""),
+    customerCpf: ifoodText(detail?.customer?.documentNumber, 20).replace(/\D/g, ""),
+    address,
+    deliveryCity: [addr.city, addr.state].filter(Boolean).join("/"),
+    notes: [ifoodText(detail?.extraInfo, 300), ifoodText(detail?.delivery?.observations, 300),
+      localizer ? `Localizador iFood: ${localizer}` : "",
+      detail?.delivery?.deliveredBy ? `Entrega: ${String(detail.delivery.deliveredBy).toUpperCase() === "IFOOD" ? "iFood" : "loja"}` : "",
+    ].filter(Boolean).join(" · "),
+    paymentMethod: methodLabel ? `iFood (${methodLabel})` : "iFood",
+    changeForCents: changeFor ? ifoodMoneyCents(changeFor) : null,
+    paid: totalCents > 0 && prepaidCents >= totalCents && pendingCents <= 0,
+    subtotalCents, deliveryFeeCents, totalCents,
+    discountCents: Math.max(0, benefitsCents),
+    serviceFeeCents: Math.max(0, additionalFeesCents),
+    orderType: orderTypeRaw === "TAKEOUT" ? "retirada" as const : orderTypeRaw === "DINE_IN" || orderTypeRaw === "INDOOR" ? "mesa" as const : "delivery" as const,
+    scheduledAt: ifoodText(detail?.schedule?.deliveryDateTimeStart ?? detail?.delivery?.deliveryDateTime ?? "", 60),
+    pickupCode: ifoodText(detail?.takeout?.pickupCode ?? detail?.pickupCode, 20),
+    lines,
+  };
+}
+
+async function restoreIfoodOrderStock(db: Db, order: typeof schema.orders.$inferSelect) {
+  const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
+  for (const line of lines) {
+    if (!line.itemId) continue;
+    const [item] = await db.select().from(schema.items).where(eq(schema.items.id, line.itemId));
+    if (!item || item.storeId !== order.storeId) continue;
+    if (item.stockControlled && item.stock !== null && item.stock !== undefined) {
+      await db.update(schema.items).set({ stock: item.stock + line.qty }).where(eq(schema.items.id, item.id));
+    }
+    const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, item.id));
+    for (const ing of ings) {
+      const need = Math.round((ing.quantityMilli * line.qty) / recipePortionsOf(item));
+      const [raw] = await db.select().from(schema.rawMaterials).where(eq(schema.rawMaterials.id, ing.rawMaterialId));
+      if (raw && raw.stockMilli !== null && raw.stockMilli !== undefined && need > 0) {
+        await db.update(schema.rawMaterials).set({ stockMilli: raw.stockMilli + need }).where(eq(schema.rawMaterials.id, raw.id));
+        await recordStockMovement(db, order.storeId, raw, "devolucao", need, order.id, "Pedido iFood cancelado");
+      }
+    }
+  }
+}
+
+/** Cria/atualiza o pedido local a partir do detalhe do iFood. Idempotente. */
+export async function upsertIfoodOrder(db: Db, store: typeof schema.stores.$inferSelect, detail: any, eventCode: string) {
+  const mapped = mapIfoodOrderDetail(detail);
+  if (!mapped.externalOrderId) throw new Error("Pedido iFood sem id — não dá para lançar no painel.");
+  if (mapped.merchantId && store.ifoodMerchantId && mapped.merchantId !== store.ifoodMerchantId) {
+    throw new Error("Pedido iFood de outra loja (merchant diferente do conectado).");
+  }
+  const localStatus = ifoodLocalStatus(eventCode) ?? ifoodLocalStatus(String(detail?.status ?? "")) ?? "preparando";
+  const [existing] = await db.select().from(schema.orders)
+    .where(and(eq(schema.orders.storeId, store.id), eq(schema.orders.externalProvider, "ifood"), eq(schema.orders.externalOrderId, mapped.externalOrderId)));
+  if (existing) {
+    const rank: Record<string, number> = { novo: 0, preparando: 1, pronto: 2, saiu: 3, entregue: 4, cancelado: 5, recusado: 5 };
+    const wasFinal = ["entregue", "cancelado", "recusado"].includes(existing.status);
+    const nextStatus = localStatus === "cancelado" ? "cancelado"
+      : wasFinal ? existing.status
+      : (rank[localStatus] ?? 0) >= (rank[existing.status] ?? 0) ? localStatus : existing.status;
+    const now = new Date();
+    await db.update(schema.orders).set({
+      status: nextStatus as typeof existing.status,
+      externalStatus: String(eventCode || detail?.status || existing.externalStatus || ""),
+      externalDisplayId: mapped.externalDisplayId || existing.externalDisplayId,
+      externalPayloadJson: JSON.stringify(detail).slice(0, 60000),
+      paid: existing.paid || mapped.paid,
+      readyAt: nextStatus === "pronto" && !existing.readyAt ? now : existing.readyAt,
+      dispatchedAt: nextStatus === "saiu" && !existing.dispatchedAt ? now : existing.dispatchedAt,
+      deliveredAt: nextStatus === "entregue" && !existing.deliveredAt ? now : existing.deliveredAt,
+      finishedAt: ["entregue", "cancelado"].includes(nextStatus) ? (existing.finishedAt ?? now) : existing.finishedAt,
+    }).where(eq(schema.orders.id, existing.id));
+    if (nextStatus === "cancelado" && existing.status !== "cancelado") await restoreIfoodOrderStock(db, existing);
+    const [updated] = await db.select().from(schema.orders).where(eq(schema.orders.id, existing.id));
+    return { order: updated!, created: false };
+  }
+  // Casa item do iFood com o cardápio da loja (externalCode = ID no PDV ou
+  // código; senão nome igual) p/ baixar estoque/ficha e gravar custo.
+  const storeItems = await db.select().from(schema.items).where(eq(schema.items.storeId, store.id));
+  const bought: { item: typeof schema.items.$inferSelect; qty: number }[] = [];
+  const lineRows: (typeof schema.orderItems.$inferInsert)[] = [];
+  for (const line of mapped.lines) {
+    const match = storeItems.find((i) => line.externalCode && (i.pdvId === line.externalCode || i.code === line.externalCode))
+      ?? storeItems.find((i) => foldKey(i.name) === foldKey(line.itemName));
+    if (match) bought.push({ item: match, qty: line.qty });
+    lineRows.push({
+      orderId: 0, itemId: match?.id ?? null, itemName: line.itemName,
+      unitPriceCents: line.unitPriceCents, qty: line.qty, note: line.note,
+      optionsText: line.optionsText,
+      unitCostCents: match ? await currentItemUnitCostCents(db, store, match) : null,
+    });
+  }
+  const ingredientNeeds = new Map<number, number>();
+  for (const b of bought) {
+    const ings = await db.select().from(schema.itemIngredients).where(eq(schema.itemIngredients.itemId, b.item.id));
+    for (const ing of ings) ingredientNeeds.set(ing.rawMaterialId, (ingredientNeeds.get(ing.rawMaterialId) ?? 0) + Math.round((ing.quantityMilli * b.qty) / recipePortionsOf(b.item)));
+  }
+  const now = new Date();
+  const [order] = await db.insert(schema.orders).values({
+    storeId: store.id, customerName: mapped.customerName, customerPhone: mapped.customerPhone,
+    address: mapped.orderType === "delivery" ? mapped.address : "", notes: mapped.notes,
+    paymentMethod: mapped.paymentMethod, changeForCents: mapped.changeForCents,
+    subtotalCents: mapped.subtotalCents, deliveryFeeCents: mapped.deliveryFeeCents,
+    totalCents: mapped.totalCents, status: localStatus as "preparando",
+    paymentStatus: mapped.paid ? "pago" as const : "" as const, paidAt: mapped.paid ? now : null,
+    source: "ifood" as const, externalProvider: "ifood", externalOrderId: mapped.externalOrderId,
+    externalDisplayId: mapped.externalDisplayId, externalStatus: String(eventCode || detail?.status || ""),
+    externalPayloadJson: JSON.stringify(detail).slice(0, 60000),
+    discountCents: mapped.discountCents, serviceFeeCents: mapped.serviceFeeCents,
+    orderType: mapped.orderType, scheduledAt: mapped.scheduledAt, paid: mapped.paid,
+    deliveryCity: mapped.deliveryCity, customerCpf: mapped.customerCpf, pickupCode: mapped.pickupCode,
+    readyAt: localStatus === "pronto" ? now : null,
+    dispatchedAt: localStatus === "saiu" ? now : null,
+    deliveredAt: localStatus === "entregue" ? now : null,
+    finishedAt: ["entregue", "cancelado"].includes(localStatus) ? now : null,
+  }).onConflictDoNothing().returning();
+  if (!order) {
+    const [again] = await db.select().from(schema.orders)
+      .where(and(eq(schema.orders.storeId, store.id), eq(schema.orders.externalProvider, "ifood"), eq(schema.orders.externalOrderId, mapped.externalOrderId)));
+    if (!again) throw new Error("Não foi possível lançar o pedido iFood no painel.");
+    return { order: again, created: false };
+  }
+  for (const row of lineRows) await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
+  if (localStatus !== "cancelado") {
+    for (const b of bought) await decrementItemStock(db, b.item, b.qty);
+    await deductIngredients(db, ingredientNeeds, store.id, order.id);
+    const lines = await db.select().from(schema.orderItems).where(eq(schema.orderItems.orderId, order.id));
+    await enqueueOrderPrintJob(db, store, order, lines);
+  }
+  return { order, created: true };
+}
+
+export async function enqueueIfoodSync(db: Db, storeId: number, order: { id: number; externalOrderId: string }, action: "confirm" | "startPreparation" | "readyToPickup" | "dispatch" | "requestCancellation", payload: Record<string, unknown> = {}) {
+  if (!order.externalOrderId) return null;
+  const [row] = await db.insert(schema.ifoodOutbox).values({
+    storeId, orderId: order.id, externalOrderId: order.externalOrderId, action,
+    payloadJson: JSON.stringify(payload), dedupeKey: `ifood:${order.externalOrderId}:${action}`,
+  }).onConflictDoNothing().returning();
+  return row ?? null;
+}
+export async function processIfoodOutbox(db: Db, limit = 20): Promise<{ done: number; failed: number }> {
+  const cfg = ifoodPlatformConfig();
+  if (!cfg.configured) return { done: 0, failed: 0 };
+  const rows = (await db.select().from(schema.ifoodOutbox).where(eq(schema.ifoodOutbox.status, "pendente")).orderBy(asc(schema.ifoodOutbox.id)))
+    .filter((r) => !r.nextAttemptAt || r.nextAttemptAt.getTime() <= Date.now()).slice(0, limit);
+  let done = 0; let failed = 0;
+  for (const row of rows) {
+    try {
+      const store = await requireStore(db, row.storeId);
+      if (!ifoodConnected(store)) throw new Error("Loja desconectada do iFood.");
+      const payload = JSON.parse(row.payloadJson || "{}");
+      await ifoodApi(db, store, `/order/v1.0/orders/${encodeURIComponent(row.externalOrderId)}/${row.action}`, {
+        method: "POST", body: row.action === "requestCancellation" ? payload : undefined,
+      });
+      await db.update(schema.ifoodOutbox).set({ status: "feito", attempts: row.attempts + 1, lastError: "", updatedAt: new Date() }).where(eq(schema.ifoodOutbox.id, row.id));
+      done++;
+    } catch (e) {
+      const attempts = row.attempts + 1;
+      await db.update(schema.ifoodOutbox).set({
+        attempts, lastError: String((e as Error)?.message ?? e).slice(0, 300),
+        status: attempts >= 12 ? "erro" : "pendente",
+        nextAttemptAt: new Date(Date.now() + Math.min(30, 2 ** attempts) * 60 * 1000),
+        updatedAt: new Date(),
+      }).where(eq(schema.ifoodOutbox.id, row.id));
+      failed++;
+    }
+  }
+  return { done, failed };
+}
+
+/** Processa 1 evento já gravado: busca detalhe, lança/atualiza pedido. */
+export async function processIfoodEvent(db: Db, eventRow: typeof schema.ifoodEvents.$inferSelect): Promise<void> {
+  const payload = JSON.parse(eventRow.payloadJson || "{}");
+  const code = String(eventRow.code || payload.code || payload.fullCode || "").toUpperCase();
+  const externalOrderId = eventRow.externalOrderId || String(payload.orderId ?? payload.metadata?.id ?? "");
+  let store: typeof schema.stores.$inferSelect | undefined;
+  if (eventRow.storeId) [store] = await db.select().from(schema.stores).where(eq(schema.stores.id, eventRow.storeId));
+  if (!store && eventRow.merchantId) {
+    [store] = await db.select().from(schema.stores).where(eq(schema.stores.ifoodMerchantId, eventRow.merchantId));
+  }
+  if (!store) throw new Error("Evento iFood de loja não conectada no MaiaFood (merchant sem vínculo).");
+  if (!externalOrderId) return; // heartbeat/presença: só registra
+  const detail = await ifoodApi(db, store, `/order/v1.0/orders/${encodeURIComponent(externalOrderId)}`);
+  const { order, created } = await upsertIfoodOrder(db, store, detail, code);
+  // Já aceito: PLACED confirma no iFood sozinho (prazo de 8 min da API).
+  if (created && (code.includes("PLACED") || !code)) {
+    await enqueueIfoodSync(db, store.id, order, "confirm");
+    await processIfoodOutbox(db, 5).catch(() => undefined);
+  }
+  await db.update(schema.stores).set({ ifoodLastEventAt: new Date(), ifoodLastError: "" }).where(eq(schema.stores.id, store.id));
+}
+export async function ingestIfoodEvents(db: Db, events: any[], source: "polling" | "webhook", storeHintId: number | null = null) {
+  let stored = 0; let processed = 0; const errors: string[] = [];
+  for (const ev of events) {
+    const eventId = String(ev?.id ?? ev?.eventId ?? "");
+    if (!eventId) continue;
+    const merchantId = String(ev?.merchantId ?? ev?.metadata?.merchantId ?? ev?.metadata?.merchant?.id ?? "");
+    let storeId = storeHintId;
+    if (!storeId && merchantId) {
+      const [s] = await db.select({ id: schema.stores.id }).from(schema.stores).where(eq(schema.stores.ifoodMerchantId, merchantId));
+      storeId = s?.id ?? null;
+    }
+    const [row] = await db.insert(schema.ifoodEvents).values({
+      storeId, merchantId, eventId,
+      externalOrderId: String(ev?.orderId ?? ev?.metadata?.id ?? ""),
+      code: String(ev?.code ?? ""), fullCode: String(ev?.fullCode ?? ""),
+      source, payloadJson: JSON.stringify(ev).slice(0, 60000),
+    }).onConflictDoNothing().returning();
+    const eventRow = row ?? (await db.select().from(schema.ifoodEvents).where(eq(schema.ifoodEvents.eventId, eventId)))[0];
+    if (!eventRow) continue;
+    stored++;
+    if (eventRow.processedAt) { processed++; continue; }
+    try {
+      await processIfoodEvent(db, eventRow);
+      await db.update(schema.ifoodEvents).set({ processedAt: new Date(), attempts: eventRow.attempts + 1, lastError: "", updatedAt: new Date() }).where(eq(schema.ifoodEvents.id, eventRow.id));
+      processed++;
+    } catch (e) {
+      const msg = String((e as Error)?.message ?? e).slice(0, 300);
+      errors.push(msg);
+      await db.update(schema.ifoodEvents).set({ attempts: eventRow.attempts + 1, lastError: msg, updatedAt: new Date() }).where(eq(schema.ifoodEvents.id, eventRow.id));
+      if (storeId) await db.update(schema.stores).set({ ifoodLastError: msg }).where(eq(schema.stores.id, storeId)).catch(() => undefined);
+    }
+  }
+  return { stored, processed, errors };
+}
+/** Polling de 30s por loja conectada + acknowledgment de tudo que gravou. */
+export async function pollIfoodOnce(db: Db): Promise<{ stores: number; events: number; processed: number }> {
+  const cfg = ifoodPlatformConfig();
+  if (!cfg.configured || !cfg.pollingEnabled) return { stores: 0, events: 0, processed: 0 };
+  const stores = (await db.select().from(schema.stores)).filter((s) => ifoodConnected(s) && s.ifoodStatus === "conectado");
+  let events = 0; let processed = 0;
+  for (const store of stores) {
+    try {
+      const data = await ifoodApi(db, store, "/events/v1.0/events:polling", {
+        headers: { "x-polling-merchants": store.ifoodMerchantId },
+      });
+      const list = Array.isArray(data) ? data : (data?.events ?? []);
+      const safeList = Array.isArray(list) ? list : [];
+      events += safeList.length;
+      const result = await ingestIfoodEvents(db, safeList, "polling", store.id);
+      processed += result.processed;
+      // Acknowledgment de todos os eventos recebidos/gravados (mesmo os que
+      // falharam ao processar ficam gravados aqui e são retentados pela
+      // fila local; sem ack o iFood reentrega sem parar).
+      const ids = safeList.map((ev: any) => String(ev?.id ?? ev?.eventId ?? "")).filter(Boolean);
+      if (ids.length) {
+        await ifoodApi(db, store, "/events/v1.0/events/acknowledgment", { method: "POST", body: ids.map((id: string) => ({ id })) });
+        for (const id of ids) {
+          await db.update(schema.ifoodEvents).set({ acknowledgedAt: new Date(), updatedAt: new Date() }).where(eq(schema.ifoodEvents.eventId, id));
+        }
+      }
+      await db.update(schema.stores).set({ ifoodLastEventAt: new Date(), ifoodLastError: result.errors[0] ?? "" }).where(eq(schema.stores.id, store.id));
+    } catch (e) {
+      await db.update(schema.stores).set({ ifoodLastError: String((e as Error)?.message ?? e).slice(0, 300) }).where(eq(schema.stores.id, store.id)).catch(() => undefined);
+    }
+  }
+  await processIfoodOutbox(db).catch(() => undefined);
+  return { stores: stores.length, events, processed };
+}
+/** Painel mudou status de pedido iFood -> sincroniza de volta (fila). */
+export async function syncIfoodPanelStatus(db: Db, order: typeof schema.orders.$inferSelect, status: string, refusalReason = "") {
+  if (order.source !== "ifood" || !(order.externalOrderId ?? "").trim()) return;
+  const store = await requireStore(db, order.storeId);
+  if (!ifoodConnected(store)) return;
+  if (status === "preparando") await enqueueIfoodSync(db, store.id, order, "confirm");
+  else if (status === "pronto") await enqueueIfoodSync(db, store.id, order, "readyToPickup");
+  else if (status === "saiu") {
+    await enqueueIfoodSync(db, store.id, order, "readyToPickup");
+    await enqueueIfoodSync(db, store.id, order, "dispatch");
+  } else if (status === "cancelado" || status === "recusado") {
+    // Cancelar no iFood exige motivo válido da API: busca os motivos e usa
+    // o primeiro compatível; sem motivo, não inventa cancelamento lá.
+    try {
+      const reasons = await ifoodApi(db, store, `/order/v1.0/orders/${encodeURIComponent(order.externalOrderId)}/cancellationReasons`);
+      const list = Array.isArray(reasons) ? reasons : (reasons?.reasons ?? []);
+      const first = Array.isArray(list) ? list[0] : null;
+      const code = String(first?.code ?? first?.cancellationCode ?? first?.id ?? "");
+      if (code) {
+        await enqueueIfoodSync(db, store.id, order, "requestCancellation", {
+          reason: refusalReason || String(first?.description ?? "Cancelado pela loja"),
+          cancellationCode: code,
+        });
+      } else {
+        await db.update(schema.stores).set({ ifoodLastError: "Pedido cancelado no painel, mas o iFood não devolveu motivo de cancelamento — cancele também no Portal do Parceiro." }).where(eq(schema.stores.id, store.id));
+      }
+    } catch (e) {
+      await db.update(schema.stores).set({ ifoodLastError: `Cancelamento no iFood não sincronizou: ${String((e as Error)?.message ?? e)}`.slice(0, 300) }).where(eq(schema.stores.id, store.id)).catch(() => undefined);
+    }
+  }
+  await processIfoodOutbox(db, 5).catch(() => undefined);
+}
+export function ifoodStatusOut(store: typeof schema.stores.$inferSelect) {
+  const cfg = ifoodPlatformConfig();
+  const connected = ifoodConnected(store);
+  return {
+    platformConfigured: cfg.configured,
+    connected,
+    status: connected ? "conectado" as const : (store.ifoodStatus ?? "desconectado"),
+    merchantId: store.ifoodMerchantId ?? "",
+    merchantName: store.ifoodMerchantName ?? "",
+    connectedAt: store.ifoodConnectedAt ? store.ifoodConnectedAt.toISOString() : null,
+    lastEventAt: store.ifoodLastEventAt ? store.ifoodLastEventAt.toISOString() : null,
+    lastError: store.ifoodLastError ?? "",
+    webhookUrl: cfg.webhookUrl,
+    pollingEnabled: cfg.pollingEnabled,
+  };
+}
+
+
 const ActionsInternal = {
 
   ownerLogin: defineAction({
@@ -4706,6 +5200,8 @@ const ActionsInternal = {
           paidAt: o.paidAt ? o.paidAt.toISOString() : null,
           refusalReason: o.refusalReason ?? "",
           source: (o.source ?? "online") as "online" | "balcao" | "mesa" | "telefone" | "ifood",
+          externalDisplayId: o.externalDisplayId ?? "",
+          externalStatus: o.externalStatus ?? "",
           tableId: o.tableId ?? null,
           discountCents: o.discountCents ?? 0,
           couponCode: o.couponCode ?? "",
@@ -4789,6 +5285,11 @@ const ActionsInternal = {
       let whatsappNotice = "";
       if (order.status === "novo" && args.status === "preparando") whatsappNotice = await notifyCustomerWhatsApp(db, order.id, "aceito");
       if (args.status === "saiu" && order.status !== "saiu") whatsappNotice = await notifyCustomerWhatsApp(db, order.id, "saiu");
+      // Pedido iFood: pronto/despachado/cancelado no painel sincroniza de
+      // volta (fila com retentativa; falha nao trava o painel).
+      if (order.source === "ifood" && order.status !== args.status) {
+        await syncIfoodPanelStatus(db, order, args.status, args.refusalReason).catch(() => undefined);
+      }
       ctx.invalidateQueries();
       return { ok: true, whatsappNotice };
     },
@@ -7650,18 +8151,187 @@ const ActionsInternal = {
   }),
 
   saveIfoodConfig: defineAction({
-    description: "Salva as configurações de integração com o iFood da loja (merchant ID e preferências). Não conecta de verdade sem credenciais de parceiro.",
-    request: z.object({ storeId: z.number().int().positive(), merchantId: z.string().trim().max(120).default(""), autoAccept: z.boolean().default(false), syncMenu: z.boolean().default(false), status: z.enum(["desconectado","aguardando","conectado"]).default("desconectado") }),
+    description: "Salva preferências da integração iFood (sincronizar cardápio depois da homologação do módulo Catalog). Conectar de verdade é pelo código do Portal do Parceiro (startIfoodConnect/completeIfoodConnect); merchant/status não são mais digitados na mão para não fingir conexão.",
+    request: z.object({ storeId: z.number().int().positive(), merchantId: z.string().trim().max(120).default(""), autoAccept: z.boolean().default(true), syncMenu: z.boolean().default(false), status: z.enum(["desconectado","aguardando","conectado"]).default("desconectado") }),
     response: z.object({ ok: z.literal(true) }),
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
-      await requireStore(db, args.storeId);
-      if (args.status === "conectado" && !args.merchantId.trim()) throw new Error("Para marcar como conectado, informe o Merchant ID e tenha as credenciais da API do iFood (conta parceiro). Sem credenciais, a integração permanece desconectada.");
-      const finalStatus = args.merchantId.trim() ? args.status : "desconectado";
-      await db.update(schema.stores).set({ ifoodMerchantId: args.merchantId.trim(), ifoodAutoAccept: args.autoAccept, ifoodSyncMenu: args.syncMenu, ifoodStatus: finalStatus }).where(eq(schema.stores.id, args.storeId));
+      const store = await requireStore(db, args.storeId);
+      // Pedido iFood chega ja aceito (regra do Eduardo): autoAccept fica
+      // sempre ligado; merchant/status so mudam pela autorizacao real.
+      await db.update(schema.stores).set({ ifoodAutoAccept: true, ifoodSyncMenu: args.syncMenu }).where(eq(schema.stores.id, args.storeId));
+      void store;
       ctx.invalidateQueries(); return { ok: true };
     },
   }),
+  getIfoodStatus: defineAction({
+    description: "Estado real da integração iFood da loja: plataforma liberada ou faltando credencial do aplicativo PDV, loja autorizada/conectada, merchant, último evento/erro e URL do webhook. Token nunca volta para a tela.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({
+      platformConfigured: z.boolean(), connected: z.boolean(),
+      status: z.enum(["desconectado", "aguardando", "conectado"]),
+      merchantId: z.string(), merchantName: z.string(),
+      connectedAt: z.string().nullable(), lastEventAt: z.string().nullable(),
+      lastError: z.string(), webhookUrl: z.string(), pollingEnabled: z.boolean(),
+    }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      return ifoodStatusOut(store);
+    },
+  }),
+
+  startIfoodConnect: defineAction({
+    description: "Começa a conexão iFood da loja (app distribuído): gera o código de vínculo (userCode, vale 10 min) para o lojista aprovar no Portal do Parceiro. Sem credencial da plataforma no servidor, explica o que falta e não conecta nada.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ userCode: z.string(), verificationUrl: z.string(), verificationUrlComplete: z.string(), expiresIn: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const cfg = ifoodPlatformConfig();
+      if (!cfg.configured) throw new Error("O iFood ainda não foi liberado na plataforma: falta o dono do MaiaFood cadastrar o aplicativo PDV no Portal do Desenvolvedor iFood (conta profissional CNPJ, módulos Order + Events), passar a homologação e guardar IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET nas variáveis do servidor. Nada foi conectado.");
+      const data = await ifoodFetch("/authentication/v1.0/oauth/userCode", {
+        method: "POST", form: { clientId: cfg.clientId },
+      });
+      const userCode = String(data?.userCode ?? "");
+      const verifier = String(data?.authorizationCodeVerifier ?? "");
+      if (!userCode || !verifier) throw new Error("O iFood não devolveu o código de vínculo. Tente de novo em alguns minutos.");
+      const expiresIn = Math.max(60, Number(data?.expiresIn ?? 600) || 600);
+      await db.update(schema.stores).set({
+        ifoodAuthVerifier: verifier,
+        ifoodAuthVerifierExpiresAt: new Date(Date.now() + expiresIn * 1000),
+        ifoodStatus: ifoodConnected(store) ? "conectado" : "aguardando",
+        ifoodLastError: "",
+      }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return {
+        userCode,
+        verificationUrl: String(data?.verificationUrl ?? "https://portal.ifood.com.br/apps/code"),
+        verificationUrlComplete: String(data?.verificationUrlComplete ?? data?.verificationUrl ?? "https://portal.ifood.com.br/apps/code"),
+        expiresIn,
+      };
+    },
+  }),
+
+  completeIfoodConnect: defineAction({
+    description: "Termina a conexão iFood: troca o authorizationCode que o lojista recebeu no Portal do Parceiro pelos tokens da loja dele, confere qual merchant foi autorizado e só então marca conectado. Pedidos passam a chegar já aceitos no painel.",
+    request: z.object({
+      storeId: z.number().int().positive(),
+      authorizationCode: z.string().trim().min(3).max(300),
+      merchantId: z.string().trim().max(120).default(""),
+    }),
+    response: z.object({ connected: z.boolean(), merchantId: z.string(), merchantName: z.string(), merchants: z.array(z.object({ id: z.string(), name: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const cfg = ifoodPlatformConfig();
+      if (!cfg.configured) throw new Error("O iFood ainda não foi liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET no servidor. Nada foi conectado.");
+      const verifier = (store.ifoodAuthVerifier ?? "").trim();
+      if (!verifier || !store.ifoodAuthVerifierExpiresAt || store.ifoodAuthVerifierExpiresAt.getTime() <= Date.now()) {
+        throw new Error("Código de vínculo vencido. Toque em Conectar meu iFood de novo, aprove no Portal do Parceiro e cole o código novo (vale poucos minutos).");
+      }
+      const tok = parseIfoodTokens(await ifoodFetch("/authentication/v1.0/oauth/token", {
+        form: {
+          grantType: "authorization_code", clientId: cfg.clientId, clientSecret: cfg.clientSecret,
+          authorizationCode: args.authorizationCode, authorizationCodeVerifier: verifier,
+        },
+      }));
+      if (!tok.refreshToken) throw new Error("O iFood não devolveu o refresh token da loja. Gere um código novo e tente de novo.");
+      const merchants = await ifoodListMerchants(db, store, tok.accessToken);
+      if (merchants.length === 0) throw new Error("Autorização recebida, mas nenhuma loja iFood apareceu para este acesso. Confira se aprovou com a conta da loja certa no Portal do Parceiro.");
+      const chosen = merchants.find((m) => m.id === args.merchantId.trim())
+        ?? merchants.find((m) => m.id === (store.ifoodMerchantId ?? ""))
+        ?? (merchants.length === 1 ? merchants[0]! : null);
+      if (!chosen) {
+        // Mais de uma loja autorizada: guarda os tokens e pede a escolha,
+        // sem marcar conectado na loja errada.
+        await saveIfoodTokens(db, store.id, tok);
+        await db.update(schema.stores).set({ ifoodStatus: "aguardando", ifoodAuthVerifier: "", ifoodAuthVerifierExpiresAt: null }).where(eq(schema.stores.id, store.id));
+        ctx.invalidateQueries();
+        return { connected: false, merchantId: "", merchantName: "", merchants };
+      }
+      const [other] = await db.select({ id: schema.stores.id, name: schema.stores.name }).from(schema.stores)
+        .where(eq(schema.stores.ifoodMerchantId, chosen.id));
+      if (other && other.id !== store.id) throw new Error(`Esta loja do iFood já está conectada em outra loja do MaiaFood (${other.name}). Desconecte lá primeiro para não misturar os pedidos.`);
+      await saveIfoodTokens(db, store.id, tok);
+      await db.update(schema.stores).set({
+        ifoodMerchantId: chosen.id, ifoodMerchantName: chosen.name,
+        ifoodStatus: "conectado", ifoodAutoAccept: true,
+        ifoodConnectedAt: new Date(), ifoodAuthVerifier: "", ifoodAuthVerifierExpiresAt: null,
+        ifoodLastError: "",
+      }).where(eq(schema.stores.id, store.id));
+      await auditLog(db, "ifood_conectado", `Loja ${store.id} conectou o iFood (merchant ${chosen.id}).`);
+      ctx.invalidateQueries();
+      return { connected: true, merchantId: chosen.id, merchantName: chosen.name, merchants };
+    },
+  }),
+
+  chooseIfoodMerchant: defineAction({
+    description: "Escolhe qual loja do iFood fica ligada nesta loja do MaiaFood, quando a autorização trouxe mais de uma. Só marca conectado depois da escolha conferida na API.",
+    request: z.object({ storeId: z.number().int().positive(), merchantId: z.string().trim().min(1).max(120) }),
+    response: z.object({ connected: z.boolean(), merchantId: z.string(), merchantName: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if (!(store.ifoodRefreshToken ?? "").trim()) throw new Error("Conecte o iFood primeiro (código do Portal do Parceiro).");
+      const merchants = await ifoodListMerchants(db, store);
+      const chosen = merchants.find((m) => m.id === args.merchantId.trim());
+      if (!chosen) throw new Error("Esta loja do iFood não está entre as autorizadas para o MaiaFood.");
+      const [other] = await db.select({ id: schema.stores.id, name: schema.stores.name }).from(schema.stores)
+        .where(eq(schema.stores.ifoodMerchantId, chosen.id));
+      if (other && other.id !== store.id) throw new Error(`Esta loja do iFood já está conectada em outra loja do MaiaFood (${other.name}).`);
+      await db.update(schema.stores).set({
+        ifoodMerchantId: chosen.id, ifoodMerchantName: chosen.name,
+        ifoodStatus: "conectado", ifoodAutoAccept: true, ifoodConnectedAt: new Date(), ifoodLastError: "",
+      }).where(eq(schema.stores.id, store.id));
+      ctx.invalidateQueries();
+      return { connected: true, merchantId: chosen.id, merchantName: chosen.name };
+    },
+  }),
+
+  disconnectIfood: defineAction({
+    description: "Desconecta o iFood desta loja no MaiaFood (apaga tokens e vínculo). Para revogar de vez, o lojista também remove o acesso do MaiaFood no Portal do Parceiro.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      await db.update(schema.stores).set({
+        ifoodMerchantId: "", ifoodMerchantName: "", ifoodStatus: "desconectado",
+        ifoodAccessToken: "", ifoodRefreshToken: "", ifoodTokenExpiresAt: null,
+        ifoodConnectedAt: null, ifoodAuthVerifier: "", ifoodAuthVerifierExpiresAt: null,
+        ifoodLastError: "iFood desconectado pelo lojista. Pedidos novos não chegam mais no painel.",
+      }).where(eq(schema.stores.id, args.storeId));
+      ctx.invalidateQueries();
+      return { ok: true };
+    },
+  }),
+
+  syncIfoodNow: defineAction({
+    description: "Busca agora os eventos/pedidos do iFood desta loja (polling manual, além do automático de 30s) e processa a fila de sincronização. Sem conexão, explica o que falta.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ events: z.number(), processed: z.number(), lastError: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if (!ifoodPlatformConfig().configured) throw new Error("O iFood ainda não foi liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET no servidor.");
+      if (!ifoodConnected(store)) throw new Error("Loja ainda não autorizou o MaiaFood no iFood. Conecte em Integrações / iFood primeiro.");
+      const data = await ifoodApi(db, store, "/events/v1.0/events:polling", { headers: { "x-polling-merchants": store.ifoodMerchantId } });
+      const list = Array.isArray(data) ? data : (data?.events ?? []);
+      const safeList = Array.isArray(list) ? list : [];
+      const result = await ingestIfoodEvents(db, safeList, "polling", store.id);
+      const ids = safeList.map((ev: any) => String(ev?.id ?? ev?.eventId ?? "")).filter(Boolean);
+      if (ids.length) {
+        await ifoodApi(db, store, "/events/v1.0/events/acknowledgment", { method: "POST", body: ids.map((id: string) => ({ id })) });
+        for (const id of ids) await db.update(schema.ifoodEvents).set({ acknowledgedAt: new Date(), updatedAt: new Date() }).where(eq(schema.ifoodEvents.eventId, id));
+      }
+      await processIfoodOutbox(db).catch(() => undefined);
+      const [fresh] = await db.select().from(schema.stores).where(eq(schema.stores.id, store.id));
+      ctx.invalidateQueries();
+      return { events: safeList.length, processed: result.processed, lastError: fresh?.ifoodLastError ?? result.errors[0] ?? "" };
+    },
+  }),
+
 
   getOwnerOverview: defineAction({
     description: "Visão geral do dono do Maia Food: MRR, lojas por status, vendas de hoje, faturamento do mês e plano por faixa de cada loja. Só com a sessão do dono.",
@@ -10244,7 +10914,9 @@ export const ACTION_POLICIES: Record<string, ActionPolicy> = {
   deleteBroadcast: staff("marketing"), getMarketing: staff("marketing"),
   saveMarketingSettings: staff("marketing"), trackAbandonedCart: pub,
   setAbandonedCartStatus: staff("marketing"), drawRaffle: staff("marketing"),
-  saveIfoodConfig: own, getOwnerOverview: plat,
+  saveIfoodConfig: own, getIfoodStatus: own, startIfoodConnect: own,
+  completeIfoodConnect: own, chooseIfoodMerchant: own, disconnectIfood: own,
+  syncIfoodNow: own, getOwnerOverview: plat,
   setStoreChannels: staff("configuracoes", "pedidos"),
   saveStoreFlags: staff("configuracoes", "marketing"),
   searchCustomers: staff("pdv", "pedidos", "caixa"),
@@ -10408,7 +11080,7 @@ function sanitizeStoreForActor(store: any, actor: Actor): any {
     subscriptionStatus: store.billingBlocked ? "bloqueada" : "ativa",
     pixKey: actor.staff?.storeId === store.id ? "" : store.pixKey,
     autoPrint: false, printerName: "",
-    ifoodMerchantId: "", ifoodStatus: "desconectado", ifoodSyncMenu: false,
+    ifoodMerchantId: "", ifoodMerchantName: "", ifoodConnected: false, ifoodStatus: "desconectado", ifoodSyncMenu: false,
     approvalReason: "", aiHandoffRules: "",
     pendingOrders: 0, monthSalesCents: 0, monthOrdersCount: 0,
     todaySalesCents: 0, todayOrdersCount: 0,

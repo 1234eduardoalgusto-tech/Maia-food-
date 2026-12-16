@@ -5666,7 +5666,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <h3 className="font-display text-lg font-black">Pedido #{order.id}</h3>
           <span className="flex flex-wrap gap-1.5">
             <span className="rounded-full bg-[var(--accent)]/15 px-2.5 py-1 text-xs font-bold text-[var(--accent)]">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType === "express" ? "EXPRESS" : "MESA"}</span>
-            {order.source === "ifood" && <span className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white">iFood</span>}
+            {order.source === "ifood" && <span className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white">iFood{order.externalDisplayId ? ` #${order.externalDisplayId}` : ""} · já aceito</span>}
             <span className="rounded-full bg-[var(--surface-alt)] px-3 py-1 text-sm font-bold">{meta.label}</span>
             {store.optionalFeatures.lateOrderAlert && isLate(order) && <span className="rounded-full bg-red-600 px-2.5 py-1 text-xs font-bold text-white">Atrasado</span>}
             {order.pickupCode && <span className="rounded-full bg-[var(--ink)] px-2.5 py-1 text-xs font-bold text-[var(--on-ink)]">Senha {order.pickupCode}</span>}
@@ -10392,23 +10392,151 @@ function DisparosTab({ storeId, store }: { storeId: number; store: Store }) {
 
 function IntegracoesTab({ store }: { store: Store }) {
   const qc = useQueryClient();
-  const [merchantId, setMerchantId] = useState(store.ifoodMerchantId);
-  const [autoAccept, setAutoAccept] = useState(store.ifoodAutoAccept);
   const [syncMenu, setSyncMenu] = useState(store.ifoodSyncMenu);
-  const [status, setStatus] = useState(store.ifoodStatus);
-  const [saved, setSaved] = useState(false); const [err, setErr] = useState("");
-  const save = useMutation({ mutationFn: async () => api.saveIfoodConfig({ storeId: store.id, merchantId: merchantId.trim(), autoAccept, syncMenu, status }), onSuccess: () => { setSaved(true); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); }, onError: (e) => setErr(e instanceof Error ? e.message : "Erro ao salvar.") });
-  const badge = store.ifoodStatus === "conectado" ? "bg-emerald-100 text-emerald-800" : store.ifoodStatus === "aguardando" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800";
-  return (<section className="mt-5 max-w-2xl"><div className="rounded-2xl border-2 border-red-200 bg-red-50 p-5 dark:border-red-900 dark:bg-red-950"><div className="flex flex-wrap items-center gap-2"><h3 className="font-display text-xl font-black flex items-center gap-2"><Link2 size={20} /> Integração com iFood</h3><span className={`rounded-full px-3 py-1 text-sm font-bold ${badge}`}>{store.ifoodStatus === "conectado" ? "Configurado (aguardando validação iFood)" : store.ifoodStatus === "aguardando" ? "Aguardando credenciais" : "Não conectado"}</span></div>
-  <p className="mt-2 text-sm leading-relaxed">A conexão real com o iFood depende da <strong>conta de parceiro do iFood</strong> e das <strong>credenciais da API (Client ID / Client Secret)</strong> da sua loja no Portal do Parceiro iFood. Sem essas credenciais, nenhuma integração real fica ativa — esta tela guarda as configurações da loja e deixa tudo pronto para conectar. Não inventamos credenciais nem marcamos a integração como ativa sem elas.</p></div>
-  <form className="mt-4 space-y-3" onSubmit={(e) => { e.preventDefault(); setSaved(false); setErr(""); save.mutate(); }}>
-  <div><label htmlFor="if-merchant" className={labelCls}>ID da loja no iFood (Merchant ID)</label><input id="if-merchant" {...FIELDS.saveIfoodConfig.merchantId} className={inputCls} value={merchantId} onChange={(e) => setMerchantId(e.target.value)} placeholder="Ex.: 00000000-0000-0000-0000-000000000000" /><p className="mt-1 text-xs text-[var(--dim)]">Você encontra no Portal do Parceiro iFood, na área de integrações da sua loja.</p></div>
-  <div><label htmlFor="if-status" className={labelCls}>Status desejado</label><select id="if-status" className={inputCls} value={status} onChange={(e) => setStatus(e.target.value as typeof status)}><option value="desconectado">Desconectado</option><option value="aguardando">Aguardando credenciais / validação</option><option value="conectado">Configurado — aguardando validação do iFood</option></select>{!merchantId.trim() && <p className="mt-1 text-xs font-semibold text-amber-600">Sem Merchant ID, o status volta para “Não conectado” ao salvar.</p>}</div>
-  <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"><input type="checkbox" checked={autoAccept} onChange={(e) => setAutoAccept(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Aceitar pedidos do iFood automaticamente (quando a conexão estiver ativa)</span></label>
-  <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3"><input type="checkbox" checked={syncMenu} onChange={(e) => setSyncMenu(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" /><span className="font-semibold">Sincronizar cardápio do Maia Food com o iFood (quando ativo)</span></label>
-  <div className="rounded-xl bg-[var(--surface-alt)] p-4 text-sm"><p className="font-bold">Como os pedidos do iFood entram hoje</p><p className="mt-1 text-[var(--dim)]">Enquanto a API não está conectada, lance o pedido que chegou no app do iFood pelo <strong>PDV → origem “iFood”</strong>. Ele aparece em Pedidos com a etiqueta iFood, entra no caixa e nos relatórios junto com os demais canais.</p></div>
-  {err && <p role="alert" className="text-sm font-semibold text-red-600">{err}</p>}{saved && <p role="status" className="text-sm font-semibold text-emerald-600">Configurações do iFood salvas.</p>}
-  <button type="submit" disabled={save.isPending} className={`${btnPrimary} w-full py-3`}>{save.isPending ? "Salvando…" : "Salvar integração iFood"}</button></form></section>);
+  const [authCode, setAuthCode] = useState("");
+  const [link, setLink] = useState<{ userCode: string; verificationUrlComplete: string; expiresIn: number } | null>(null);
+  const [merchants, setMerchants] = useState<{ id: string; name: string }[]>([]);
+  const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
+  const statusQ = useQuery({ queryKey: ["ifood-status", store.id], queryFn: () => api.getIfoodStatus({ storeId: store.id }) });
+  const st = statusQ.data;
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["stores"] });
+    qc.invalidateQueries({ queryKey: ["menu", store.id] });
+    qc.invalidateQueries({ queryKey: ["ifood-status", store.id] });
+  };
+  const fail = (e: unknown) => setErr(e instanceof Error ? e.message : "Erro. Tente de novo.");
+  const start = useMutation({
+    mutationFn: () => api.startIfoodConnect({ storeId: store.id }),
+    onSuccess: (r) => { setLink(r); setMsg("Código gerado. Agora aprove no Portal do Parceiro do iFood (passo 2) — ele vale poucos minutos."); setErr(""); refresh(); },
+    onError: fail,
+  });
+  const complete = useMutation({
+    mutationFn: () => api.completeIfoodConnect({ storeId: store.id, authorizationCode: authCode.trim(), merchantId: "" }),
+    onSuccess: (r) => {
+      setErr("");
+      if (r.connected) { setMsg(`iFood conectado${r.merchantName ? `: ${r.merchantName}` : ""}. Os pedidos do iFood agora chegam aqui em Pedidos, já aceitos (Em preparação).`); setLink(null); setAuthCode(""); setMerchants([]); }
+      else { setMerchants(r.merchants); setMsg("Você autorizou mais de uma loja no iFood. Escolha abaixo qual é a loja deste painel."); }
+      refresh();
+    },
+    onError: fail,
+  });
+  const choose = useMutation({
+    mutationFn: (merchantId: string) => api.chooseIfoodMerchant({ storeId: store.id, merchantId }),
+    onSuccess: (r) => { setMsg(`iFood conectado: ${r.merchantName || r.merchantId}. Pedidos chegam em Pedidos, já aceitos.`); setMerchants([]); setErr(""); refresh(); },
+    onError: fail,
+  });
+  const disconnect = useMutation({
+    mutationFn: () => api.disconnectIfood({ storeId: store.id }),
+    onSuccess: () => { setMsg("iFood desconectado desta loja. Pedidos novos do iFood não chegam mais no painel. Para revogar de vez, remova também o acesso do MaiaFood no Portal do Parceiro."); setErr(""); setLink(null); refresh(); },
+    onError: fail,
+  });
+  const syncNow = useMutation({
+    mutationFn: () => api.syncIfoodNow({ storeId: store.id }),
+    onSuccess: (r) => { setMsg(r.events > 0 ? `Busquei no iFood: ${r.events} evento(s), ${r.processed} processado(s). Confira em Pedidos.` : "Busquei no iFood agora: nenhum pedido novo. A busca automática roda a cada 30 segundos."); setErr(r.lastError || ""); refresh(); qc.invalidateQueries({ queryKey: ["orders", store.id] }); },
+    onError: fail,
+  });
+  const savePrefs = useMutation({
+    mutationFn: () => api.saveIfoodConfig({ storeId: store.id, merchantId: store.ifoodMerchantId, autoAccept: true, syncMenu, status: store.ifoodStatus }),
+    onSuccess: () => { setMsg("Preferências salvas."); setErr(""); refresh(); },
+    onError: fail,
+  });
+  const connected = st?.connected ?? store.ifoodConnected;
+  const badge = connected ? "bg-emerald-100 text-emerald-800" : st?.status === "aguardando" ? "bg-amber-100 text-amber-800" : "bg-red-100 text-red-800";
+  const badgeText = connected ? "Conectado — pedidos chegam já aceitos" : st?.status === "aguardando" ? "Aguardando sua autorização no iFood" : "Não conectado";
+  return (
+    <section className="mt-5 max-w-2xl">
+      <div className="rounded-2xl border-2 border-red-200 bg-red-50 p-5 dark:border-red-900 dark:bg-red-950">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="font-display text-xl font-black flex items-center gap-2"><Link2 size={20} /> Integração com iFood</h3>
+          <span className={`rounded-full px-3 py-1 text-sm font-bold ${badge}`}>{badgeText}</span>
+        </div>
+        <p className="mt-2 text-sm leading-relaxed">Com o iFood conectado, <strong>o pedido do iFood cai direto aqui em Pedidos, já aceito (Em preparação)</strong>, com a etiqueta vermelha iFood — sem você precisar aceitar. Pronto, despachado e cancelado aqui também avisam o iFood.</p>
+        {connected && (
+          <p className="mt-2 text-sm">Loja ligada: <strong>{st?.merchantName || store.ifoodMerchantName || "sua loja no iFood"}</strong>
+            {st?.lastEventAt && <> · último sinal do iFood: {new Date(st.lastEventAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</>}
+          </p>
+        )}
+        {st && !st.platformConfigured && (
+          <div className="mt-3 rounded-xl bg-amber-100 p-4 text-sm text-amber-900">
+            <p className="font-bold">Ainda falta liberar o MaiaFood no iFood (lado da plataforma).</p>
+            <p className="mt-1">O dono do MaiaFood precisa cadastrar o aplicativo no Portal do Desenvolvedor iFood com conta profissional CNPJ (categoria PDV, módulos Order + Events), passar a homologação do iFood e guardar as credenciais no servidor. <strong>Enquanto isso, o botão abaixo não conecta de verdade</strong> — e a gente não finge que conectou. Quando liberar, você conecta a sua loja aqui em 3 passos, sem token e sem senha.</p>
+          </div>
+        )}
+        {st?.lastError && <p className="mt-3 rounded-xl bg-white/70 p-3 text-sm font-semibold text-red-700">Último aviso: {st.lastError}</p>}
+      </div>
+
+      {!connected && (
+        <div className="mt-4 space-y-3 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+          <p className="font-display text-lg font-black">Conectar minha loja do iFood</p>
+          <ol className="list-decimal space-y-1 pl-5 text-sm leading-relaxed">
+            <li>Toque em <strong>Conectar meu iFood</strong> aqui embaixo — aparece um código.</li>
+            <li>Abra o link do Portal do Parceiro, entre com a conta <strong>da sua loja</strong> e aprove o MaiaFood.</li>
+            <li>O iFood te mostra um código de autorização: cole ele aqui e toque em <strong>Confirmar conexão</strong>.</li>
+          </ol>
+          <p className="text-sm text-[var(--dim)]">Nunca cole senha nem token aqui — só o código de autorização que o iFood mostrar. Ele vale poucos minutos.</p>
+          <button type="button" disabled={start.isPending} onClick={() => { setMsg(""); setErr(""); start.mutate(); }} className={`${btnPrimary} w-full py-3`}>
+            {start.isPending ? "Gerando código…" : "Conectar meu iFood"}
+          </button>
+          {link && (
+            <div className="rounded-xl bg-[var(--surface-alt)] p-4 text-sm">
+              <p>Código de vínculo: <strong className="text-lg tracking-widest">{link.userCode}</strong></p>
+              <a href={link.verificationUrlComplete} target="_blank" rel="noreferrer" className="mt-2 inline-block font-bold text-[var(--accent)] underline">Abrir o Portal do Parceiro do iFood para aprovar</a>
+              <p className="mt-1 text-[var(--dim)]">Depois de aprovar, copie o código de autorização que aparecer lá e cole abaixo.</p>
+            </div>
+          )}
+          <div>
+            <label htmlFor="if-auth-code" className={labelCls}>Código de autorização do iFood</label>
+            <input id="if-auth-code" className={inputCls} value={authCode} onChange={(e) => setAuthCode(e.target.value)} placeholder="Cole aqui o código que o iFood mostrou" autoComplete="off" />
+          </div>
+          <button type="button" disabled={complete.isPending || authCode.trim().length < 3} onClick={() => { setMsg(""); setErr(""); complete.mutate(); }} className={`${btnPrimary} w-full py-3`}>
+            {complete.isPending ? "Confirmando…" : "Confirmar conexão"}
+          </button>
+          {merchants.length > 0 && (
+            <div className="space-y-2">
+              <p className="font-bold">Qual loja do iFood é esta?</p>
+              {merchants.map((m) => (
+                <button key={m.id} type="button" disabled={choose.isPending} onClick={() => choose.mutate(m.id)} className="block w-full rounded-xl border border-[var(--border)] px-4 py-3 text-left font-semibold">
+                  {m.name || m.id}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {connected && (
+        <div className="mt-4 space-y-3">
+          <button type="button" disabled={syncNow.isPending} onClick={() => { setMsg(""); setErr(""); syncNow.mutate(); }} className={`${btnPrimary} w-full py-3`}>
+            {syncNow.isPending ? "Buscando…" : "Buscar pedidos do iFood agora"}
+          </button>
+          <p className="text-sm text-[var(--dim)]">A busca automática já roda a cada 30 segundos. Este botão é só para conferir na hora.</p>
+          <button type="button" disabled={disconnect.isPending} onClick={() => { if (window.confirm("Desconectar o iFood desta loja? Pedidos novos do iFood param de chegar no painel.")) disconnect.mutate(); }} className="w-full rounded-xl border border-red-300 px-4 py-3 font-bold text-red-700">
+            Desconectar iFood
+          </button>
+        </div>
+      )}
+
+      <div className="mt-4 space-y-3">
+        <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+          <input type="checkbox" checked disabled className="h-5 w-5 accent-[var(--accent)]" />
+          <span className="font-semibold">Pedido do iFood chega já aceito (Em preparação) — sempre ligado</span>
+        </label>
+        <label className="flex cursor-pointer items-center gap-3 rounded-xl border border-[var(--border)] bg-[var(--surface)] px-4 py-3">
+          <input type="checkbox" checked={syncMenu} onChange={(e) => setSyncMenu(e.target.checked)} className="h-5 w-5 accent-[var(--accent)]" />
+          <span className="font-semibold">Sincronizar cardápio com o iFood (libera depois da homologação do módulo de cardápio)</span>
+        </label>
+        <button type="button" disabled={savePrefs.isPending} onClick={() => savePrefs.mutate()} className="w-full rounded-xl border border-[var(--border)] px-4 py-3 font-bold">
+          {savePrefs.isPending ? "Salvando…" : "Salvar preferências"}
+        </button>
+        <div className="rounded-xl bg-[var(--surface-alt)] p-4 text-sm">
+          <p className="font-bold">Enquanto não conecta</p>
+          <p className="mt-1 text-[var(--dim)]">Lance o pedido que chegou no app do iFood pelo <strong>PDV → origem “iFood”</strong>. Ele aparece em Pedidos com a etiqueta iFood e entra no caixa e nos relatórios.</p>
+        </div>
+      </div>
+      {err && <p role="alert" className="mt-3 text-sm font-semibold text-red-600">{err}</p>}
+      {msg && <p role="status" className="mt-3 text-sm font-semibold text-emerald-600">{msg}</p>}
+    </section>
+  );
 }
 
 

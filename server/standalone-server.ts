@@ -52,6 +52,13 @@
 //   SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/SMTP_FROM (opcional) — caixa de
 //   e-mail já existente para enviar o código do "Esqueci a Senha" sozinho.
 //   Sem SMTP, o pedido fica no Painel do dono para o suporte liberar.
+//   IFOOD_CLIENT_ID + IFOOD_CLIENT_SECRET — aplicativo PDV (distribuído)
+//   do MaiaFood no Portal do Desenvolvedor iFood (conta CNPJ, módulos
+//   Order + Events, após homologação). Cada lojista autoriza a própria
+//   loja no painel (código do Portal do Parceiro); pedidos chegam já
+//   aceitos via polling de 30s e webhook assinado em /webhooks/ifood
+//   (cadastrar essa URL no app). IFOOD_POLLING=0 desliga o polling.
+//   Sem as credenciais, nada é fingido como conectado.
 //   BACKUP_DIR (default $DATA_DIR/backups), BACKUP_INTERVAL_HOURS (24),
 //   BACKUP_RETENTION (14), BACKUP_ENABLED=0 desliga o automático. Backup é
 //   cópia consistente do SQLite (VACUUM INTO) + fotos, no mesmo volume, sem
@@ -66,7 +73,7 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { InferenceSchemaError } from "@hatch/space-sdk";
-import { Actions, paymentWebhookSecrets } from "./dist/actions.js";
+import { Actions, paymentWebhookSecrets, ifoodPlatformConfig, ingestIfoodEvents, pollIfoodOnce } from "./dist/actions.js";
 import * as schema from "./src/schema.ts";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -648,7 +655,7 @@ const server = Bun.serve({
     const path = decodeURIComponent(url.pathname);
 
     if (req.method === "GET" && path === "/healthz") {
-      return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY), paymentProvider: (process.env.PAYMENT_PROVIDER ?? "manual").toLowerCase(), mercadoPagoOAuthConfigured: Boolean((process.env.MERCADOPAGO_CLIENT_ID || process.env.MP_CLIENT_ID) && (process.env.MERCADOPAGO_CLIENT_SECRET || process.env.MP_CLIENT_SECRET)), backupEnabled: BACKUP_ENABLED, lastBackupAt: lastBackupAtCache, passwordResetEmailConfigured: Boolean(process.env.SMTP_HOST && (process.env.SMTP_FROM || process.env.SMTP_USER)) });
+      return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY), paymentProvider: (process.env.PAYMENT_PROVIDER ?? "manual").toLowerCase(), mercadoPagoOAuthConfigured: Boolean((process.env.MERCADOPAGO_CLIENT_ID || process.env.MP_CLIENT_ID) && (process.env.MERCADOPAGO_CLIENT_SECRET || process.env.MP_CLIENT_SECRET)), ifoodConfigured: ifoodPlatformConfig().configured, backupEnabled: BACKUP_ENABLED, lastBackupAt: lastBackupAtCache, passwordResetEmailConfigured: Boolean(process.env.SMTP_HOST && (process.env.SMTP_FROM || process.env.SMTP_USER)) });
     }
 
 
@@ -695,7 +702,7 @@ const server = Bun.serve({
       }
     }
 
-    if (restoringBackup && (path === "/actions" || path === "/webhooks/pagamento" || path === "/oauth/mercadopago/callback")) {
+    if (restoringBackup && (path === "/actions" || path === "/webhooks/pagamento" || path === "/webhooks/ifood" || path === "/oauth/mercadopago/callback")) {
       return Response.json({ error: "MaiaFood restaurando backup. Tente de novo em alguns segundos." }, { status: 503 });
     }
 
@@ -715,6 +722,30 @@ const server = Bun.serve({
       } catch {
         return new Response(null, { status: 302, headers: { location: "/?mercadopago=erro" } });
       }
+    }
+
+    if (path === "/webhooks/ifood") {
+      // Webhook de eventos do iFood: valida a assinatura ANTES de ler o
+      // corpo (HMAC-SHA256 do byte bruto com o clientSecret do app),
+      // responde 202 rápido e processa em seguida. Assinatura inválida =
+      // 401 (a homologação testa isso de propósito).
+      if (req.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405 });
+      const cfg = ifoodPlatformConfig();
+      if (!cfg.configured) return Response.json({ error: "iFood não configurado no servidor." }, { status: 503 });
+      const raw = Buffer.from(await req.arrayBuffer());
+      const signature = (req.headers.get("x-ifood-signature") ?? "").trim().toLowerCase();
+      const expected = createHmac("sha256", cfg.clientSecret).update(raw).digest("hex");
+      if (!signature || signature.length !== expected.length || !timingSafeEqual(Buffer.from(signature), Buffer.from(expected))) {
+        return Response.json({ error: "Assinatura inválida." }, { status: 401 });
+      }
+      let payload: any = null;
+      try { payload = JSON.parse(raw.toString("utf8")); } catch { return Response.json({ error: "Corpo inválido." }, { status: 400 }); }
+      const events = Array.isArray(payload) ? payload : (Array.isArray(payload?.events) ? payload.events : [payload]);
+      activeDataRequests++;
+      void ingestIfoodEvents(db, events, "webhook")
+        .catch((e: any) => console.error("[maia-food] webhook iFood:", e?.message ?? e))
+        .finally(() => { activeDataRequests--; });
+      return Response.json({ ok: true }, { status: 202 });
     }
 
     if (path === "/webhooks/pagamento") {
@@ -829,3 +860,16 @@ const server = Bun.serve({
 console.log(`[maia-food] listening on http://${HOST}:${PORT} (DATA_DIR=${DATA_DIR}, AI=${LLM_API_KEY ? "configurada" : "não configurada"}, backup=${BACKUP_ENABLED ? `automático a cada ${BACKUP_INTERVAL_HOURS}h` : "desligado"})`);
 void checkAutomaticBackup();
 setInterval(() => { void checkAutomaticBackup(); }, 60 * 60 * 1000);
+// iFood: polling de eventos a cada 30s (exigência da homologação) só roda
+// com credencial da plataforma e loja conectada; sem isso é no-op.
+let ifoodPolling = false;
+async function checkIfoodPolling() {
+  if (ifoodPolling || restoringBackup) return;
+  ifoodPolling = true;
+  activeDataRequests++;
+  try { await pollIfoodOnce(db); }
+  catch (e: any) { console.error("[maia-food] polling iFood:", e?.message ?? e); }
+  finally { activeDataRequests--; ifoodPolling = false; }
+}
+void checkIfoodPolling();
+setInterval(() => { void checkIfoodPolling(); }, 30 * 1000);
