@@ -52,7 +52,7 @@
 //   SMTP_HOST/SMTP_PORT/SMTP_USER/SMTP_PASS/SMTP_FROM (opcional) — caixa de
 //   e-mail já existente para enviar o código do "Esqueci a Senha" sozinho.
 //   Sem SMTP, o pedido fica no Painel do dono para o suporte liberar.
-//   IFOOD_CLIENT_ID + IFOOD_CLIENT_SECRET — aplicativo PDV (distribuído)
+//   IFOOD_CLIENT_ID + IFOOD_CLIENT_SECRET (ou ID_DO_CLIENTE_IFOOD + SEGREDO_DO_CLIENTE_IFOOD) — aplicativo PDV (distribuído)
 //   do MaiaFood no Portal do Desenvolvedor iFood (conta CNPJ, módulos
 //   Order + Events, após homologação). Cada lojista autoriza a própria
 //   loja no painel (código do Portal do Parceiro); pedidos chegam já

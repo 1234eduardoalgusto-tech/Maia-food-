@@ -17,7 +17,7 @@ import { createHmac } from "node:crypto";
 
 const BASE = (process.env.MAIA_URL ?? "http://localhost:4011").replace(/\/$/, "");
 const FAKE_PORT = Number(process.env.IFOOD_FAKE_PORT ?? 4010);
-const CLIENT_SECRET = process.env.IFOOD_CLIENT_SECRET ?? "teste-secret";
+const CLIENT_SECRET = process.env.IFOOD_CLIENT_SECRET ?? process.env.SEGREDO_DO_CLIENTE_IFOOD ?? "teste-secret";
 const stamp = Date.now().toString(36);
 const results = [];
 

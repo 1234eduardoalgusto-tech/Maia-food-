@@ -4060,7 +4060,8 @@ const cmvReportShape = z.object({
    Modelo: aplicativo DISTRIBUÍDO (categoria PDV) do MaiaFood no Portal do
    Desenvolvedor iFood, conta profissional CNPJ, módulos Order + Events.
    - Credenciais da PLATAFORMA só em variáveis de ambiente do servidor:
-     IFOOD_CLIENT_ID, IFOOD_CLIENT_SECRET (nunca no código/chat/painel).
+     IFOOD_CLIENT_ID, IFOOD_CLIENT_SECRET — ou os equivalentes em português
+     ID_DO_CLIENTE_IFOOD, SEGREDO_DO_CLIENTE_IFOOD (nunca no código/chat/painel).
      Opcionais: IFOOD_API_BASE_URL (padrão https://merchant-api.ifood.com.br,
      trocável p/ teste), IFOOD_POLLING=0 desliga o polling de 30s,
      PUBLIC_BASE_URL (p/ mostrar a URL do webhook /webhooks/ifood).
@@ -4084,8 +4085,8 @@ const cmvReportShape = z.object({
    loja de teste do app de teste gera os pedidos; produção só depois de
    aprovado e de cada lojista autorizar a loja dele. */
 export function ifoodPlatformConfig() {
-  const clientId = envVar("IFOOD_CLIENT_ID");
-  const clientSecret = envVar("IFOOD_CLIENT_SECRET");
+  const clientId = envVar("IFOOD_CLIENT_ID") || envVar("ID_DO_CLIENTE_IFOOD");
+  const clientSecret = envVar("IFOOD_CLIENT_SECRET") || envVar("SEGREDO_DO_CLIENTE_IFOOD");
   const baseUrl = (envVar("IFOOD_API_BASE_URL") || "https://merchant-api.ifood.com.br").replace(/\/$/, "");
   const publicBase = (envVar("PUBLIC_BASE_URL") || "https://maiafood.com.br").replace(/\/$/, "");
   return {
@@ -4100,7 +4101,7 @@ export function ifoodConnected(store: typeof schema.stores.$inferSelect): boolea
 }
 async function ifoodFetch(path: string, init: { method?: string; token?: string; body?: unknown; form?: Record<string, string>; headers?: Record<string, string> } = {}): Promise<any> {
   const cfg = ifoodPlatformConfig();
-  if (!cfg.configured) throw new Error("iFood ainda não liberado na plataforma: falta o dono do MaiaFood cadastrar o aplicativo PDV no Portal do Desenvolvedor iFood (conta CNPJ) e guardar IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET nas variáveis do servidor. Nada foi conectado.");
+  if (!cfg.configured) throw new Error("iFood ainda não liberado na plataforma: falta o dono do MaiaFood cadastrar o aplicativo PDV no Portal do Desenvolvedor iFood (conta CNPJ) e guardar IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET (ou ID_DO_CLIENTE_IFOOD e SEGREDO_DO_CLIENTE_IFOOD) nas variáveis do servidor. Nada foi conectado.");
   const headers: Record<string, string> = { accept: "application/json", ...(init.headers ?? {}) };
   let body: string | undefined;
   if (init.form) { headers["content-type"] = "application/x-www-form-urlencoded"; body = new URLSearchParams(init.form).toString(); }
@@ -4137,7 +4138,7 @@ async function saveIfoodTokens(db: Db, storeId: number, tok: IfoodTokens, keepRe
 /** Token válido da loja, renovando pelo refresh antes de vencer (ou no 401). */
 export async function ifoodStoreToken(db: Db, store: typeof schema.stores.$inferSelect, forceRefresh = false): Promise<string> {
   const cfg = ifoodPlatformConfig();
-  if (!cfg.configured) throw new Error("iFood ainda não liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET no servidor.");
+  if (!cfg.configured) throw new Error("iFood ainda não liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET (ou ID_DO_CLIENTE_IFOOD e SEGREDO_DO_CLIENTE_IFOOD) no servidor.");
   const expiresAt = store.ifoodTokenExpiresAt?.getTime() ?? 0;
   if (!forceRefresh && (store.ifoodAccessToken ?? "").trim() && expiresAt > Date.now() + 5 * 60 * 1000) return store.ifoodAccessToken;
   const refreshToken = (store.ifoodRefreshToken ?? "").trim();
@@ -8189,7 +8190,7 @@ const ActionsInternal = {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       const cfg = ifoodPlatformConfig();
-      if (!cfg.configured) throw new Error("O iFood ainda não foi liberado na plataforma: falta o dono do MaiaFood cadastrar o aplicativo PDV no Portal do Desenvolvedor iFood (conta profissional CNPJ, módulos Order + Events), passar a homologação e guardar IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET nas variáveis do servidor. Nada foi conectado.");
+      if (!cfg.configured) throw new Error("O iFood ainda não foi liberado na plataforma: falta o dono do MaiaFood cadastrar o aplicativo PDV no Portal do Desenvolvedor iFood (conta profissional CNPJ, módulos Order + Events), passar a homologação e guardar IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET (ou ID_DO_CLIENTE_IFOOD e SEGREDO_DO_CLIENTE_IFOOD) nas variáveis do servidor. Nada foi conectado.");
       const data = await ifoodFetch("/authentication/v1.0/oauth/userCode", {
         method: "POST", form: { clientId: cfg.clientId },
       });
@@ -8225,7 +8226,7 @@ const ActionsInternal = {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       const cfg = ifoodPlatformConfig();
-      if (!cfg.configured) throw new Error("O iFood ainda não foi liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET no servidor. Nada foi conectado.");
+      if (!cfg.configured) throw new Error("O iFood ainda não foi liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET (ou ID_DO_CLIENTE_IFOOD e SEGREDO_DO_CLIENTE_IFOOD) no servidor. Nada foi conectado.");
       const verifier = (store.ifoodAuthVerifier ?? "").trim();
       if (!verifier || !store.ifoodAuthVerifierExpiresAt || store.ifoodAuthVerifierExpiresAt.getTime() <= Date.now()) {
         throw new Error("Código de vínculo vencido. Toque em Conectar meu iFood de novo, aprove no Portal do Parceiro e cole o código novo (vale poucos minutos).");
@@ -8314,7 +8315,7 @@ const ActionsInternal = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
-      if (!ifoodPlatformConfig().configured) throw new Error("O iFood ainda não foi liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET no servidor.");
+      if (!ifoodPlatformConfig().configured) throw new Error("O iFood ainda não foi liberado na plataforma: faltam IFOOD_CLIENT_ID e IFOOD_CLIENT_SECRET (ou ID_DO_CLIENTE_IFOOD e SEGREDO_DO_CLIENTE_IFOOD) no servidor.");
       if (!ifoodConnected(store)) throw new Error("Loja ainda não autorizou o MaiaFood no iFood. Conecte em Integrações / iFood primeiro.");
       const data = await ifoodApi(db, store, "/events/v1.0/events:polling", { headers: { "x-polling-merchants": store.ifoodMerchantId } });
       const list = Array.isArray(data) ? data : (data?.events ?? []);

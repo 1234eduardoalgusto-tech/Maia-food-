@@ -143,7 +143,8 @@ pessoal e estudante são recusados na homologação):
    (conectar, pedido caindo já aceito, pronto, despachar, cancelar,
    concluir) antes de pedir homologação — app incompleto é recusado.
 3. Guardar no servidor (Railway > serviço > Variáveis, nunca no chat/print):
-   `IFOOD_CLIENT_ID` e `IFOOD_CLIENT_SECRET` do aplicativo. Cadastrar no
+   `IFOOD_CLIENT_ID` e `IFOOD_CLIENT_SECRET` do aplicativo (também aceitos
+   em português: `ID_DO_CLIENTE_IFOOD` e `SEGREDO_DO_CLIENTE_IFOOD`). Cadastrar no
    app a URL de webhook `https://maiafood.com.br/webhooks/ifood`
    (assinatura `X-IFood-Signature` validada no servidor). O polling de
    eventos roda a cada 30s (`IFOOD_POLLING=0` desliga, se a homologação
