@@ -1724,26 +1724,51 @@ const itemShape = z.object({
 });
 
 /**
- * Retenção do painel de Pedidos (regra do Eduardo, 2026-12-13): depois do
- * fechamento do dia/caixa, o pedido finalizado fica especificado no painel
- * por 30 dias; passado esse prazo ele some da listagem e dos contadores
- * (arquivado). Nada é apagado: relatórios, caixa, mensalidade e demais
- * consultas financeiras continuam lendo o histórico completo. Pedido ainda
- * em andamento nunca some — só arquiva 30 dias depois de finalizado
- * (entregue conta da entrega; cancelado/recusado, da criação, pois não há
- * carimbo próprio de cancelamento).
+ * Retenção do painel de Pedidos (regras do Eduardo, 2026-12-13 e
+ * 2026-12-20): o quadro do painel é do dia de trabalho. Todo dia às 6h
+ * (America/Sao_Paulo) os pedidos que já completaram pelo menos 24 horas
+ * somem da listagem normal e dos contadores — inclusive um pedido antigo
+ * que ficou esquecido "em preparação" (foi o caso do #16, de 16/12, ainda
+ * visível em 20/12). Nada é apagado nem finalizado à força: a busca do
+ * painel (nº/nome/data) continua achando a comanda por 30 dias depois de
+ * finalizado (pedido em andamento, sem esse limite na busca), e
+ * relatórios, caixa, mensalidade e demais consultas financeiras continuam
+ * lendo o histórico completo. Pedido agendado ainda em andamento não some
+ * na virada das 6h, para o agendamento de amanhã não se perder.
  */
 export const ORDER_PANEL_RETENTION_DAYS = 30;
+export const ORDER_PANEL_DAY_START_HOUR = 6;
 const FINAL_ORDER_STATUSES = new Set(["entregue", "cancelado", "recusado"]);
 
+/** Instante UTC das 6h de hoje em São Paulo (ou de ontem, antes das 6h). */
+export function orderPanelDayStart(now = new Date()): Date {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", hourCycle: "h23",
+  }).formatToParts(now);
+  const get = (type: string) => Number(parts.find((p) => p.type === type)?.value ?? 0);
+  // 6h em São Paulo = 9h UTC (sem horário de verão); montar em UTC e
+  // recuar um dia se ainda não deu 6h lá.
+  let start = Date.UTC(get("year"), get("month") - 1, get("day"), ORDER_PANEL_DAY_START_HOUR + 3);
+  if (now.getTime() < start) start -= 24 * 60 * 60 * 1000;
+  return new Date(start);
+}
+
 export function isOrderVisibleInPanel(
-  order: { status: string; createdAt: Date; deliveredAt: Date | null },
+  order: { status: string; createdAt: Date; deliveredAt: Date | null; scheduledAt?: string | null },
   now = new Date(),
+  archiveSearch = false,
 ): boolean {
-  if (!FINAL_ORDER_STATUSES.has(order.status)) return true;
-  const finishedAt = order.status === "entregue" ? (order.deliveredAt ?? order.createdAt) : order.createdAt;
-  const cutoff = now.getTime() - ORDER_PANEL_RETENTION_DAYS * 24 * 60 * 60 * 1000;
-  return finishedAt.getTime() >= cutoff;
+  if (FINAL_ORDER_STATUSES.has(order.status)) {
+    const finishedAt = order.status === "entregue" ? (order.deliveredAt ?? order.createdAt) : order.createdAt;
+    const cutoff = now.getTime() - ORDER_PANEL_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+    if (finishedAt.getTime() < cutoff) return false;
+  }
+  if (archiveSearch) return true;
+  if (!FINAL_ORDER_STATUSES.has(order.status) && (order.scheduledAt ?? "").trim()) return true;
+  // Virada das 6h: some o que já tinha 24h completas na última virada.
+  const cutoff = orderPanelDayStart(now).getTime() - 24 * 60 * 60 * 1000;
+  return order.createdAt.getTime() > cutoff;
 }
 
 /**
@@ -1751,7 +1776,7 @@ export function isOrderVisibleInPanel(
  * finalizado (entregue/cancelado/recusado) fica na tela do cliente por
  * ~6 horas depois de finalizado e depois some de lá — ao reabrir o link
  * da loja, o cardápio abre limpo, sem o pedido velho. Nada é apagado:
- * painel (30 dias), relatórios e histórico do lojista não mudam. Pedido
+ * busca do painel (30 dias), relatórios e histórico do lojista não mudam. Pedido
  * ainda em andamento nunca some do acompanhamento.
  */
 export const ORDER_CUSTOMER_TRACKING_HOURS = 6;
@@ -5115,7 +5140,7 @@ const ActionsInternal = {
     },
   }),
   listOrders: defineAction({
-    description: "Lista os pedidos de uma loja no painel, mais recentes primeiro, com as linhas de cada pedido. Pedido finalizado há mais de 30 dias fica arquivado: some desta listagem e dos contadores, sem ser apagado (relatórios e financeiro mantêm o histórico completo).",
+    description: "Lista os pedidos de uma loja no painel, mais recentes primeiro, com as linhas de cada pedido. Na listagem normal, todo dia às 6h (São Paulo) somem os pedidos que já completaram 24 horas; a busca por nº/nome/data acha a comanda por 30 dias depois de finalizado. Nada é apagado (relatórios e financeiro mantêm o histórico completo).",
     request: z.object({
       storeId: z.number().int().positive(),
       limit: z.number().int().positive().max(200).default(100),
@@ -5129,8 +5154,8 @@ const ActionsInternal = {
     }),
     response: z.object({
       orders: z.array(orderShape),
-      // Contadores por status dos pedidos VISÍVEIS no painel (retenção de
-      // 30 dias para finalizados), calculados no servidor sem o limite da
+      // Contadores por status dos pedidos VISÍVEIS no quadro (virada das
+      // 6h depois de 24h), calculados no servidor sem o limite da
       // listagem: Saiu/Entregues/Cancelados nunca dependem de quantos
       // pedidos couberam na página, e arquivado não conta.
       counts: z.object({
@@ -5146,8 +5171,8 @@ const ActionsInternal = {
       // webhook); aguardando pagamento nunca aparece no painel nem conta.
       await expireStalePixOrders(db, args.storeId).catch(() => undefined);
       // Primeiro só as colunas da retenção, de todos os pedidos da loja:
-      // o filtro de 30 dias roda ANTES do limite, para arquivado não
-      // ocupar lugar na página nem entrar nos contadores.
+      // o filtro da virada das 6h roda ANTES do limite, para pedido velho
+      // não ocupar lugar na página nem entrar nos contadores.
       const statusRows = await db
         .select({
           id: schema.orders.id,
@@ -5155,6 +5180,7 @@ const ActionsInternal = {
           customerName: schema.orders.customerName,
           createdAt: schema.orders.createdAt,
           deliveredAt: schema.orders.deliveredAt,
+          scheduledAt: schema.orders.scheduledAt,
         })
         .from(schema.orders)
         .where(eq(schema.orders.storeId, args.storeId))
@@ -5166,7 +5192,12 @@ const ActionsInternal = {
       const q = args.search.trim().toLowerCase().replace(/^#/, "");
       const fromMs = args.dateFrom ? Date.parse(args.dateFrom) : NaN;
       const toMs = args.dateTo ? Date.parse(args.dateTo) : NaN;
-      const searchedRows = visibleRows.filter((r) => {
+      // Busca explícita (nº/nome/data) é o arquivo de 30 dias: acha também
+      // o pedido que já sumiu do quadro na virada das 6h.
+      const archiveRows = q || !Number.isNaN(fromMs) || !Number.isNaN(toMs)
+        ? statusRows.filter((r) => r.status !== "aguardando_pagamento" && isOrderVisibleInPanel(r, now, true))
+        : visibleRows;
+      const searchedRows = archiveRows.filter((r) => {
         if (q && !r.customerName.toLowerCase().includes(q) && !String(r.id).includes(q)) return false;
         if (!Number.isNaN(fromMs) && r.createdAt.getTime() < fromMs) return false;
         if (!Number.isNaN(toMs) && r.createdAt.getTime() >= toMs) return false;

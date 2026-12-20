@@ -313,9 +313,16 @@ await check("retenção 30 dias: finalizado antigo arquiva do painel, relatório
   const after = await call("listOrders", { storeId, limit: 200 });
   const ids = new Set(after.orders.map((o) => o.id));
   if (ids.has(oldDelivered) || ids.has(oldCancelled)) throw new Error("finalizado com 31 dias continua na listagem do painel");
-  if (!ids.has(oldActive)) throw new Error("pedido em andamento antigo sumiu do painel");
+  // Virada das 6h (Eduardo, 2026-12-20): em andamento antigo também some
+  // do quadro/contadores, mas a busca acha a comanda (nada apagado).
+  if (ids.has(oldActive)) throw new Error("pedido em andamento de 31 dias continua no quadro apos a virada das 6h");
+  const activeSearch = await call("listOrders", { storeId, limit: 200, search: "Antigo Em Andamento" });
+  if (!activeSearch.orders.some((o) => o.id === oldActive)) throw new Error("busca nao achou o pedido antigo fora do quadro");
   if (!ids.has(recentDelivered)) throw new Error("entregue recente sumiu do painel");
-  if (after.counts.entregue !== before.counts.entregue - 1 || after.counts.cancelado !== before.counts.cancelado - 1 || after.counts.total !== before.counts.total - 2) {
+  // Saem do quadro: arquivado entregue/cancelado (31d), em andamento
+  // antigo (31d) e o entregue de 20 dias (virada das 6h; busca acha).
+  if (ids.has(twentyDays)) throw new Error("entregue de 20 dias continua no quadro apos a virada das 6h");
+  if (after.counts.entregue !== before.counts.entregue - 2 || after.counts.cancelado !== before.counts.cancelado - 1 || after.counts.total !== before.counts.total - 4) {
     throw new Error(`contadores não arquivaram: antes=${JSON.stringify(before.counts)} depois=${JSON.stringify(after.counts)}`);
   }
   // Dentro dos 30 dias: busca por nº, por nome e por data acha o pedido de
@@ -334,6 +341,29 @@ await check("retenção 30 dias: finalizado antigo arquiva do painel, relatório
   const topAfter = reportAfter.topItems.find((i) => i.name === "Burguer Teste")?.qty ?? 0;
   if (topAfter !== topBefore) throw new Error(`relatório perdeu o arquivado: top itens ${topBefore} -> ${topAfter}`);
   return `arquivados #${oldDelivered}/#${oldCancelled} fora da listagem e dos contadores, ainda no banco e no relatório`;
+});
+
+await check("virada das 6h: pedido com 24h+ some do quadro, busca e relatorio mantem", async () => {
+  const dbPath = process.env.MAIA_TEST_DB_PATH;
+  if (!dbPath) return "sem MAIA_TEST_DB_PATH (rodar contra banco descartável para exercitar)";
+  const mk = async (name) => (await call("placeOrder", { storeId, customerName: name, customerPhone: "43999999999", address: "Rua Teste, 6h", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] })).orderId;
+  const velho = await mk("Cliente Virada Seis Horas");
+  await call("updateOrderStatus", { orderId: velho, status: "preparando" });
+  const novo = await mk("Cliente Menos De Um Dia");
+  const { Database } = await import("bun:sqlite");
+  const sqlite = new Database(dbPath);
+  // 49h atras: ja passou uma virada das 6h depois de completar 24h.
+  sqlite.query("UPDATE orders SET created_at = ? WHERE id = ?").run(Date.now() - 49 * 60 * 60 * 1000, velho);
+  // 23h atras: ainda nao completou 24h, continua no quadro.
+  sqlite.query("UPDATE orders SET created_at = ? WHERE id = ?").run(Date.now() - 23 * 60 * 60 * 1000, novo);
+  sqlite.close();
+  const list = await call("listOrders", { storeId, limit: 200 });
+  const ids = new Set(list.orders.map((o) => o.id));
+  if (ids.has(velho)) throw new Error("pedido de 49h em preparacao continua no quadro");
+  if (!ids.has(novo)) throw new Error("pedido de 23h sumiu antes de completar 24h");
+  const busca = await call("listOrders", { storeId, limit: 200, search: "Virada Seis" });
+  if (!busca.orders.some((o) => o.id === velho && o.lines.length > 0)) throw new Error("busca nao achou a comanda do pedido que sumiu do quadro");
+  return `pedido #${velho} fora do quadro e dos contadores, achado na busca; #${novo} (23h) continua`;
 });
 
 await check("automação WhatsApp: salvar, token nunca volta, aviso aceito/saiu (stub)", async () => {

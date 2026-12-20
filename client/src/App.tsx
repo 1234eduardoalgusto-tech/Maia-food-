@@ -5925,7 +5925,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           {store.optionalFeatures.lateOrderAlert && <span className={lateCount > 0 ? "font-bold text-red-600" : ""}>Pedidos atrasados: <strong>{lateCount}</strong></span>}
           <span>Estimativas da loja: <strong className="text-[var(--text)]">delivery {store.deliveryTimeMin} min · retirada {store.prepTimeMin} min</strong></span>
         </div>
-        <p className="mt-1.5 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar tira do quadro e soma em Saiu; confirmada a entrega, fica só em Entregues. Os contadores dos botões são o total da loja, sem filtro de dia — toque num status para ver a lista dele, toque de novo para voltar ao quadro. Pedido finalizado fica nesta tela por 30 dias; depois sai da listagem (arquivado, sem apagar os relatórios).</p>
+        <p className="mt-1.5 text-xs text-[var(--dim)]">O quadro anda sozinho: aceitar move para Aceitos, marcar pronto move para Prontos, despachar tira do quadro e soma em Saiu; confirmada a entrega, fica só em Entregues. Todo dia às 6h da manhã os pedidos que já completaram 24 horas somem deste quadro e dos contadores, pra começar o dia limpo. Nada é apagado: pra achar um pedido antigo, busque por nome, número ou data aqui em cima (fica guardado por 30 dias), e os relatórios continuam com o histórico completo.</p>
       </div>
 
       {newAlert && (
@@ -5946,7 +5946,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
       )}
       {orders.isPending && <p className="mt-4 text-[var(--dim)]">Carregando pedidos…</p>}
       {!orders.isPending && !orders.isError && !searching && all.length === 0 && (
-        <p className="mt-6 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido visível nesta loja agora ({link}). Quando um cliente pedir por esse link — ou você lançar pelo PDV — o pedido aparece nesta tela; finalizados com mais de 30 dias ficam arquivados fora da listagem. Se você pediu por outro link/cadastro, o pedido fica naquela outra loja.</p>
+        <p className="mt-6 rounded-2xl border border-dashed border-[var(--border)] p-6 text-center text-[var(--dim)]">Nenhum pedido visível nesta loja agora ({link}). Quando um cliente pedir por esse link — ou você lançar pelo PDV — o pedido aparece nesta tela; os pedidos somem daqui na virada das 6h depois de 24 horas, mas a busca por nome, número ou data acha os últimos 30 dias. Se você pediu por outro link/cadastro, o pedido fica naquela outra loja.</p>
       )}
 
       {!orders.isPending && view === "cozinha" && (
