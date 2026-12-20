@@ -8965,6 +8965,72 @@ export function MercadoPagoPixSettings({ store }: { store: Store }) {
   );
 }
 
+function BlockedCustomersSettings({ store }: { store: Store }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["blocked-customers", store.id], queryFn: () => api.listBlockedCustomers({ storeId: store.id }) });
+  const customers = useQuery({ queryKey: ["customers", store.id], queryFn: () => api.listCustomers({ storeId: store.id }) });
+  const [name, setName] = useState("");
+  const [phone, setPhone] = useState("");
+  const [reason, setReason] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState("");
+  const [confirmId, setConfirmId] = useState<number | null>(null);
+  const refresh = () => qc.invalidateQueries({ queryKey: ["blocked-customers", store.id] });
+  const block = useMutation({
+    mutationFn: () => api.blockCustomer({ storeId: store.id, name: name.trim(), phone: phone.trim(), reason: reason.trim() }),
+    onSuccess: (r) => { setMsg(r.alreadyBlocked ? "Esse número já estava bloqueado." : "Cliente bloqueado. Ele não consegue mais fechar pedido pelo cardápio."); setErr(""); setName(""); setPhone(""); setReason(""); refresh(); },
+    onError: (e) => { setErr(e instanceof Error ? e.message : "Não foi possível bloquear."); setMsg(""); },
+  });
+  const unblock = useMutation({
+    mutationFn: (id: number) => api.unblockCustomer({ id }),
+    onSuccess: () => { setMsg("Cliente desbloqueado. Ele já pode pedir de novo."); setErr(""); setConfirmId(null); refresh(); },
+    onError: (e) => { setErr(e instanceof Error ? e.message : "Não foi possível desbloquear."); setMsg(""); },
+  });
+  const blockedPhones = new Set((q.data?.blocked ?? []).map((b) => b.phone.replace(/\D/g, "")));
+  const known = (customers.data?.customers ?? []).filter((c) => c.phone && !blockedPhones.has(c.phone.replace(/\D/g, "").replace(/^55(?=\d{10,11}$)/, "")));
+  return (
+    <div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
+      <p><strong>Bloquear um cliente pelo telefone.</strong> Ele não consegue fechar pedido pelo cardápio nem pelo Atendimento IA desta loja. Nas outras lojas ele continua normal.</p>
+      <div className="mt-4 grid gap-3">
+        <div><label htmlFor="block-name" className={labelCls}>Nome do cliente (opcional)</label><input id="block-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: João" /></div>
+        <div><label htmlFor="block-phone" className={labelCls}>Telefone / WhatsApp com DDD</label><input id="block-phone" className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" placeholder="Ex.: (43) 99999-1111" /></div>
+        <div><label htmlFor="block-reason" className={labelCls}>Motivo (opcional, só você vê)</label><input id="block-reason" className={inputCls} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Ex.: pede e não paga" /></div>
+        <button type="button" disabled={block.isPending || phone.replace(/\D/g, "").length < 10} onClick={() => block.mutate()} className="w-full rounded-xl bg-red-600 px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-40">{block.isPending ? "Bloqueando…" : "Bloquear este cliente"}</button>
+      </div>
+      {known.length > 0 && (
+        <div className="mt-5">
+          <p className="font-display font-black">Ou escolha um cliente já cadastrado</p>
+          <div className="mt-2 divide-y divide-[var(--border)]">
+            {known.slice(0, 20).map((c) => (
+              <div key={c.id} className="flex items-center justify-between gap-3 py-2.5">
+                <span className="min-w-0"><strong className="block truncate">{c.name}</strong><span className="text-[var(--dim)]">{c.phone}</span></span>
+                <button type="button" onClick={() => { setName(c.name); setPhone(c.phone); }} className="shrink-0 rounded-xl border border-red-300 px-3 py-2 font-bold text-red-700">Escolher</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+      <div className="mt-5">
+        <p className="font-display font-black">Clientes bloqueados ({q.data?.blocked.length ?? 0})</p>
+        {q.isLoading ? <p className="mt-2 text-[var(--dim)]">Carregando…</p> : (q.data?.blocked.length ?? 0) === 0 ? <p className="mt-2 text-[var(--dim)]">Nenhum cliente bloqueado nesta loja.</p> : (
+          <div className="mt-2 divide-y divide-[var(--border)]">
+            {q.data!.blocked.map((b) => (
+              <div key={b.id} className="flex items-center justify-between gap-3 py-2.5">
+                <span className="min-w-0"><strong className="block truncate">{b.name || "Cliente sem nome"}</strong><span className="text-[var(--dim)]">{b.phone}{b.reason ? ` · ${b.reason}` : ""}</span></span>
+                {confirmId === b.id ? (
+                  <span className="flex shrink-0 gap-2"><button type="button" disabled={unblock.isPending} onClick={() => unblock.mutate(b.id)} className="rounded-xl bg-green-600 px-3 py-2 font-bold text-white disabled:opacity-40">Desbloquear</button><button type="button" onClick={() => setConfirmId(null)} className="rounded-xl border border-[var(--border)] px-3 py-2 font-bold">Voltar</button></span>
+                ) : <button type="button" onClick={() => setConfirmId(b.id)} className="shrink-0 rounded-xl border border-green-300 px-3 py-2 font-bold text-green-700">Desbloquear</button>}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      {msg && <p role="status" className="mt-3 font-semibold text-emerald-600">{msg}</p>}
+      {err && <p role="alert" className="mt-3 font-semibold text-red-600">{err}</p>}
+    </div>
+  );
+}
+
 function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: { store: Store; onNavigate?: (s: PanelScreen) => void; sub: ConfigSub | null; setSub: (s: ConfigSub | null) => void; access?: PanelAccess }) {
   const queryClient = useQueryClient();
   const [name, setName] = useState(store.name);
@@ -9176,11 +9242,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
           <p><strong>Emissão de nota fiscal ainda não configurada.</strong> Ela depende de um emissor fiscal contratado pela loja (certificado digital e credenciais do emissor).</p>
           <p className="mt-2 text-[var(--dim)]">Quando o emissor estiver contratado, esta tela guarda as credenciais dele. Nenhuma nota é emitida automaticamente por enquanto.</p>
         </div>)}
-        {sub === "bloquear" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
-          <p>Os clientes da loja ficam cadastrados em <strong>Fidelidade / Cashback</strong>, com nome e telefone.</p>
-          <p className="mt-2 text-[var(--dim)]">O bloqueio de cliente específico (impedir novos pedidos de um número) entra numa próxima etapa — esta tela fica separada para ele, sem misturar com o cadastro.</p>
-          {navBtn("fidelidade", "Abrir clientes (Fidelidade)")}
-        </div>)}
+        {sub === "bloquear" && <BlockedCustomersSettings store={store} />}
         {sub === "mapamesas" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
           <p>O mapa de mesas, as comandas abertas e o histórico ficam em <strong>Mesas / Comandas</strong>.</p>
           {navBtn("mesas", "Abrir Mesas / Comandas")}

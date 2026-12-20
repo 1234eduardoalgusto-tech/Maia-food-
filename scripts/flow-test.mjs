@@ -2455,6 +2455,23 @@ await check("mensalidade webhook seguro (stub, sem cobrança real): valor/refer�
   return `valor/referência divergentes recusados, ${oldSecret ? "segredo antigo assinou, " : ""}duplicado idempotente, estorno alertado`;
 });
 
+await check("bloquear cliente: telefone bloqueado não pede online, desbloqueio libera", async () => {
+  const phone = "43977771111";
+  const blocked = await call("blockCustomer", { storeId, name: "Cliente Bloqueado Teste", phone: "(43) 97777-1111", reason: "teste" });
+  if (blocked.phone !== phone || blocked.alreadyBlocked) throw new Error(`bloqueio: ${JSON.stringify(blocked)}`);
+  const again = await call("blockCustomer", { storeId, phone: "+55 43 97777-1111" });
+  if (!again.alreadyBlocked || again.id !== blocked.id) throw new Error("bloquear de novo duplicou");
+  const list = await call("listBlockedCustomers", { storeId });
+  if (!list.blocked.some((b) => b.id === blocked.id && b.phone === phone)) throw new Error("bloqueado não apareceu na lista");
+  const err = await callExpectError("placeOrder", { storeId, customerName: "Cliente Bloqueado Teste", customerPhone: "+55 (43) 97777-1111", address: "Rua Teste, 1", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] });
+  if (!/não está recebendo pedidos deste número/.test(err)) throw new Error(`pedido bloqueado erro inesperado: ${err}`);
+  await call("unblockCustomer", { id: blocked.id });
+  const ok = await call("placeOrder", { storeId, customerName: "Cliente Desbloqueado Teste", customerPhone: phone, address: "Rua Teste, 1", paymentMethod: "Pix", lines: [{ itemId, qty: 1 }] });
+  if (!ok.orderId) throw new Error("desbloqueado não conseguiu pedir");
+  return "bloqueia com/sem 55 e máscara, sem duplicar, lista, recusa online e desbloqueia";
+});
+
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

@@ -476,6 +476,18 @@ export const customers = sqliteTable("customers", {
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
 });
 
+// Bloquear Cliente (Eduardo, 2026-12-20): bloqueio por telefone, isolado
+// por loja. Telefone guardado só com dígitos e sem o 55 do Brasil, para
+// "(43) 99999-1111", "43999991111" e "+55 43 99999-1111" serem o mesmo.
+export const blockedCustomers = sqliteTable("blocked_customers", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  storeId: integer("store_id").notNull(),
+  name: text("name").notNull().default(""),
+  phone: text("phone").notNull(),
+  reason: text("reason").notNull().default(""),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().$defaultFn(() => new Date()),
+});
+
 export const customerAddresses = sqliteTable("customer_addresses", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   storeId: integer("store_id").notNull(),

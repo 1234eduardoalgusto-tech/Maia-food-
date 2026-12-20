@@ -2981,6 +2981,22 @@ export type OnlineOrderInput = {
   }[];
 };
 
+/** Telefone brasileiro só com dígitos e sem o 55: "(43) 99999-1111",
+ * "43999991111" e "+55 43 99999-1111" viram o mesmo número. */
+export function normalizeCustomerPhone(raw: string): string {
+  const digits = (raw ?? "").replace(/\D/g, "");
+  return (digits.length === 12 || digits.length === 13) && digits.startsWith("55") ? digits.slice(2) : digits;
+}
+
+async function assertCustomerNotBlocked(db: Db, store: typeof schema.stores.$inferSelect, phone: string): Promise<void> {
+  const normalized = normalizeCustomerPhone(phone);
+  if (!normalized) return;
+  const rows = await db.select().from(schema.blockedCustomers).where(eq(schema.blockedCustomers.storeId, store.id));
+  if (rows.some((r) => normalizeCustomerPhone(r.phone) === normalized)) {
+    throw new Error(`${store.name} não está recebendo pedidos deste número. Fale com a loja pelo WhatsApp para mais informações.`);
+  }
+}
+
 /** Cria um pedido de cliente (cardápio online ou Atendimento IA) recalculando TODOS os
  * preços no servidor a partir do cardápio real da loja — quem chama nunca define preço.
  * Fonte única de criação de pedido do cliente: placeOrder e o Atendimento IA passam por aqui. */
@@ -2992,6 +3008,7 @@ export async function createOnlineOrder(db: Db, store: typeof schema.stores.$inf
   // Fiado e so do lojista (Eduardo, 2026-12-16): cliente nao ve nem escolhe
   // fiado no cardapio/IA. Quem coloca no fiado e o lojista, no pedido recebido.
   if (paymentMethodIsFiado(input.paymentMethod)) throw new Error("Forma de pagamento indisponível para este pedido. Escolha outra forma de pagamento.");
+  await assertCustomerNotBlocked(db, store, input.customerPhone);
   const accepted = acceptedOrderTypes(store);
   const orderType = input.orderType ?? (input.address.trim() ? "delivery" : "retirada");
   if (orderType === "delivery" && !accepted.delivery) throw new Error("Esta loja não trabalha com entrega — o pedido é só para retirada na loja.");
@@ -8017,6 +8034,52 @@ const ActionsInternal = {
     },
   }),
 
+  listBlockedCustomers: defineAction({
+    description: "Lista os clientes bloqueados da loja (não conseguem pedir pelo cardápio/IA).",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ blocked: z.array(z.object({ id: z.number(), name: z.string(), phone: z.string(), reason: z.string(), createdAt: z.string() })) }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const rows = await db.select().from(schema.blockedCustomers).where(eq(schema.blockedCustomers.storeId, args.storeId)).orderBy(desc(schema.blockedCustomers.id));
+      return { blocked: rows.map((r) => ({ id: r.id, name: r.name, phone: r.phone, reason: r.reason, createdAt: r.createdAt.toISOString() })) };
+    },
+  }),
+
+  blockCustomer: defineAction({
+    description: "Bloqueia um cliente pelo telefone nesta loja: ele não consegue fechar pedido pelo cardápio nem pelo Atendimento IA. PDV manual do lojista continua sendo decisão da loja.",
+    request: z.object({ storeId: z.number().int().positive(), name: z.string().trim().max(80).default(""), phone: z.string().trim().min(8).max(30), reason: z.string().trim().max(200).default("") }),
+    response: z.object({ id: z.number(), phone: z.string(), alreadyBlocked: z.boolean() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      await requireStore(db, args.storeId);
+      const phone = normalizeCustomerPhone(args.phone);
+      if (phone.length !== 10 && phone.length !== 11) throw new Error("Confira o telefone: digite DDD + número (10 ou 11 números).");
+      const rows = await db.select().from(schema.blockedCustomers).where(eq(schema.blockedCustomers.storeId, args.storeId));
+      const existing = rows.find((r) => normalizeCustomerPhone(r.phone) === phone);
+      if (existing) {
+        if (args.name || args.reason) await db.update(schema.blockedCustomers).set({ name: args.name || existing.name, reason: args.reason || existing.reason }).where(eq(schema.blockedCustomers.id, existing.id));
+        ctx.invalidateQueries();
+        return { id: existing.id, phone, alreadyBlocked: true };
+      }
+      const [row] = await db.insert(schema.blockedCustomers).values({ storeId: args.storeId, name: args.name, phone, reason: args.reason }).returning();
+      if (!row) throw new Error("Não foi possível bloquear este cliente.");
+      ctx.invalidateQueries();
+      return { id: row.id, phone, alreadyBlocked: false };
+    },
+  }),
+
+  unblockCustomer: defineAction({
+    description: "Desbloqueia um cliente desta loja; ele volta a conseguir pedir normalmente.",
+    request: z.object({ id: z.number().int().positive() }),
+    response: z.object({ ok: z.literal(true) }),
+    async handler(ctx, args): Promise<{ ok: true }> {
+      const db = ctx.db<typeof schema>();
+      await db.delete(schema.blockedCustomers).where(eq(schema.blockedCustomers.id, args.id));
+      ctx.invalidateQueries(); return { ok: true };
+    },
+  }),
+
   listBroadcasts: defineAction({
     description: "Lista os disparos/campanhas WhatsApp salvos da loja.",
     request: z.object({ storeId: z.number().int().positive() }),
@@ -10942,6 +11005,8 @@ export const ACTION_POLICIES: Record<string, ActionPolicy> = {
   deleteCoupon: staff("marketing"),
   listCustomers: staff("marketing", "pdv", "caixa"), saveCustomer: staff("marketing", "pdv"),
   adjustCustomerBalance: staff("marketing"), deleteCustomer: staff("marketing"),
+  listBlockedCustomers: staff("configuracoes", "pedidos"), blockCustomer: staff("configuracoes", "pedidos"),
+  unblockCustomer: staff("configuracoes", "pedidos"),
   listBroadcasts: staff("marketing"), saveBroadcast: staff("marketing"),
   deleteBroadcast: staff("marketing"), getMarketing: staff("marketing"),
   saveMarketingSettings: staff("marketing"), trackAbandonedCart: pub,
@@ -11026,6 +11091,7 @@ const ENTITY_STORE: Record<string, { table: any; field: string }> = {
   saveCustomer: { table: schema.customers, field: "id" },
   adjustCustomerBalance: { table: schema.customers, field: "id" },
   deleteCustomer: { table: schema.customers, field: "id" },
+  unblockCustomer: { table: schema.blockedCustomers, field: "id" },
   saveBroadcast: { table: schema.broadcasts, field: "id" },
   deleteBroadcast: { table: schema.broadcasts, field: "id" },
   saveBill: { table: schema.bills, field: "id" },

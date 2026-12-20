@@ -344,6 +344,13 @@
       "when": 1797165000000,
       "tag": "0049_integracao_ifood_pedidos",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "6",
+      "when": 1797166000000,
+      "tag": "0050_bloquear_cliente",
+      "breakpoints": true
     }
   ]
 }
