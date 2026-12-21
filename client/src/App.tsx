@@ -3097,7 +3097,7 @@ export function canAccessScreen(access: PanelAccess, screen: PanelScreen): boole
 }
 
 export const CONFIG_SUB_TITLES: Record<ConfigSub, string> = {
-  gerais: "Gerais", tipos: "Tipos de Pedido", opcionais: "Funcionalidades Opcionais", logo: "Logo e Design",
+  gerais: "Gerais", tipos: "Tipos de Pedido", opcionais: "Funcionalidades Opcionais",
   redes: "Redes Sociais e Rastreamento", usuarios: "Equipe e permissões", motoboys: "Motoboys", horarios: "Horários de Funcionamento",
   agendamento: "Agendamento e Estimativas", descontos: "Descontos e Acréscimos", taxa: "Taxa de Entrega",
   pagamento: "Formas de Pagamento", ifood: "Integração iFood", food99: "Integração 99Food",
@@ -8357,7 +8357,7 @@ function PauseTab({ storeId, menu, loading, onNavigate }: { storeId: number; men
   );
 }
 
-type ConfigSub = "gerais" | "tipos" | "opcionais" | "logo" | "redes" | "usuarios" | "motoboys" | "horarios" | "agendamento" | "descontos" | "taxa" | "pagamento" | "ifood" | "food99" | "entregas99" | "api" | "automacao" | "nota" | "bloquear" | "mapamesas";
+type ConfigSub = "gerais" | "tipos" | "opcionais" | "redes" | "usuarios" | "motoboys" | "horarios" | "agendamento" | "descontos" | "taxa" | "pagamento" | "ifood" | "food99" | "entregas99" | "api" | "automacao" | "nota" | "bloquear" | "mapamesas";
 
 function WhatsAppAutomationSettings({ store, onNavigate }: { store: Store; onNavigate?: (t: PanelScreen) => void }) {
   const qc = useQueryClient();
@@ -9092,7 +9092,6 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
     { key: "gerais", label: "Gerais", icon: <Settings size={19} /> },
     { key: "tipos", label: "Tipos de Pedido", icon: <Bike size={19} /> },
     { key: "opcionais", label: "Funcionalidades Opcionais", icon: <LayoutDashboard size={19} /> },
-    { key: "logo", label: "Logo e Design", icon: <Pencil size={19} /> },
     { key: "redes", label: "Redes Sociais e Rastreamento", icon: <Link2 size={19} /> },
     { key: "usuarios", label: "Usuários", icon: <Users size={19} /> },
     { key: "motoboys", label: "Motoboys", icon: <Bike size={19} /> },
@@ -9161,10 +9160,6 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
           <p className="text-sm font-semibold">{acceptsDelivery && acceptsPickup ? "Sua loja aceita delivery e retirada." : acceptsDelivery ? "Sua loja aceita só delivery — o cliente não vê opção de retirada." : "Sua loja aceita só retirada — o cliente não vê opção de entrega."}</p>
         </>)}
         {sub === "opcionais" && <OptionalFeaturesSettings store={store} />}
-        {sub === "logo" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
-          <p><strong>Logo e design são opcionais.</strong> Sua loja funciona só com o nome — nenhuma foto ou logo é exigida no cadastro nem para vender.</p>
-          <p className="mt-2 text-[var(--dim)]">Quando quiser, as fotos que aparecem para o cliente são as fotos de cada item do cardápio, em Editar Cardápio. Este espaço fica reservado para logo e cores da loja.</p>
-        </div>)}
         {sub === "redes" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
           <p>Divulgue o link do seu cardápio nas suas redes sociais: <strong className="text-[var(--accent)]">{storeFullLink(store.slug)}</strong> (o link da sua loja dentro do MaiaFood).</p>
           <p className="mt-2 text-[var(--dim)]">Cole esse link na bio do Instagram e do Facebook da loja e nos stories. Códigos de rastreamento (pixel) entram numa próxima etapa, junto da API aberta.</p>
