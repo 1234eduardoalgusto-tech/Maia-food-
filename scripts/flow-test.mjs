@@ -2472,6 +2472,37 @@ await check("bloquear cliente: telefone bloqueado não pede online, desbloqueio 
 });
 
 
+await check("atendimento IA: cada mensagem some 7 dias depois dela, conversa vencida sai da lista", async () => {
+  const dbPath = process.env.MAIA_TEST_DB_PATH;
+  if (!dbPath) return "sem MAIA_TEST_DB_PATH (rodar contra banco descartável para exercitar)";
+  const day = 24 * 60 * 60 * 1000;
+  // Conversa A: boas-vindas de hoje + mensagem de 6 dias (fica) + de 8 dias (some).
+  const a = await call("getAiChat", { storeId, deviceKey: `teste-ia-a-${stamp}`, customerName: "Cliente IA Sete Dias", customerPhone: "43988887777" });
+  if (!a.chatId || a.messages.length !== 1) throw new Error(`abrir conversa A: ${JSON.stringify(a)}`);
+  // Conversa B: só conversa antiga, sem atividade há 8 dias (some inteira).
+  const b = await call("getAiChat", { storeId, deviceKey: `teste-ia-b-${stamp}`, customerName: "Cliente IA Vencido", customerPhone: "43988886666" });
+  if (!b.chatId) throw new Error("abrir conversa B falhou");
+  const { Database } = await import("bun:sqlite");
+  const sqlite = new Database(dbPath);
+  sqlite.query("INSERT INTO ai_chat_messages (chat_id, role, text, created_at) VALUES (?, 'cliente', 'mensagem de seis dias', ?)").run(a.chatId, Date.now() - 6 * day);
+  sqlite.query("INSERT INTO ai_chat_messages (chat_id, role, text, created_at) VALUES (?, 'cliente', 'mensagem de oito dias', ?)").run(a.chatId, Date.now() - 8 * day);
+  sqlite.query("UPDATE ai_chat_messages SET created_at = ? WHERE chat_id = ?").run(Date.now() - 8 * day, b.chatId);
+  sqlite.query("UPDATE ai_chats SET updated_at = ?, needs_human = 1 WHERE id = ?").run(Date.now() - 8 * day, b.chatId);
+  sqlite.close();
+  const list = await call("listAiChats", { storeId });
+  const listedA = list.chats.find((c) => c.id === a.chatId);
+  if (!listedA) throw new Error("conversa com mensagem de 6 dias sumiu da lista");
+  if (listedA.messageCount !== 2) throw new Error(`mensagem de 8 dias não sumiu (count=${listedA.messageCount})`);
+  if (list.chats.some((c) => c.id === b.chatId)) throw new Error("conversa vencida há 8 dias continua na lista do lojista");
+  const detail = await call("getAiChatMessages", { storeId, chatId: a.chatId });
+  if (detail.messages.some((m) => m.text.includes("oito dias"))) throw new Error("mensagem vencida continua na conversa");
+  if (!detail.messages.some((m) => m.text.includes("seis dias"))) throw new Error("mensagem de 6 dias sumiu antes dos 7");
+  // Cliente B volta depois de vencida: conversa nova, só boas-vindas, sem chamado antigo.
+  const b2 = await call("getAiChat", { storeId, deviceKey: `teste-ia-b-${stamp}`, customerName: "Cliente IA Vencido", customerPhone: "43988886666" });
+  if (b2.chatId === b.chatId || b2.messages.length !== 1 || b2.needsHuman) throw new Error(`volta após vencer não recomeçou limpa: ${JSON.stringify(b2)}`);
+  return "8 dias some, 6 dias fica na mesma conversa; conversa vencida sai da lista e recomeça limpa";
+});
+
 const failed = results.filter((r) => !r.ok);
 console.log(`\n${results.length - failed.length}/${results.length} PASS`);
 if (failed.length) {

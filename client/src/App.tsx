@@ -3725,6 +3725,7 @@ export function AtendimentoIaTab({ store, onLoja }: { store: Store; onLoja: () =
 
       <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
         <h3 className="font-display text-lg font-black">Conversas dos clientes {waiting > 0 && <span className="ml-1 rounded-full bg-[#d92323] px-2.5 py-0.5 text-sm font-black text-white">{waiting} chamando você</span>}</h3>
+        <p className="mt-1 text-xs text-[#5c6b62]">Cada mensagem some sozinha 7 dias depois dela — conversa sem mensagem nova há 7 dias sai daqui.</p>
         {chats.isPending && <p className="mt-2 text-sm text-[#5c6b62]">Carregando conversas…</p>}
         {chats.data && chats.data.chats.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">Nenhuma conversa ainda. Quando um cliente falar com o atendimento na página da sua loja, a conversa aparece aqui.</p>}
         <ul className="mt-2 divide-y divide-[#eeeeea]">

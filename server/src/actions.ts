@@ -3391,6 +3391,36 @@ async function listAiMessages(db: Db, chatId: number) {
   return rows.map((m) => ({ id: m.id, role: m.role as "cliente" | "ia", text: m.text, createdAt: m.createdAt.toISOString() }));
 }
 
+/**
+ * Retenção do Atendimento IA (Eduardo, 2026-12-21): cada mensagem some
+ * 7 dias depois dela mesma — NÃO é zerar tudo uma vez por semana. Quem
+ * conversou hoje some daqui a 7 dias; quem conversou ontem, um dia antes.
+ * Conversa que ficou sem nenhuma mensagem e sem atividade há 7 dias sai
+ * da lista do lojista (apagada). Se o cliente voltar depois disso, a
+ * conversa recomeça limpa (sem rascunho nem chamado antigo), com boas-vindas.
+ * A poda roda na leitura/escrita das conversas, sem cron novo.
+ */
+export const AI_CHAT_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function pruneExpiredAiChats(db: Db, storeId: number, keepChatId?: number): Promise<Set<number>> {
+  const cutoffMs = Date.now() - AI_CHAT_RETENTION_MS;
+  const emptied = new Set<number>();
+  const chats = await db.select().from(schema.aiChats).where(eq(schema.aiChats.storeId, storeId));
+  for (const chat of chats) {
+    const msgs = await db.select().from(schema.aiChatMessages).where(eq(schema.aiChatMessages.chatId, chat.id));
+    const expiredIds = msgs.filter((m) => m.createdAt.getTime() <= cutoffMs).map((m) => m.id);
+    if (expiredIds.length > 0) {
+      await db.delete(schema.aiChatMessages).where(inArray(schema.aiChatMessages.id, expiredIds));
+    }
+    const remaining = msgs.length - expiredIds.length;
+    if (msgs.length > 0 && remaining === 0) emptied.add(chat.id);
+    if (remaining === 0 && chat.id !== keepChatId && chat.updatedAt.getTime() <= cutoffMs) {
+      await db.delete(schema.aiChats).where(eq(schema.aiChats.id, chat.id));
+    }
+  }
+  return emptied;
+}
+
 const aiChatShape = z.object({
   enabled: z.boolean(),
   chatId: z.number().nullable(),
@@ -3511,6 +3541,8 @@ export async function runStoreHealthChecks(db: Db, store: typeof schema.stores.$
   }
 
   // Atendimento IA: cliente esperando o lojista há muito tempo.
+  // Conversa vencida (7 dias) some antes, pra não alertar pra sempre.
+  await pruneExpiredAiChats(db, store.id);
   const chats = await db.select().from(schema.aiChats).where(eq(schema.aiChats.storeId, store.id));
   for (const c of chats) {
     if (c.needsHuman && mins(c.updatedAt) >= 120) {
@@ -10070,15 +10102,23 @@ const ActionsInternal = {
   }),
 
   getAiChat: defineAction({
-    description: "Abre (ou reabre) a conversa do Atendimento IA de um cliente com uma loja neste aparelho: cria a conversa com a mensagem de boas-vindas da loja na primeira vez e devolve as mensagens. Se a loja desligou o atendimento IA, devolve enabled=false.",
+    description: "Abre (ou reabre) a conversa do Atendimento IA de um cliente com uma loja neste aparelho: cria a conversa com a mensagem de boas-vindas da loja na primeira vez e devolve as mensagens. Cada mensagem some 7 dias depois dela; se todas venceram, a conversa recomeça limpa com boas-vindas. Se a loja desligou o atendimento IA, devolve enabled=false.",
     request: z.object({ storeId: z.number().int().positive(), deviceKey: z.string().trim().min(8).max(80), customerName: z.string().trim().max(80).default(""), customerPhone: z.string().trim().max(30).default("") }),
     response: aiChatShape,
     async handler(ctx, args): Promise<z.infer<typeof aiChatShape>> {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       if (!(store.aiSupportEnabled ?? true)) return { enabled: false, chatId: null, needsHuman: false, orderId: null, messages: [] };
+      await pruneExpiredAiChats(db, args.storeId);
       const chats = await db.select().from(schema.aiChats).where(eq(schema.aiChats.storeId, args.storeId)).orderBy(desc(schema.aiChats.id));
       let chat = chats.find((c) => c.deviceKey === args.deviceKey) ?? null;
+      if (chat && (await listAiMessages(db, chat.id)).length === 0) {
+        // Todas as mensagens venceram (7 dias): recomeça limpa, sem
+        // rascunho de pedido nem chamado de atendimento humano antigo.
+        await db.update(schema.aiChats).set({ needsHuman: false, handoffReason: "", draftJson: "", customerName: args.customerName || chat.customerName, customerPhone: args.customerPhone || chat.customerPhone, updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
+        await db.insert(schema.aiChatMessages).values({ chatId: chat.id, role: "ia", text: (store.aiWelcomeMessage ?? "").trim() || aiDefaultWelcome(store.name) });
+        chat = { ...chat, needsHuman: false, handoffReason: "", draftJson: "", customerName: args.customerName || chat.customerName, customerPhone: args.customerPhone || chat.customerPhone };
+      }
       if (!chat) {
         const [created] = await db.insert(schema.aiChats).values({ storeId: args.storeId, deviceKey: args.deviceKey, customerName: args.customerName, customerPhone: args.customerPhone }).returning();
         if (!created) throw new Error("Não foi possível abrir a conversa agora.");
@@ -10100,8 +10140,15 @@ const ActionsInternal = {
       const db = ctx.db<typeof schema>();
       const store = await requireStore(db, args.storeId);
       if (!(store.aiSupportEnabled ?? true)) throw new Error("O atendimento por IA desta loja está desligado no momento. Fale com a loja pelo WhatsApp dela.");
+      const emptied = await pruneExpiredAiChats(db, args.storeId, args.chatId);
       let [chat] = await db.select().from(schema.aiChats).where(eq(schema.aiChats.id, args.chatId));
       if (!chat || chat.storeId !== args.storeId || chat.deviceKey !== args.deviceKey) throw new Error("Conversa não encontrada neste aparelho.");
+      if (emptied.has(chat.id)) {
+        // Página ficou aberta e as mensagens venceram (7 dias): a mensagem
+        // nova vale, mas rascunho/chamado antigos não voltam junto.
+        await db.update(schema.aiChats).set({ needsHuman: false, handoffReason: "", draftJson: "" }).where(eq(schema.aiChats.id, chat.id));
+        chat = { ...chat, needsHuman: false, handoffReason: "", draftJson: "" };
+      }
       const customerText = args.text.trim();
       await db.insert(schema.aiChatMessages).values({ chatId: chat.id, role: "cliente", text: customerText });
       await db.update(schema.aiChats).set({ updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
@@ -10231,16 +10278,18 @@ const ActionsInternal = {
   }),
 
   listAiChats: defineAction({
-    description: "Histórico das conversas do Atendimento IA de uma loja, para o lojista acompanhar: cliente, última mensagem, quantas mensagens e se a IA chamou o lojista (atendimento humano).",
+    description: "Histórico das conversas do Atendimento IA de uma loja, para o lojista acompanhar: cliente, última mensagem, quantas mensagens e se a IA chamou o lojista (atendimento humano). Cada mensagem some 7 dias depois dela; conversa sem mensagem nova há 7 dias sai da lista.",
     request: z.object({ storeId: z.number().int().positive() }),
     response: z.object({ chats: z.array(z.object({ id: z.number(), customerName: z.string(), customerPhone: z.string(), needsHuman: z.boolean(), handoffReason: z.string(), messageCount: z.number(), lastMessage: z.string(), updatedAt: z.string() })) }),
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      await pruneExpiredAiChats(db, args.storeId);
       const rows = await db.select().from(schema.aiChats).where(eq(schema.aiChats.storeId, args.storeId)).orderBy(desc(schema.aiChats.updatedAt));
       const chats = [];
       for (const c of rows.slice(0, 60)) {
         const msgs = await db.select().from(schema.aiChatMessages).where(eq(schema.aiChatMessages.chatId, c.id)).orderBy(asc(schema.aiChatMessages.id));
+        if (msgs.length === 0) continue;
         const last = msgs[msgs.length - 1];
         chats.push({ id: c.id, customerName: c.customerName ?? "", customerPhone: c.customerPhone ?? "", needsHuman: c.needsHuman ?? false, handoffReason: c.handoffReason ?? "", messageCount: msgs.length, lastMessage: last ? last.text.slice(0, 140) : "", updatedAt: c.updatedAt.toISOString() });
       }
@@ -10255,6 +10304,7 @@ const ActionsInternal = {
     async handler(ctx, args) {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      await pruneExpiredAiChats(db, args.storeId);
       const [chat] = await db.select().from(schema.aiChats).where(eq(schema.aiChats.id, args.chatId));
       if (!chat || chat.storeId !== args.storeId) throw new Error("Conversa não encontrada nesta loja.");
       return { customerName: chat.customerName ?? "", customerPhone: chat.customerPhone ?? "", needsHuman: chat.needsHuman ?? false, handoffReason: chat.handoffReason ?? "", messages: await listAiMessages(db, chat.id) };
@@ -10329,6 +10379,7 @@ const ActionsInternal = {
     async handler(ctx, args): Promise<{ ok: true }> {
       const db = ctx.db<typeof schema>();
       await requireStore(db, args.storeId);
+      await pruneExpiredAiChats(db, args.storeId);
       const [chat] = await db.select().from(schema.aiChats).where(eq(schema.aiChats.id, args.chatId));
       if (!chat || chat.storeId !== args.storeId) throw new Error("Conversa não encontrada nesta loja.");
       await db.update(schema.aiChats).set({ needsHuman: false, handoffReason: "", updatedAt: new Date() }).where(eq(schema.aiChats.id, chat.id));
