@@ -8746,7 +8746,7 @@ const ActionsInternal = {
   }),
 
   addFiadoEntry: defineAction({
-    description: "Lança um fiado na mão em Relatórios > Fiado / À Receber: telefone, nome e valor de quem ficou devendo. Vira conta a receber categoria Fiado (aparece também em Contas a Pagar e Receber) e fica em aberto até baixar.",
+    description: "Lança um fiado na mão em Relatórios > Fiado / À Receber: telefone, nome e valor de quem ficou devendo. Vira conta a receber categoria Fiado e fica em aberto até baixar.",
     request: z.object({ storeId: z.number().int().positive(), customerName: z.string().trim().min(1, "Coloque o nome de quem ficou devendo.").max(80), customerPhone: z.string().trim().min(8, "Coloque o telefone de quem ficou devendo.").max(25), amountCents: z.number().int().positive("Coloque o valor do fiado.").max(100000000) }),
     response: z.object({ id: z.number() }),
     async handler(ctx, args) {
