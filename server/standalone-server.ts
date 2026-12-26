@@ -647,12 +647,81 @@ async function serveFile(path: string, headers: Record<string, string> = {}) {
   return new Response(file, { headers: { "content-type": MIME[extname(path).toLowerCase()] ?? "application/octet-stream", ...headers } });
 }
 
+const PRIVACY_POLICY_HTML = `<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Política de Privacidade — MaiaFood</title>
+<meta name="description" content="Política de Privacidade da plataforma MaiaFood: quais dados coletamos, para que usamos e como pedir a exclusão.">
+<style>
+body{font-family:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;margin:0;background:#fff;color:#1a1a1a;line-height:1.6}
+main{max-width:760px;margin:0 auto;padding:32px 20px 64px}
+h1{color:#c81e1e;font-size:28px;margin:0 0 4px}
+h2{font-size:19px;margin:28px 0 8px}
+p,li{font-size:16px}
+ul{padding-left:22px}
+.data{color:#555;font-size:14px}
+a{color:#c81e1e}
+</style>
+</head>
+<body>
+<main>
+<h1>Política de Privacidade — MaiaFood</h1>
+<p class="data">Última atualização: 26 de dezembro de 2026.</p>
+<p>O MaiaFood é uma plataforma de cardápio digital, pedidos e delivery usada por lojas de alimentação (lojistas) para vender aos seus clientes. Esta página explica, em linguagem simples, quais dados pessoais coletamos, para que usamos, com quem compartilhamos e como você pode pedir a exclusão dos seus dados.</p>
+
+<h2>1. Quais dados coletamos</h2>
+<p><strong>De lojistas</strong> (donos e equipe das lojas cadastradas): nome da loja e do responsável, e-mail, telefone/WhatsApp, CPF ou CNPJ informado no cadastro, cidade/UF, cardápio, preços, horários e configurações da loja, além dos pedidos recebidos e dos valores de vendas registrados na plataforma.</p>
+<p><strong>De clientes finais</strong> (quem pede pelo cardápio de uma loja): nome, telefone/WhatsApp, endereço de entrega, itens e observações do pedido, forma de pagamento escolhida e histórico de pedidos feitos naquela loja. Quando o cliente conversa com a loja pelo WhatsApp ou pelo atendimento da plataforma, guardamos o conteúdo dessas conversas pelo tempo necessário ao atendimento.</p>
+<p><strong>Pagamentos:</strong> os pagamentos online são processados pelo Mercado Pago. O MaiaFood <strong>não guarda dados de cartão</strong> de nenhum usuário; recebemos apenas a confirmação de que um pagamento foi aprovado, recusado ou estornado.</p>
+
+<h2>2. Para que usamos os dados</h2>
+<ul>
+<li>Operar o cardápio digital e receber, organizar e acompanhar pedidos;</li>
+<li>Enviar notificações ao cliente sobre o pedido (por exemplo, pedido aceito e saiu para entrega), inclusive por WhatsApp, usando o número da própria loja;</li>
+<li>Permitir que cada lojista gerencie sua loja, seus pedidos, sua equipe e seus relatórios;</li>
+<li>Processar pagamentos e a mensalidade da plataforma;</li>
+<li>Dar suporte, prevenir fraudes e manter a segurança da plataforma.</li>
+</ul>
+<p>Não vendemos dados pessoais e não usamos os dados dos clientes de uma loja para beneficiar outra loja: cada loja enxerga apenas os dados dos seus próprios clientes e pedidos.</p>
+
+<h2>3. Com quem compartilhamos</h2>
+<p>Compartilhamos dados apenas com os serviços necessários para a plataforma funcionar:</p>
+<ul>
+<li><strong>Meta / WhatsApp:</strong> nome, telefone e conteúdo das mensagens de notificação e atendimento, para entregar as mensagens entre a loja e o cliente pela Plataforma WhatsApp Business;</li>
+<li><strong>Mercado Pago:</strong> dados do pedido e do pagador necessários para processar o pagamento via Pix e confirmar o recebimento;</li>
+<li><strong>Provedor de hospedagem:</strong> os dados ficam armazenados em servidor contratado para operar a plataforma, com acesso restrito.</li>
+</ul>
+<p>Também podemos fornecer dados quando exigido por lei ou ordem de autoridade competente.</p>
+
+<h2>4. Por quanto tempo guardamos</h2>
+<p>Guardamos os dados enquanto a loja estiver ativa na plataforma e pelo tempo necessário para cumprir obrigações legais, fiscais e de segurança. Conversas de atendimento são apagadas automaticamente após um período curto (7 dias por mensagem). Pedidos finalizados saem das telas do dia a dia e ficam apenas no histórico da loja pelo prazo de retenção definido na plataforma.</p>
+
+<h2>5. Seus direitos e exclusão de dados</h2>
+<p>Você pode pedir, a qualquer momento, acesso, correção ou <strong>exclusão</strong> dos seus dados pessoais, conforme a Lei Geral de Proteção de Dados (LGPD). Para isso, fale com a gente pelo suporte dentro da plataforma, em <a href="https://maiafood.com.br">maiafood.com.br</a>, informando seu nome e telefone. Clientes finais também podem pedir a exclusão diretamente à loja onde fizeram o pedido. Após confirmar a identidade de quem pede, excluímos os dados que não precisarmos manter por obrigação legal e avisamos quando a exclusão estiver concluída.</p>
+<p>Lojistas podem encerrar a loja e pedir a exclusão da conta e dos dados da loja pelo mesmo canal de suporte.</p>
+
+<h2>6. Segurança</h2>
+<p>Senhas são guardadas de forma criptografada (hash), o acesso de cada loja é isolado das demais e o painel do lojista é protegido por login. Nenhum sistema é 100% inviolável, mas trabalhamos para proteger os dados contra acesso não autorizado.</p>
+
+<h2>7. Contato</h2>
+<p>Dúvidas sobre esta política ou sobre seus dados: use o suporte dentro da plataforma em <a href="https://maiafood.com.br">maiafood.com.br</a>. Se esta política mudar, a nova versão será publicada nesta mesma página, com a data de atualização no topo.</p>
+</main>
+</body>
+</html>`;
+
 const server = Bun.serve({
   hostname: HOST,
   port: PORT,
   async fetch(req) {
     const url = new URL(req.url);
     const path = decodeURIComponent(url.pathname);
+
+    if (req.method === "GET" && (path === "/privacidade" || path === "/politica-de-privacidade")) {
+      // Página pública (sem login) exigida pela Análise do app da Meta.
+      return new Response(PRIVACY_POLICY_HTML, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=3600" } });
+    }
 
     if (req.method === "GET" && path === "/healthz") {
       return Response.json({ ok: true, slug: "maia-food", actions: ACTION_NAMES.length, aiConfigured: Boolean(LLM_API_KEY), paymentProvider: (process.env.PAYMENT_PROVIDER ?? "manual").toLowerCase(), mercadoPagoOAuthConfigured: Boolean((process.env.MERCADOPAGO_CLIENT_ID || process.env.MP_CLIENT_ID) && (process.env.MERCADOPAGO_CLIENT_SECRET || process.env.MP_CLIENT_SECRET)), ifoodConfigured: ifoodPlatformConfig().configured, backupEnabled: BACKUP_ENABLED, lastBackupAt: lastBackupAtCache, passwordResetEmailConfigured: Boolean(process.env.SMTP_HOST && (process.env.SMTP_FROM || process.env.SMTP_USER)) });
