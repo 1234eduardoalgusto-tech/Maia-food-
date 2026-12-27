@@ -4217,8 +4217,12 @@ export async function ifoodStoreToken(db: Db, store: typeof schema.stores.$infer
   if (!forceRefresh && (store.ifoodAccessToken ?? "").trim() && expiresAt > Date.now() + 5 * 60 * 1000) return store.ifoodAccessToken;
   const refreshToken = (store.ifoodRefreshToken ?? "").trim();
   if (!refreshToken) throw new Error("Loja ainda não autorizou o MaiaFood no iFood. Conecte em Integrações / iFood para os pedidos chegarem no painel.");
+  // Loja de teste da homologação: token vem das credenciais do app de
+  // teste (client_credentials), sem refresh token de lojista.
   const tok = parseIfoodTokens(await ifoodFetch("/authentication/v1.0/oauth/token", {
-    form: { grantType: "refresh_token", clientId: cfg.clientId, clientSecret: cfg.clientSecret, refreshToken },
+    form: refreshToken === "client_credentials"
+      ? { grantType: "client_credentials", clientId: cfg.clientId, clientSecret: cfg.clientSecret }
+      : { grantType: "refresh_token", clientId: cfg.clientId, clientSecret: cfg.clientSecret, refreshToken },
   }));
   await saveIfoodTokens(db, store.id, tok, refreshToken);
   return tok.accessToken;
@@ -8416,6 +8420,38 @@ const ActionsInternal = {
     },
   }),
 
+  connectIfoodTestStore: defineAction({
+    description: "Conecta a loja de teste do iFood (homologação) usando as credenciais do aplicativo de teste guardadas no servidor. Só aceita merchant de teste; loja real continua pelo código do Portal do Parceiro.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ connected: z.boolean(), merchantName: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      const cfg = ifoodPlatformConfig();
+      if (!cfg.configured) throw new Error("Faltam as credenciais do aplicativo iFood no servidor.");
+      const tok = parseIfoodTokens(await ifoodFetch("/authentication/v1.0/oauth/token", {
+        form: { grantType: "client_credentials", clientId: cfg.clientId, clientSecret: cfg.clientSecret },
+      }));
+      const merchants = await ifoodListMerchants(db, store, tok.accessToken);
+      const chosen = merchants.find((m) => /teste/i.test(m.name)) ?? (merchants.length === 1 ? merchants[0]! : null);
+      if (!chosen || !/teste/i.test(chosen.name)) {
+        throw new Error("Nenhuma loja de teste apareceu para estas credenciais. Confira se o servidor está com as credenciais do aplicativo de teste do iFood.");
+      }
+      const [other] = await db.select({ id: schema.stores.id, name: schema.stores.name }).from(schema.stores)
+        .where(eq(schema.stores.ifoodMerchantId, chosen.id));
+      if (other && other.id !== store.id) throw new Error(`A loja de teste já está conectada em outra loja do MaiaFood (${other.name}).`);
+      await saveIfoodTokens(db, store.id, { ...tok, refreshToken: "client_credentials" });
+      await db.update(schema.stores).set({
+        ifoodMerchantId: chosen.id, ifoodMerchantName: chosen.name,
+        ifoodStatus: "conectado", ifoodAutoAccept: true,
+        ifoodConnectedAt: new Date(), ifoodAuthVerifier: "", ifoodAuthVerifierExpiresAt: null,
+        ifoodLastError: "",
+      }).where(eq(schema.stores.id, store.id));
+      ctx.invalidateQueries();
+      return { connected: true, merchantName: chosen.name };
+    },
+  }),
+
   disconnectIfood: defineAction({
     description: "Desconecta o iFood desta loja no MaiaFood (apaga tokens e vínculo). Para revogar de vez, o lojista também remove o acesso do MaiaFood no Portal do Parceiro.",
     request: z.object({ storeId: z.number().int().positive() }),
@@ -11063,7 +11099,7 @@ export const ACTION_POLICIES: Record<string, ActionPolicy> = {
   saveMarketingSettings: staff("marketing"), trackAbandonedCart: pub,
   setAbandonedCartStatus: staff("marketing"), drawRaffle: staff("marketing"),
   saveIfoodConfig: own, getIfoodStatus: own, startIfoodConnect: own,
-  completeIfoodConnect: own, chooseIfoodMerchant: own, disconnectIfood: own,
+  completeIfoodConnect: own, chooseIfoodMerchant: own, connectIfoodTestStore: own, disconnectIfood: own,
   syncIfoodNow: own, getOwnerOverview: plat,
   setStoreChannels: staff("configuracoes", "pedidos"),
   saveStoreFlags: staff("configuracoes", "marketing"),

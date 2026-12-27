@@ -10480,6 +10480,11 @@ function IntegracoesTab({ store }: { store: Store }) {
     onSuccess: (r) => { setMsg(`iFood conectado: ${r.merchantName || r.merchantId}. Pedidos chegam em Pedidos, já aceitos.`); setMerchants([]); setErr(""); refresh(); },
     onError: fail,
   });
+  const connectTest = useMutation({
+    mutationFn: () => api.connectIfoodTestStore({ storeId: store.id }),
+    onSuccess: (r) => { setMsg(`Loja de teste conectada: ${r.merchantName}. Agora volte na homologação do iFood e toque em Testar conexão.`); setErr(""); setLink(null); refresh(); },
+    onError: fail,
+  });
   const disconnect = useMutation({
     mutationFn: () => api.disconnectIfood({ storeId: store.id }),
     onSuccess: () => { setMsg("iFood desconectado desta loja. Pedidos novos do iFood não chegam mais no painel. Para revogar de vez, remova também o acesso do MaiaFood no Portal do Parceiro."); setErr(""); setLink(null); refresh(); },
@@ -10545,6 +10550,9 @@ function IntegracoesTab({ store }: { store: Store }) {
           </div>
           <button type="button" disabled={complete.isPending || authCode.trim().length < 3} onClick={() => { setMsg(""); setErr(""); complete.mutate(); }} className={`${btnPrimary} w-full py-3`}>
             {complete.isPending ? "Confirmando…" : "Confirmar conexão"}
+          </button>
+          <button type="button" disabled={connectTest.isPending} onClick={() => { setMsg(""); setErr(""); connectTest.mutate(); }} className="w-full rounded-xl border border-[var(--border)] px-4 py-3 font-bold">
+            {connectTest.isPending ? "Conectando loja de teste…" : "Conectar loja de teste (homologação)"}
           </button>
           {merchants.length > 0 && (
             <div className="space-y-2">
