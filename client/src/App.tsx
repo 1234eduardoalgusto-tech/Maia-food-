@@ -10449,6 +10449,7 @@ function IntegracoesTab({ store }: { store: Store }) {
   const qc = useQueryClient();
   const [syncMenu, setSyncMenu] = useState(store.ifoodSyncMenu);
   const [authCode, setAuthCode] = useState("");
+  const [cancelId, setCancelId] = useState("");
   const [link, setLink] = useState<{ userCode: string; verificationUrlComplete: string; expiresIn: number } | null>(null);
   const [merchants, setMerchants] = useState<{ id: string; name: string }[]>([]);
   const [msg, setMsg] = useState(""); const [err, setErr] = useState("");
@@ -10493,6 +10494,11 @@ function IntegracoesTab({ store }: { store: Store }) {
   const syncNow = useMutation({
     mutationFn: () => api.syncIfoodNow({ storeId: store.id }),
     onSuccess: (r) => { setMsg(r.events > 0 ? `Busquei no iFood: ${r.events} evento(s), ${r.processed} processado(s). Confira em Pedidos.` : "Busquei no iFood agora: nenhum pedido novo. A busca automática roda a cada 30 segundos."); setErr(r.lastError || ""); refresh(); qc.invalidateQueries({ queryKey: ["orders", store.id] }); },
+    onError: fail,
+  });
+  const cancelById = useMutation({
+    mutationFn: () => api.cancelIfoodOrderById({ storeId: store.id, externalOrderId: cancelId.trim() }),
+    onSuccess: (r) => { setMsg(r.message); setErr(""); setCancelId(""); refresh(); },
     onError: fail,
   });
   const savePrefs = useMutation({
@@ -10573,6 +10579,13 @@ function IntegracoesTab({ store }: { store: Store }) {
             {syncNow.isPending ? "Buscando…" : "Buscar pedidos do iFood agora"}
           </button>
           <p className="text-sm text-[var(--dim)]">A busca automática já roda a cada 30 segundos. Este botão é só para conferir na hora.</p>
+          <div className="rounded-xl border border-[var(--border)] bg-[var(--surface)] p-4">
+            <label htmlFor="if-cancel-id" className={labelCls}>Cancelar pedido do iFood pelo ID (homologação)</label>
+            <input id="if-cancel-id" className={inputCls} value={cancelId} onChange={(e) => setCancelId(e.target.value)} placeholder="Cole o ID do pedido que a homologação mostra" autoComplete="off" />
+            <button type="button" disabled={cancelById.isPending || cancelId.trim().length < 8} onClick={() => { setMsg(""); setErr(""); cancelById.mutate(); }} className="mt-3 w-full rounded-xl border border-red-300 px-4 py-3 font-bold text-red-700">
+              {cancelById.isPending ? "Cancelando…" : "Cancelar este pedido no iFood"}
+            </button>
+          </div>
           <button type="button" disabled={disconnect.isPending} onClick={() => { if (window.confirm("Desconectar o iFood desta loja? Pedidos novos do iFood param de chegar no painel.")) disconnect.mutate(); }} className="w-full rounded-xl border border-red-300 px-4 py-3 font-bold text-red-700">
             Desconectar iFood
           </button>

@@ -8496,6 +8496,29 @@ const ActionsInternal = {
   }),
 
 
+  cancelIfoodOrderById: defineAction({
+    description: "Cancela um pedido do iFood pelo ID que a homologação mostra, buscando os motivos de cancelamento na API. Serve quando o pedido de teste não aparece no quadro.",
+    request: z.object({ storeId: z.number().int().positive(), externalOrderId: z.string().trim().min(8).max(120) }),
+    response: z.object({ ok: z.boolean(), message: z.string() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const store = await requireStore(db, args.storeId);
+      if (!ifoodConnected(store)) throw new Error("Conecte o iFood primeiro.");
+      const oid = args.externalOrderId.trim();
+      const reasons = await ifoodApi(db, store, `/order/v1.0/orders/${encodeURIComponent(oid)}/cancellationReasons`);
+      const list = Array.isArray(reasons) ? reasons : (reasons?.reasons ?? []);
+      const first = Array.isArray(list) ? list[0] : null;
+      const code = String(first?.code ?? first?.cancellationCode ?? first?.id ?? "");
+      if (!code) throw new Error("O iFood não devolveu motivo de cancelamento para este pedido.");
+      await ifoodApi(db, store, `/order/v1.0/orders/${encodeURIComponent(oid)}/requestCancellation`, {
+        method: "POST",
+        body: { reason: String(first?.description ?? "Cancelado pela loja"), cancellationCode: code },
+      });
+      ctx.invalidateQueries();
+      return { ok: true, message: "Pedido cancelado no iFood. Volte na homologação e confira a etapa." };
+    },
+  }),
+
   getOwnerOverview: defineAction({
     description: "Visão geral do dono do Maia Food: MRR, lojas por status, vendas de hoje, faturamento do mês e plano por faixa de cada loja. Só com a sessão do dono.",
     request: z.object({ adminToken: z.string().max(300).default(""), }),
@@ -11100,7 +11123,7 @@ export const ACTION_POLICIES: Record<string, ActionPolicy> = {
   setAbandonedCartStatus: staff("marketing"), drawRaffle: staff("marketing"),
   saveIfoodConfig: own, getIfoodStatus: own, startIfoodConnect: own,
   completeIfoodConnect: own, chooseIfoodMerchant: own, connectIfoodTestStore: own, disconnectIfood: own,
-  syncIfoodNow: own, getOwnerOverview: plat,
+  syncIfoodNow: own, cancelIfoodOrderById: own, getOwnerOverview: plat,
   setStoreChannels: staff("configuracoes", "pedidos"),
   saveStoreFlags: staff("configuracoes", "marketing"),
   searchCustomers: staff("pdv", "pedidos", "caixa"),
