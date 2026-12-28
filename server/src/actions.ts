@@ -4498,9 +4498,10 @@ export async function processIfoodEvent(db: Db, eventRow: typeof schema.ifoodEve
   const detail = await ifoodApi(db, store, `/order/v1.0/orders/${encodeURIComponent(externalOrderId)}`);
   const { order, created } = await upsertIfoodOrder(db, store, detail, code);
   // Já aceito: PLACED confirma no iFood sozinho (prazo de 8 min da API).
-  if (created && (code.includes("PLACED") || !code)) {
+  if (code.includes("PLACED") || code === "PLC" || !code) {
     await enqueueIfoodSync(db, store.id, order, "confirm");
-    await processIfoodOutbox(db, 5).catch(() => undefined);
+    await enqueueIfoodSync(db, store.id, order, "startPreparation");
+    await processIfoodOutbox(db, 10).catch(() => undefined);
   }
   await db.update(schema.stores).set({ ifoodLastEventAt: new Date(), ifoodLastError: "" }).where(eq(schema.stores.id, store.id));
 }
@@ -4578,8 +4579,14 @@ export async function syncIfoodPanelStatus(db: Db, order: typeof schema.orders.$
   const store = await requireStore(db, order.storeId);
   if (!ifoodConnected(store)) return;
   if (status === "preparando") await enqueueIfoodSync(db, store.id, order, "confirm");
-  else if (status === "pronto") await enqueueIfoodSync(db, store.id, order, "readyToPickup");
+  else if (status === "pronto") {
+    await enqueueIfoodSync(db, store.id, order, "confirm");
+    await enqueueIfoodSync(db, store.id, order, "startPreparation");
+    await enqueueIfoodSync(db, store.id, order, "readyToPickup");
+  }
   else if (status === "saiu") {
+    await enqueueIfoodSync(db, store.id, order, "confirm");
+    await enqueueIfoodSync(db, store.id, order, "startPreparation");
     await enqueueIfoodSync(db, store.id, order, "readyToPickup");
     await enqueueIfoodSync(db, store.id, order, "dispatch");
   } else if (status === "cancelado" || status === "recusado") {
