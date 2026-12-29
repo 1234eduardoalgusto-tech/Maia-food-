@@ -4763,7 +4763,7 @@ const ActionsInternal = {
         return { staff: staffRow(row!, store) };
       }
       if (args.password.length < 4) throw new Error("Defina uma senha de pelo menos 4 caracteres para a pessoa entrar no acesso dela. Não use a senha principal do dono.");
-      const [row] = await db.insert(schema.storeStaff).values({ storeId: args.storeId, ...base, passwordHash: await hashPassword(args.password) }).returning();
+      const [row] = await db.insert(schema.storeStaff).values({ storeId: args.storeId, ...base, passwordHash: args.password ? await hashPassword(args.password) : "" }).returning();
       if (!row) throw new Error("Não foi possível cadastrar a pessoa da equipe.");
       ctx.invalidateQueries();
       return { staff: staffRow(row, store) };
@@ -6554,7 +6554,7 @@ const ActionsInternal = {
       } else if (!byPlatform) {
         throw new Error("Esta loja ainda não tem senha principal. Crie a senha por Esqueci a Senha (código no e-mail cadastrado ou liberado pelo suporte).");
       }
-      await db.update(schema.stores).set({ passwordHash: await hashPassword(args.password) }).where(eq(schema.stores.id, args.storeId));
+      await db.update(schema.stores).set({ passwordHash: args.password ? await hashPassword(args.password) : "" }).where(eq(schema.stores.id, args.storeId));
       const accessToken = byPlatform ? "" : await issueStoreAccessToken(db, actor?.storeIds?.length ? actor.storeIds : [args.storeId]);
       await revokeStoreAccessSessions(db, [args.storeId], accessToken);
       ctx.invalidateQueries(); return { ok: true, accessToken };
@@ -9780,9 +9780,9 @@ const ActionsInternal = {
       const phone = args.phone.replace(/\D/g, "");
       if (phone.length < 10) throw new Error("Digite o telefone/WhatsApp do motoboy com DDD.");
       const email = args.email.trim().toLowerCase();
-      if (!email || !email.includes("@")) throw new Error("Digite o e-mail do motoboy — é com ele e a senha que ele entra na conta dele.");
+      if (email && !email.includes("@")) throw new Error("Digite um e-mail válido do motoboy.");
       const sameEmail = await db.select().from(schema.couriers);
-      if (sameEmail.some((c) => c.id !== args.id && (c.email ?? "").trim().toLowerCase() === email)) throw new Error("Este e-mail já está cadastrado para outro motoboy. Use outro e-mail.");
+      if (email && sameEmail.some((c) => c.id !== args.id && (c.email ?? "").trim().toLowerCase() === email)) throw new Error("Este e-mail já está cadastrado para outro motoboy. Use outro e-mail.");
       if (args.id) {
         const [existing] = await db.select().from(schema.couriers).where(eq(schema.couriers.id, args.id));
         if (!existing || existing.storeId !== args.storeId) throw new Error("Motoboy não encontrado nesta loja.");
@@ -9798,8 +9798,8 @@ const ActionsInternal = {
         ctx.invalidateQueries();
         return { ok: true, id: args.id };
       }
-      if (args.password.length < 4) throw new Error("Defina uma senha de pelo menos 4 caracteres para o motoboy entrar na conta dele.");
-      const [row] = await db.insert(schema.couriers).values({ storeId: args.storeId, name: args.name, phone, email, feeCents: args.feeCents, active: args.active, passwordHash: await hashPassword(args.password) }).returning();
+      if (args.password && args.password.length < 4) throw new Error("A senha do motoboy precisa de pelo menos 4 caracteres.");
+      const [row] = await db.insert(schema.couriers).values({ storeId: args.storeId, name: args.name, phone, email, feeCents: args.feeCents, active: args.active, passwordHash: args.password ? await hashPassword(args.password) : "" }).returning();
       if (!row) throw new Error("Não foi possível cadastrar o motoboy.");
       ctx.invalidateQueries();
       return { ok: true, id: row.id };
