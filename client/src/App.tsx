@@ -5682,7 +5682,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <span className="rounded-lg border border-[var(--border)] py-2 text-center text-xs font-bold">Motoboy</span>
           <button type="button" aria-label="Excluir" onClick={() => order.status !== "entregue" && setStatus.mutate({ orderId: order.id, status: "cancelado" })} className="rounded-lg border border-[var(--border)] py-2 text-lg">🗑</button>
         </div>
-        <details className="mt-2 text-xs [&_h3]:text-sm [&_p]:text-xs [&_li]:text-xs"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold"aria-label="Ver pedido inteiro">🔍</summary>
+        <details className="float-right -mt-8 text-xs [&_h3]:text-sm [&_p]:text-xs [&_li]:text-xs"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold"aria-label="Ver pedido inteiro">🔍</summary>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-lg font-black">Pedido #{order.id}</h3>
           <span className="flex flex-wrap gap-1.5">
@@ -5741,7 +5741,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           {!order.paid && (
             <button type="button" disabled={setPaidCourier.isPending} onClick={() => setPaidCourier.mutate({ orderId: order.id, paid: true })} className={btnGhost}>Marcar Como Pago</button>
           )}
-          <details className="w-full"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold">Mais ações</summary><div className="mt-2 flex flex-wrap gap-2">{!order.paid && order.status !== "cancelado" && order.status !== "recusado" && (order.paymentMethod.toLowerCase().includes("fiado") || order.paymentMethod.toLowerCase().includes("a receber")
+          <details className="w-full text-xs"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold">Mais ações</summary><div className="mt-2 flex flex-wrap gap-2">{!order.paid && order.status !== "cancelado" && order.status !== "recusado" && (order.paymentMethod.toLowerCase().includes("fiado") || order.paymentMethod.toLowerCase().includes("a receber")
             ? <span className="inline-flex items-center rounded-xl bg-amber-100 px-4 py-2.5 font-display text-sm font-black text-amber-800">No Fiado — já está na lista do Fiado (só você vê)</span>
             : <button type="button" disabled={setFiado.isPending} onClick={() => { if (window.confirm(`Colocar o pedido #${order.id} (${fmt(order.totalCents)}) no Fiado?\n\nO valor entra sozinho na lista do Fiado com nome e telefone do cliente, para baixar depois em Relatórios gerais > Fiado / À Receber. O cliente não vê o fiado.`)) setFiado.mutate({ orderId: order.id }); }} className="inline-flex items-center justify-center rounded-xl bg-amber-500 px-4 py-2.5 font-display font-bold text-white disabled:opacity-50">Colocar no Fiado</button>)}
           {waCustValid && <button type="button" onClick={() => window.open(`https://wa.me/${order.customerPhone.replace(/\D/g, "")}?text=${encodeURIComponent(`Oi! Como foi seu pedido na ${store.name}? Conta pra gente sua avaliação ⭐`)}`, "_blank")} className="rounded-xl bg-emerald-600 px-4 py-2.5 font-display font-bold text-white">Solicitar Avaliação</button>}
