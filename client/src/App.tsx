@@ -5666,7 +5666,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           {order.paid && <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-bold text-white">Pago</span>}
           {prevOrders <= 1 && <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-xs font-bold text-white">Primeiro Pedido</span>}
         </div>
-        <p className="mt-2 font-bold">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType.toUpperCase()} {waCustValid && <span className="text-emerald-600">◉</span>}</p>
+        <p className="mt-2 font-bold">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType.toUpperCase()} {waCustValid && <span className="text-emerald-600">💬</span>}</p>
         <div className="flex items-start justify-between gap-2">
           <button type="button" onClick={() => printOrder(order)} className="text-left font-display text-xl font-black text-sky-600 underline">{order.customerName} ({prevOrders})</button>
           <span className="font-display text-xl font-black">{fmt(order.totalCents)}</span>
@@ -5677,7 +5677,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
         </div>
         <div className="mt-2 grid grid-cols-5 gap-2">
           <button type="button" aria-label="Imprimir" onClick={() => printOrder(order)} className="rounded-lg border border-[var(--border)] py-2 text-lg">🖨</button>
-          <button type="button" aria-label="WhatsApp" onClick={() => waCustValid && openWaSheet(order)} className="rounded-lg border border-[var(--border)] py-2 text-lg">◉</button>
+          <button type="button" aria-label="WhatsApp" onClick={() => waCustValid && openWaSheet(order)} className="rounded-lg border border-[var(--border)] py-2 text-lg">💬</button>
           <span className="rounded-lg border border-[var(--border)] py-2 text-center text-xs text-[var(--dim)]">Estimativa</span>
           <button type="button" onClick={(e)=>{const d=e.currentTarget.closest("article")?.querySelectorAll("details")[1] as HTMLDetailsElement|undefined; if(d){d.open=true; d.scrollIntoView({behavior:"smooth",block:"center"});}}} className="rounded-lg border border-[var(--border)] py-2 text-center text-xs font-bold">Motoboy</button>
           <button type="button" aria-label="Excluir" onClick={() => order.status!=="entregue" && setCancelOpen(prev=>({...prev,[order.id]:true}))} className="rounded-lg border border-[var(--border)] py-2 text-lg">🗑</button>
