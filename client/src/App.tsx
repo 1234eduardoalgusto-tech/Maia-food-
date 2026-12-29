@@ -4273,7 +4273,7 @@ function EquipeTab({ store, access }: { store: Store; access: PanelAccess }) {
                   </span>
                   {canManage && (
                     <span className="flex shrink-0 gap-2">
-                      <button type="button" onClick={() => startEdit(person)} className="rounded-lg border border-[#d8d8d2] bg-white px-3 py-2 text-sm font-display font-bold">Editar</button>
+                      <button type="button" onClick={() => startEdit(person)} className="rounded-lg border border-[#d8d8d2] bg-white px-3 py-2 text-sm font-display font-bold">✎ Editar</button>
                       <button type="button" disabled={remove.isPending} onClick={() => { if (window.confirm(`Excluir o acesso de ${person.name} nesta loja? Ele não entra mais.`)) remove.mutate(person.id); }} className="rounded-lg bg-red-600 px-3 py-2 text-sm font-display font-bold text-white disabled:opacity-50">Excluir</button>
                     </span>
                   )}
@@ -8549,8 +8549,6 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
           <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" {...FIELDS.saveCourier.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
           <div><label htmlFor="courier-fee" className={labelCls}>Taxa de entrega dele (R$)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
         </div>
-        <div><label htmlFor="courier-email-field" className={labelCls}>E-mail dele (opcional)</label><input id="courier-email-field" {...FIELDS.saveCourier.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: carlos@email.com.br" autoComplete="off" /><p className="mt-1 text-xs text-[var(--dim)]">É o e-mail da conta dele: com ele e a senha abaixo, ele entra no painel dele pelo botão “Sou motoboy — entrar”.</p></div>
-        <div><label htmlFor="courier-password-field" className={labelCls}>Senha dele (opcional)</label><input id="courier-password-field" {...FIELDS.saveCourier.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /><p className="mt-1 text-xs text-[var(--dim)]">Fica guardada protegida (hash) — nem a loja vê depois de salva. Combine a senha com ele ao cadastrar.</p></div>
         <div className="flex flex-wrap gap-2">
           <button type="submit" disabled={save.isPending} className={btnPrimary}>{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar motoboy"}</button>
           {editingId && <button type="button" onClick={resetForm} className={btnGhost}>Cancelar edição</button>}
@@ -8562,10 +8560,10 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-display font-black">Nome do Entregador: {c.name}</span>
               <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Desativado"}</span>
-              <span className="text-sm text-[var(--dim)]">Telefone WhatsApp: {c.phone}{c.email ? ` · ${c.email}` : " · sem e-mail (cadastro antigo)"} · taxa por entrega: {c.feeCents > 0 ? fmt(c.feeCents) : "não definida"}{c.hasAccess ? "" : " · sem senha definida"}</span>
+              <span className="text-sm text-[var(--dim)]">Telefone WhatsApp: {c.phone} · Taxa: {c.feeCents > 0 ? fmt(c.feeCents) : "não definida"}</span>
             </div>
             <div className="mt-2 flex flex-wrap gap-2">
-              <button type="button" onClick={() => { setEditingId(c.id); setName(c.name); setPhone(c.phone); setEmail(c.email); setFee(c.feeCents > 0 ? (c.feeCents / 100).toFixed(2).replace(".", ",") : ""); setPassword(""); setErr(""); setOkMsg(""); }} className="rounded-lg border border-[var(--border)] bg-white px-3 py-1.5 text-sm font-bold">Editar</button>
+              <button type="button" onClick={() => { setEditingId(c.id); setName(c.name); setPhone(c.phone); setEmail(c.email); setFee(c.feeCents > 0 ? (c.feeCents / 100).toFixed(2).replace(".", ",") : ""); setPassword(""); setErr(""); setOkMsg(""); }} className="rounded-lg border border-[var(--border)] bg-white px-3 py-1.5 text-sm font-bold">✎ Editar</button>
               <button type="button" disabled={toggle.isPending} onClick={() => toggle.mutate(c)} className="rounded-lg border border-[var(--border)] bg-white px-3 py-1.5 text-sm font-bold">{c.active ? "Desativar" : "Ativar"}</button>
               {confirmDeleteId === c.id
                 ? <button type="button" disabled={del.isPending} onClick={() => del.mutate(c.id)} className="rounded-lg bg-red-600 px-3 py-1.5 text-sm font-bold text-white">Excluir de verdade?</button>
@@ -11940,7 +11938,7 @@ function PlatformAdmin() {
               <div className="flex flex-wrap items-start justify-between gap-2">
                 <p><span className="text-[var(--dim)]">{fmtDataBR(u.publishedDate)}</span> · <strong>{u.title}</strong>{!u.active && <span className="ml-2 rounded-full bg-[var(--surface)] px-2 py-0.5 text-xs font-black text-[var(--dim)]">oculta</span>}</p>
                 <span className="flex gap-2">
-                  <button type="button" className="font-bold text-sky-700" onClick={() => { setUpdId(u.id); setUpdTitle(u.title); setUpdBody(u.body); setUpdDate(u.publishedDate); setUpdActive(u.active); setUpdMsg(""); }}>Editar</button>
+                  <button type="button" className="font-bold text-sky-700" onClick={() => { setUpdId(u.id); setUpdTitle(u.title); setUpdBody(u.body); setUpdDate(u.publishedDate); setUpdActive(u.active); setUpdMsg(""); }}>✎ Editar</button>
                   <button type="button" aria-label={`Excluir novidade ${u.title}`} onClick={() => delUpd.mutate(u.id)} className="text-[var(--dim)]"><Trash2 size={16} /></button>
                 </span>
               </div>
