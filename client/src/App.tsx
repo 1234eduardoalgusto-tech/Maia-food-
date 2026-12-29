@@ -5658,8 +5658,30 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     const waCust = waIntlPhone(order.customerPhone);
     const waCustValid = waCust.length === 12 || waCust.length === 13;
     return (
-      <article key={order.id} className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-4">
-        {payHighlight && <p className="text-center font-display text-base font-black text-emerald-600">{payHighlight}</p>}
+      <article key={order.id} className="rounded-2xl border-2 border-emerald-500 bg-[var(--surface)] p-3">
+        {payHighlight && <p className="text-center font-display text-base font-black text-emerald-600 underline">{payHighlight}</p>}
+        <div className="mt-1 flex flex-wrap gap-1.5">
+          <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-xs font-bold text-white">{meta.label}</span>
+          {order.dispatchedAt && <span className="rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-white">Saiu {new Date(order.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>}
+          {order.paid && <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-bold text-white">Pago</span>}
+          {prevOrders <= 1 && <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-xs font-bold text-white">Primeiro Pedido</span>}
+        </div>
+        <p className="mt-2 font-bold">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType.toUpperCase()} {waCustValid && <span className="text-emerald-600">◉</span>}</p>
+        <div className="flex items-start justify-between gap-2">
+          <button type="button" onClick={() => printOrder(order)} className="text-left font-display text-xl font-black text-sky-600 underline">{order.customerName} ({prevOrders})</button>
+          <span className="font-display text-xl font-black">{fmt(order.totalCents)}</span>
+        </div>
+        <div className="flex items-start justify-between gap-2 text-sm">
+          <span className="font-bold text-sky-600">#{order.externalDisplayId ?? order.id}</span>
+          <span className="text-right">{order.paymentMethod}<br />(às {new Date(order.createdAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })})</span>
+        </div>
+        <div className="mt-2 grid grid-cols-5 gap-2">
+          <button type="button" aria-label="Imprimir" onClick={() => printOrder(order)} className="rounded-lg border border-[var(--border)] py-2 text-lg">🖨</button>
+          <button type="button" aria-label="WhatsApp" onClick={() => waCustValid && openWaSheet(order)} className="rounded-lg border border-[var(--border)] py-2 text-lg">◉</button>
+          <span className="rounded-lg border border-[var(--border)] py-2 text-center text-xs text-[var(--dim)]">Estimativa</span>
+          <span className="rounded-lg border border-[var(--border)] py-2 text-center text-xs font-bold">Motoboy</span>
+          <button type="button" aria-label="Excluir" onClick={() => order.status !== "entregue" && setStatus.mutate({ orderId: order.id, status: "cancelado" })} className="rounded-lg border border-[var(--border)] py-2 text-lg">🗑</button>
+        </div>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-lg font-black">Pedido #{order.id}</h3>
           <span className="flex flex-wrap gap-1.5">
