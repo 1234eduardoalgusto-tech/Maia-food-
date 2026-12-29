@@ -8542,6 +8542,20 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
       <p className="font-display text-lg font-black">Motoboys cadastrados ({couriers.length})</p><p className="text-sm leading-relaxed">Cadastre os motoboys da sua loja aqui, com nome, telefone, <strong>e-mail e senha dele</strong>. Cada um entra na <strong>conta dele</strong> pelo botão <strong>“Sou motoboy — entrar”</strong> na tela inicial do MaiaFood, com o e-mail e a senha dele — e cai direto no painel dele, onde só vê as entregas despachadas para ele, nada do painel da loja. O telefone fica para você ligar ou chamar ele no WhatsApp. Para despachar, abra <strong>Pedidos</strong>, escolha o motoboy no pedido e toque em Despachar.</p>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       {okMsg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{okMsg}</p>}
+      <form className="mt-4 grid gap-3 border-t border-[var(--border)] pt-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setOkMsg(""); if (!name.trim()) { setErr("Digite o nome do motoboy."); return; } if (phone.replace(/\D/g, "").length < 10) { setErr("Digite o telefone/WhatsApp do motoboy com DDD."); return; } if (!email.trim() || !email.includes("@")) { setErr("Digite o e-mail do motoboy — é com ele e a senha que ele entra na conta dele."); return; } if (!editingId && password.trim().length < 4) { setErr("Defina uma senha de pelo menos 4 caracteres para o motoboy entrar na conta dele."); return; } save.mutate(); }}>
+        <p className="font-display font-black">{editingId ? "Editar motoboy" : "Cadastrar motoboy"}</p>
+        <div><label htmlFor="courier-name" className={labelCls}>Nome do motoboy *</label><input id="courier-name" {...FIELDS.saveCourier.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carlos Entregas" /></div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" {...FIELDS.saveCourier.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
+          <div><label htmlFor="courier-fee" className={labelCls}>Quanto você paga a ele por entrega (R$, opcional)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
+        </div>
+        <div><label htmlFor="courier-email-field" className={labelCls}>E-mail dele *</label><input id="courier-email-field" {...FIELDS.saveCourier.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: carlos@email.com.br" autoComplete="off" /><p className="mt-1 text-xs text-[var(--dim)]">É o e-mail da conta dele: com ele e a senha abaixo, ele entra no painel dele pelo botão “Sou motoboy — entrar”.</p></div>
+        <div><label htmlFor="courier-password-field" className={labelCls}>Senha dele {editingId ? "(preencha só se quiser trocar)" : "*"}</label><input id="courier-password-field" {...FIELDS.saveCourier.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /><p className="mt-1 text-xs text-[var(--dim)]">Fica guardada protegida (hash) — nem a loja vê depois de salva. Combine a senha com ele ao cadastrar.</p></div>
+        <div className="flex flex-wrap gap-2">
+          <button type="submit" disabled={save.isPending} className={btnPrimary}>{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar motoboy"}</button>
+          {editingId && <button type="button" onClick={resetForm} className={btnGhost}>Cancelar edição</button>}
+        </div>
+      </form>
       <ul className="mt-3 space-y-2">
         {couriers.map((c) => (
           <li key={c.id} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2.5">
@@ -8562,20 +8576,6 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
         {couriers.length === 0 && !q.isPending && <li className="text-sm text-[var(--dim)]">Nenhum motoboy cadastrado ainda. Cadastre o primeiro no formulário abaixo.</li>}
         {q.isPending && <li className="text-sm text-[var(--dim)]">Carregando motoboys…</li>}
       </ul>
-      <form className="mt-4 grid gap-3 border-t border-[var(--border)] pt-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setOkMsg(""); if (!name.trim()) { setErr("Digite o nome do motoboy."); return; } if (phone.replace(/\D/g, "").length < 10) { setErr("Digite o telefone/WhatsApp do motoboy com DDD."); return; } if (!email.trim() || !email.includes("@")) { setErr("Digite o e-mail do motoboy — é com ele e a senha que ele entra na conta dele."); return; } if (!editingId && password.trim().length < 4) { setErr("Defina uma senha de pelo menos 4 caracteres para o motoboy entrar na conta dele."); return; } save.mutate(); }}>
-        <p className="font-display font-black">{editingId ? "Editar motoboy" : "Cadastrar motoboy"}</p>
-        <div><label htmlFor="courier-name" className={labelCls}>Nome do motoboy *</label><input id="courier-name" {...FIELDS.saveCourier.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carlos Entregas" /></div>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" {...FIELDS.saveCourier.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
-          <div><label htmlFor="courier-fee" className={labelCls}>Quanto você paga a ele por entrega (R$, opcional)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
-        </div>
-        <div><label htmlFor="courier-email-field" className={labelCls}>E-mail dele *</label><input id="courier-email-field" {...FIELDS.saveCourier.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: carlos@email.com.br" autoComplete="off" /><p className="mt-1 text-xs text-[var(--dim)]">É o e-mail da conta dele: com ele e a senha abaixo, ele entra no painel dele pelo botão “Sou motoboy — entrar”.</p></div>
-        <div><label htmlFor="courier-password-field" className={labelCls}>Senha dele {editingId ? "(preencha só se quiser trocar)" : "*"}</label><input id="courier-password-field" {...FIELDS.saveCourier.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /><p className="mt-1 text-xs text-[var(--dim)]">Fica guardada protegida (hash) — nem a loja vê depois de salva. Combine a senha com ele ao cadastrar.</p></div>
-        <div className="flex flex-wrap gap-2">
-          <button type="submit" disabled={save.isPending} className={btnPrimary}>{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar motoboy"}</button>
-          {editingId && <button type="button" onClick={resetForm} className={btnGhost}>Cancelar edição</button>}
-        </div>
-      </form>
       <label className="mt-4 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
         <span className="text-sm"><strong>Mostrar o nome do motoboy para o cliente</strong><span className="block text-[var(--dim)]">Quando o pedido sai para entrega, o acompanhamento do cliente mostra “Seu pedido saiu para entrega” com o nome do motoboy.</span></span>
         <input type="checkbox" aria-label="Mostrar o nome do motoboy para o cliente" checked={showName} onChange={(e) => { setShowName(e.target.checked); toggleShowName.mutate(e.target.checked); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" />
