@@ -5659,12 +5659,12 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
     const waCustValid = waCust.length === 12 || waCust.length === 13;
     return (
       <article key={order.id} className="rounded-2xl border-2 border-emerald-500 bg-[var(--surface)] p-3">
-        {payHighlight && <p className="text-center font-display text-base font-black text-emerald-600 underline">{payHighlight}</p>}
+        <p className="text-center font-display text-base font-black text-emerald-600 underline">{order.paymentMethod.toUpperCase()}{order.paid?" PAGO":""}</p>
         <div className="mt-1 flex flex-wrap gap-1.5">
           <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-xs font-bold text-white">{meta.label}</span>
           {order.dispatchedAt && <span className="rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-white">Saiu {new Date(order.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>}
           {order.paid && <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-bold text-white">Pago</span>}
-          <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-bold text-white">{order.paymentMethod}{order.paid?" PAGO":""}</span>{prevOrders <= 1 && <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-xs font-bold text-white">Primeiro Pedido</span>}
+          {prevOrders <= 1 && <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-xs font-bold text-white">Primeiro Pedido</span>}
         </div>
         <p className="mt-2 font-bold">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType.toUpperCase()} {waCustValid && <span className="text-emerald-600">💬</span>}</p>
         <div className="flex items-start justify-between gap-2">
