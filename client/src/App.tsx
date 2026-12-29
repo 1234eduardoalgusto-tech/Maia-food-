@@ -8517,7 +8517,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
       const current = editingId ? q.data?.couriers.find((c) => c.id === editingId) : undefined;
       return api.saveCourier({ id: editingId, storeId: store.id, name: name.trim(), phone: phone.trim(), email: email.trim(), feeCents: fee.trim() ? (parseBRL(fee) ?? 0) : 0, password: password.trim(), active: current?.active ?? true });
     },
-    onSuccess: () => { alert("Motoboy cadastrado!"); setOkMsg(editingId ? "Motoboy atualizado!" : "Motoboy cadastrado! Ele já pode entrar na conta dele com o e-mail e a senha."); setErr(""); resetForm(); setShowForm(false); inv(); },
+    onSuccess: () => { alert("Motoboy cadastrado!"); setOkMsg(editingId ? "Motoboy atualizado!" : "Motoboy cadastrado! Ele já pode entrar na conta dele com o e-mail e a senha."); setErr(""); resetForm(); inv(); },
     onError: (e) => { setOkMsg(""); const m=e instanceof Error ? e.message : "Não foi possível salvar o motoboy."; setErr(m); alert(m); },
   });
   const toggle = useMutation({
@@ -8547,7 +8547,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
         <div><label htmlFor="courier-name" className={labelCls}>Nome do motoboy *</label><input id="courier-name" {...FIELDS.saveCourier.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carlos Entregas" /></div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" {...FIELDS.saveCourier.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
-          <div><label htmlFor="courier-fee" className={labelCls}>Quanto você paga a ele por entrega (R$, opcional)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
+          <div><label htmlFor="courier-fee" className={labelCls}>Taxa de entrega dele (R$)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
         </div>
         <div><label htmlFor="courier-email-field" className={labelCls}>E-mail dele (opcional)</label><input id="courier-email-field" {...FIELDS.saveCourier.email} type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: carlos@email.com.br" autoComplete="off" /><p className="mt-1 text-xs text-[var(--dim)]">É o e-mail da conta dele: com ele e a senha abaixo, ele entra no painel dele pelo botão “Sou motoboy — entrar”.</p></div>
         <div><label htmlFor="courier-password-field" className={labelCls}>Senha dele (opcional)</label><input id="courier-password-field" {...FIELDS.saveCourier.password} type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /><p className="mt-1 text-xs text-[var(--dim)]">Fica guardada protegida (hash) — nem a loja vê depois de salva. Combine a senha com ele ao cadastrar.</p></div>
