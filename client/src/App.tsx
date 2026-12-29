@@ -5766,7 +5766,6 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               <span className="font-normal">Nos próximos pedidos, o telefone do cliente é preenchido na hora da compra (no cardápio ou no PDV).</span>
             </span>
           )}
-          </div></details>
           <span className="text-xs text-[var(--dim)]">Estimativa da loja: preparo {store.prepTimeMin} min · entrega {store.deliveryTimeMin} min</span>
           {(order.status === "preparando" || order.status === "pronto") && (
             <>
@@ -5789,6 +5788,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: "recusado", refusalReason: (refusalDraft[order.id] ?? "").trim() || "Loja não conseguiu atender agora" })} className="rounded-xl border border-red-300 px-4 py-2 font-display text-sm font-bold text-red-700">Recusar pedido</button>
             </>
           )}
+          </div></details>
         </div>
       </article>
     );
