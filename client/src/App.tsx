@@ -5682,7 +5682,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <button type="button" onClick={(e)=>{const d=e.currentTarget.closest("article")?.querySelectorAll("details")[1] as HTMLDetailsElement|undefined; if(d){d.open=true; d.scrollIntoView({behavior:"smooth",block:"center"});}}} className="rounded-lg border border-[var(--border)] py-2 text-center text-xs font-bold">Motoboy</button>
           <button type="button" aria-label="Excluir" onClick={() => order.status!=="entregue" && setCancelOpen(prev=>({...prev,[order.id]:true}))} className="rounded-lg border border-[var(--border)] py-2 text-lg">🗑</button>
         </div>
-        <details className="float-right -mt-8 text-xs [&_h3]:text-sm [&_p]:text-xs [&_li]:text-xs"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold"aria-label="Ver pedido inteiro">🔍</summary>
+        <details className="float-right -mt-24 text-xs [&_h3]:text-sm [&_p]:text-xs [&_li]:text-xs"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold"aria-label="Ver pedido inteiro">🔍</summary>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-lg font-black">Pedido #{order.id}</h3>
           <span className="flex flex-wrap gap-1.5">
