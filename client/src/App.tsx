@@ -8550,7 +8550,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
           <div><label htmlFor="courier-fee" className={labelCls}>Taxa de entrega dele (R$)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="submit" disabled={save.isPending} className={btnPrimary}>{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar motoboy"}</button>
+          <button type="button" disabled={save.isPending} onClick={()=>{if(!name.trim()){alert("Digite o nome do motoboy.");return;} if(phone.replace(/\D/g,"").length<10){alert("Digite o telefone/WhatsApp do motoboy com DDD.");return;} save.mutate();}} className={btnPrimary}>{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar motoboy"}</button>
           {editingId && <button type="button" onClick={resetForm} className={btnGhost}>Cancelar edição</button>}
         </div>
       </form>}
