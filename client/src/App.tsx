@@ -3453,7 +3453,674 @@ function InicioTab({ store, menu, onNavigate, onLoja, access = OWNER_ACCESS }: {
       {access.kind === "dono" && !allDone && (
         <details className="rounded-2xl border-2 border-[#d92323] bg-white p-4">
           <summary className="cursor-pointer font-display font-black">Primeiros passos — deixe sua loja pronta ({doneCount} de {checklist.length})</summary>
-          <form className="mt-4 grid gap-3" onSubmit={(e) => { e.preventDefault(); void login(); }}>
+          <ul className="mt-3 space-y-2">
+            {checklist.map((c) => (
+              <li key={c.label} className="flex items-center gap-3 rounded-xl bg-[#f6f6f3] px-3 py-2.5">
+                <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${c.done ? "bg-emerald-600 text-white" : "border-2 border-[#d8d8d2] text-transparent"}`}><Check size={15} /></span>
+                <span className={`flex-1 text-sm font-semibold ${c.done ? "text-[#5c6b62] line-through" : ""}`}>{c.label}</span>
+                {!c.done && <button type="button" onClick={c.action} className="rounded-lg bg-[#d92323] px-3 py-2 text-sm font-bold text-white">{c.cta}</button>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+
+
+      {/* Mais da sua loja — funções que não estão na grade do print */}
+      {!q && (
+        <div>
+          <h3 className="mb-2 font-display text-sm font-black uppercase tracking-wide text-[#5c6b62]">Mais da sua loja</h3>
+          <div className="divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[#e7e7e0] bg-white">
+            {canAccessScreen(access, "meulink") && <ListRow label="Meu Link" desc={`Seu link: ${storeFullLink(store.slug)} — copiar, compartilhar, QR Code e trocar o final`} icon={<Link2 size={19} />} onClick={() => onNavigate("meulink")} />}
+            {canAccessScreen(access, "integracoes") && <ListRow label="Integrações / iFood" desc="Configurar a integração com o iFood" icon={<Link2 size={19} />} onClick={() => onNavigate("integracoes")} />}
+            {canAccessScreen(access, "social") && <ListRow label="Publicações / Rede social" desc="Publique fotos, promoções e novidades para seus clientes" icon={<Megaphone size={19} />} onClick={() => onNavigate("social")} />}
+            {canAccessScreen(access, "perfil") && <ListRow label="Perfil do lojista" desc="Seus dados, senha e status da loja" icon={<Users size={19} />} onClick={() => onNavigate("perfil")} />}
+          </div>
+        </div>
+      )}
+    </section>
+  );
+}
+
+function MeuLinkTab({ store, stores, onLoja }: { store: Store; stores: Store[]; onLoja: () => void }) {
+  const qc = useQueryClient();
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [copiedMsg, setCopiedMsg] = useState(false);
+  const [copyMsg, setCopyMsg] = useState("");
+  const [qrUrl, setQrUrl] = useState("");
+  const [draft, setDraft] = useState(store.slug);
+  const [msg, setMsg] = useState("");
+  const [ok, setOk] = useState("");
+  const link = storeFullLink(store.slug);
+
+  useEffect(() => { setDraft(store.slug); }, [store.slug]);
+  useEffect(() => {
+    let alive = true;
+    QRCode.toDataURL(link, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
+    return () => { alive = false; };
+  }, [link]);
+
+  const normalized = draft.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim().replace(/\s+/g, "-").replace(/[^a-z0-9-]+/g, "").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
+  const conflict = normalized && normalized !== store.slug ? stores.find((s) => s.id !== store.id && slugKey(s.slug) === slugKey(normalized)) : undefined;
+  const tooShort = normalized.length > 0 && normalized.length < 3;
+  const tooLong = normalized.length > 40;
+  const changed = normalized !== store.slug;
+
+  const save = useMutation({
+    mutationFn: async () => api.updateStoreSlug({ storeId: store.id, slug: draft }),
+    onSuccess: (r) => { setOk(`Pronto! Seu link agora é ${storeFullLink(r.slug)}.`); setMsg(""); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => { setOk(""); setMsg(e instanceof Error ? e.message : "Não foi possível salvar o link."); },
+  });
+
+  const shareText = storeShareText(store.name, store.slug);
+  const waShareHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
+  const doCopy = async (text: string, which: "link" | "msg") => {
+    const ok = await copyTextToClipboard(text);
+    if (which === "link") setCopiedLink(ok); else setCopiedMsg(ok);
+    setCopyMsg(ok ? "" : "A cópia automática foi bloqueada neste aparelho. Toque no campo da mensagem pronta abaixo, selecione tudo e copie na mão — ou use o Compartilhar.");
+  };
+  const doShare = () => {
+    void shareTextNative(`Cardápio da ${store.name} no MaiaFood`, shareText).then((r) => {
+      if (r === "shared" || r === "cancelled") { setCopyMsg(""); return; }
+      const copied = copyTextSync(shareText);
+      setCopiedMsg(copied);
+      setCopyMsg(copied
+        ? "A folha de compartilhar não abre dentro deste aplicativo — já copiei a mensagem pronta da sua loja. Abra o WhatsApp, escolha a conversa e cole."
+        : "A folha de compartilhar não abre dentro deste aplicativo e a cópia automática também foi bloqueada. Toque na mensagem pronta abaixo, selecione tudo e copie na mão.");
+    });
+  };
+
+  return (
+    <section className="mt-5 max-w-2xl space-y-4">
+      <p className="text-sm text-[#5c6b62]">Este é o link da sua loja no MaiaFood, criado automaticamente do nome dela quando ela foi cadastrada. É ele que você manda para os seus clientes pedirem.</p>
+
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <p className="text-xs font-black uppercase tracking-wide text-[#5c6b62]">Seu link — toque para entrar no cardápio</p>
+        <button type="button" onClick={onLoja} aria-label={`Abrir o cardápio da loja ${store.name} pelo link ${link}`} className="mt-1 flex w-full items-center gap-2 text-left">
+          <span className="min-w-0 break-all font-display text-2xl font-black text-[#14201b] underline decoration-[#d92323] decoration-2 underline-offset-4">{link}</span>
+          <ExternalLink size={22} className="shrink-0 text-[#d92323]" />
+        </button>
+        <p className="mt-1 text-xs font-semibold text-[#d92323]">Toque no link para abrir seu cardápio agora →</p>
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" onClick={() => { void doCopy(link, "link"); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1a1a1a] px-4 py-3 font-display font-bold text-white">
+            <Copy size={17} /> {copiedLink ? "Link copiado!" : "Copiar Link"}
+          </button>
+          <button type="button" onClick={() => { void doShare(); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-4 py-3 font-display font-bold text-white">
+            <Share2 size={17} /> Compartilhar
+          </button>
+          <a href={waShareHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-4 py-3 font-display font-bold text-white">
+            <MessageCircle size={17} /> WhatsApp
+          </a>
+          <button type="button" onClick={onLoja} className="inline-flex items-center gap-2 rounded-xl border border-[#d8d8d2] bg-white px-4 py-3 font-display font-bold text-[#14201b]">
+            <ExternalLink size={17} /> Abrir meu cardápio
+          </button>
+        </div>
+        {copyMsg && <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">{copyMsg}</p>}
+        <div className="mt-4 border-t border-[#eeeeea] pt-4">
+          <label htmlFor="meulink-msg-pronta" className="text-xs font-black uppercase tracking-wide text-[#5c6b62]">Mensagem pronta que vai para o cliente</label>
+          <textarea id="meulink-msg-pronta" readOnly rows={3} value={shareText} onFocus={(e) => e.target.select()} className="mt-1.5 w-full rounded-xl border border-[#d8d8d2] bg-[#f6f6f3] px-3 py-2.5 text-sm text-[#14201b] outline-none" />
+          <button type="button" onClick={() => { void doCopy(shareText, "msg"); }} className="mt-2 inline-flex items-center gap-2 rounded-xl border border-[#d8d8d2] bg-white px-3 py-2.5 font-display text-sm font-bold text-[#14201b]">
+            <Copy size={16} /> {copiedMsg ? "Mensagem copiada!" : "Copiar a mensagem inteira"}
+          </button>
+          <p className="mt-2 text-xs text-[#5c6b62]">Se a cópia automática não funcionar no seu aparelho, toque na mensagem, selecione tudo e copie na mão — ela já vai com o seu link dentro.</p>
+        </div>
+        <div className="mt-4 flex flex-col items-center gap-2 border-t border-[#eeeeea] pt-4 text-center">
+          {qrUrl
+            ? <img src={qrUrl} alt={`QR Code do link da loja ${store.name}`} className="h-48 w-48" />
+            : <p className="py-8 text-sm text-[#5c6b62]">Gerando o QR Code…</p>}
+          <p className="text-sm text-[#5c6b62]">QR Code do seu link — dentro do MaiaFood, ele abre direto o seu cardápio.</p>
+        </div>
+      </div>
+
+      {store.approvalStatus !== "aprovada" && (
+        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4" role="status">
+          <p className="font-display font-black">Seu link já existe, mas a loja ainda não recebe pedidos por ele</p>
+          <p className="mt-1 text-sm text-[#5c6b62]">{store.approvalStatus === "aguardando" ? "Sua loja está aguardando a aprovação do Maia Food. Quem abrir o link vê o aviso de aguardando aprovação; os pedidos começam depois que o administrador aprovar." : store.approvalStatus === "recusada" ? "Sua loja foi recusada pelo Maia Food. Quem abrir o link vê o aviso e não consegue pedir." : "Sua loja está suspensa no Maia Food. Quem abrir o link vê o aviso e não consegue pedir."}</p>
+        </div>
+      )}
+
+      <form className="rounded-2xl border border-[#e7e7e0] bg-white p-4" onSubmit={(e) => { e.preventDefault(); if (changed && !conflict && !tooShort && !tooLong) save.mutate(); }}>
+        <h3 className="font-display text-lg font-black">Trocar o final do meu link</h3>
+        <p className="mt-1 text-sm text-[#5c6b62]">Use o nome da sua loja, sem espaços nem acentos, com hífen entre as palavras — por exemplo: <strong>pizzaria-do-bairro</strong>. Cada loja tem um final só seu: se outra loja já usar o final que você quer, aparece o aviso aqui.</p>
+        <label htmlFor="meu-link-final" className="mt-3 block text-sm font-semibold">Final do link</label>
+        <div className="mt-1 flex items-stretch overflow-hidden rounded-xl border border-[#d8d8d2] bg-white focus-within:border-[#d92323]">
+          <span className="flex items-center bg-[#f6f6f3] px-3 font-display text-base font-black text-[#5c6b62]">maiafood.com.br/</span>
+          <input id="meu-link-final" {...FIELDS.updateStoreSlug.slug} className="min-w-0 flex-1 px-3 py-3 text-base text-[#14201b] outline-none" value={draft} onChange={(e) => { setDraft(e.target.value); setOk(""); }} placeholder="nome-da-sua-loja" autoCapitalize="none" autoCorrect="off" />
+        </div>
+        {normalized && normalized !== draft.trim().toLowerCase() && <p className="mt-1 text-xs text-[#5c6b62]">Vai ficar assim: <strong>{storeFullLink(normalized)}</strong> (espaços e acentos são retirados automaticamente).</p>}
+        {conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">Este final já está em uso pela loja {conflict.name}. Escolha outro final para o seu link.</p>}
+        {tooShort && !conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">O final precisa de pelo menos 3 letras ou números.</p>}
+        {tooLong && !conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">O final pode ter no máximo 40 caracteres.</p>}
+        {changed && !conflict && !tooShort && !tooLong && <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">Final disponível! Seu link vai ficar {storeFullLink(normalized)}.</p>}
+        {!changed && <p className="mt-2 text-sm text-[#5c6b62]">Este já é o final atual do seu link.</p>}
+        {msg && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{msg}</p>}
+        {ok && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{ok}</p>}
+        <button type="submit" disabled={!changed || Boolean(conflict) || tooShort || tooLong || save.isPending} className="mt-3 w-full rounded-xl bg-[#d92323] px-4 py-3.5 font-display font-black text-white disabled:opacity-40">
+          {save.isPending ? "Salvando…" : "Salvar novo final do link"}
+        </button>
+        <p className="mt-2 text-xs text-[#5c6b62]">Atenção: se trocar o final, o link antigo para de abrir a sua loja. Avise seus clientes e passe a usar o link novo.</p>
+      </form>
+
+      <div className="rounded-2xl border border-[#e7e7e0] bg-[#f6f6f3] p-4">
+        <p className="font-display font-black">Como o link funciona hoje</p>
+        <p className="mt-1 text-sm text-[#5c6b62]">{LINK_STATUS_NOTE}</p>
+      </div>
+    </section>
+  );
+}
+
+function ConsultorTab({ store, menu, onNavigate }: { store: Store; menu: Menu | undefined; onNavigate: (k: PanelScreen) => void }) {
+  const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
+  const pausedCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted && !i.available).length, 0) ?? 0;
+  const ticket = store.monthOrdersCount > 0 ? Math.round(store.monthSalesCents / store.monthOrdersCount) : 0;
+  const tips: { text: string; cta: string; go: PanelScreen }[] = [];
+  if (itemCount === 0) tips.push({ text: "Sua loja ainda não tem itens no cardápio. Crie o primeiro item para começar a vender.", cta: "Criar item", go: "cardapio" });
+  if (pausedCount > 0) tips.push({ text: `Você tem ${pausedCount} ${pausedCount === 1 ? "item pausado" : "itens pausados"}. Confira se algum já pode voltar a vender.`, cta: "Ver itens pausados", go: "pausar" });
+  if (store.pendingOrders > 0) tips.push({ text: `Há ${store.pendingOrders} ${store.pendingOrders === 1 ? "pedido novo esperando" : "pedidos novos esperando"} aceitação. Responder rápido aumenta a chance do cliente voltar.`, cta: "Ver pedidos", go: "pedidos" });
+  if (!store.loyaltyEnabled && store.loyaltyMode === "desativado") tips.push({ text: "Fidelidade/Cashback está desligado. Ativar faz o cliente voltar para gastar os pontos.", cta: "Ativar fidelidade", go: "fidelidade" });
+  if (store.todayOrdersCount === 0) tips.push({ text: "Nenhum pedido hoje ainda. Um disparo de WhatsApp no horário de pico costuma movimentar a loja.", cta: "Fazer um disparo", go: "disparos" });
+  tips.push({ text: "Descrições de item geradas com IA já estão no formulário do item (Editar Cardápio → item → Gerar com IA).", cta: "Abrir cardápio", go: "cardapio" });
+  return (
+    <section className="mt-5 max-w-2xl space-y-3">
+      <p className="text-sm text-[#5c6b62]">Dicas do Consultor IA a partir dos números reais da sua loja — sem inventar vendas nem clientes.</p>
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{fmt(store.monthSalesCents)}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Vendas do mês</p></div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{ticket > 0 ? fmt(ticket) : "—"}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Ticket médio do mês</p></div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{itemCount}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Itens no cardápio</p></div>
+      </div>
+      {tips.map((t) => (
+        <div key={t.text} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#e7e7e0] bg-white p-4">
+          <Bot size={22} className="shrink-0 text-[#14b8a6]" />
+          <p className="min-w-0 flex-1 text-sm font-semibold">{t.text}</p>
+          <button type="button" onClick={() => onNavigate(t.go)} className="rounded-lg bg-[#14b8a6] px-3 py-2 text-sm font-bold text-white">{t.cta}</button>
+        </div>
+      ))}
+      <p className="text-xs text-[#5c6b62]">O consultor completo com conversa por IA entra num próximo módulo. Por enquanto, os relatórios completos estão na tela Relatórios gerais.</p>
+      <button type="button" onClick={() => onNavigate("relatorios")} className={btnGhost}>Abrir Relatórios gerais</button>
+    </section>
+  );
+}
+
+function FecharTab({ store }: { store: Store }) {
+  const qc = useQueryClient();
+  const [msg, setMsg] = useState("");
+  const [ok, setOk] = useState("");
+  const channels = useMutation({
+    mutationFn: async (a: { isOpen: boolean; deliveryOpen: boolean; onlineOpen?: boolean; ifoodOpen?: boolean; clearScheduledClose?: boolean }) => api.setStoreChannels({ storeId: store.id, scheduledPause: store.scheduledPause, ...a }),
+    onSuccess: () => { setOk("Pronto — o status da loja foi atualizado."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
+  });
+  return (
+    <section className="mt-5 max-w-2xl space-y-3">
+      <p className="text-sm text-[#5c6b62]">Só fechar e reabrir aqui: feche a loja inteira, só o delivery, ou agende um fechamento (férias, feriado).</p>
+      <div className={`rounded-2xl border-2 p-4 ${store.isOpen ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50"}`}>
+        <p className="font-display font-black">{store.isOpen ? "Sua loja está aberta agora" : "Sua loja está fechada agora"}</p>
+        <p className="mt-1 text-sm text-[#5c6b62]">Delivery: {store.deliveryOpen ? "aberto" : "fechado"}{store.scheduledPause ? ` · Fechamento agendado: ${store.scheduledPause}` : ""}</p>
+      </div>
+      {msg && <p role="alert" className="text-sm font-semibold text-red-600">{msg}</p>}
+      {ok && <p role="status" className="text-sm font-semibold text-emerald-600">{ok}</p>}
+      <div className="grid gap-2">
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: false, deliveryOpen: false }); }} className="rounded-xl bg-[#dd3b3b] px-4 py-3.5 text-left font-display font-bold text-white">Fechar a loja temporariamente<span className="block text-xs font-semibold opacity-90">para tudo: delivery, mesa e retirada</span></button>
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: false }); }} className="rounded-xl bg-amber-500 px-4 py-3.5 text-left font-display font-bold text-white">Fechar só o delivery<span className="block text-xs font-semibold opacity-90">mesa e retirada continuam funcionando</span></button>
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: store.deliveryOpen, onlineOpen: false, ifoodOpen: false }); }} className="rounded-xl bg-[#2c3e50] px-4 py-3.5 text-left font-display font-bold text-white">Fechar MaiaFood + iFood<span className="block text-xs font-semibold opacity-90">mesa, retirada e PDV continuam funcionando</span></button>
+        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true }); }} className="rounded-xl bg-emerald-600 px-4 py-3.5 text-left font-display font-bold text-white">Reabrir tudo</button>
+      </div>
+      <p className="text-sm text-[#5c6b62]">Para agendar um fechamento com data e hora (férias, feriado), use <strong>Agendar Fechamento</strong> no Início do painel, logo abaixo do nome da loja.</p>
+    </section>
+  );
+}
+
+/* --------------------- Atendimento IA (tela do lojista) --------------------- */
+
+export function AtendimentoIaTab({ store, onLoja }: { store: Store; onLoja: () => void }) {
+  const qc = useQueryClient();
+  const [enabled, setEnabled] = useState(store.aiSupportEnabled);
+  const [welcome, setWelcome] = useState(store.aiWelcomeMessage);
+  const [rules, setRules] = useState(store.aiHandoffRules);
+  const [msg, setMsg] = useState("");
+  const [selectedChat, setSelectedChat] = useState<number | null>(null);
+  const chats = useQuery({ queryKey: ["ai-chats", store.id], queryFn: () => api.listAiChats({ storeId: store.id }), refetchInterval: 10000 });
+  const detail = useQuery({ queryKey: ["ai-chat-detail", store.id, selectedChat], queryFn: () => api.getAiChatMessages({ storeId: store.id, chatId: selectedChat ?? 0 }), enabled: selectedChat !== null });
+  const save = useMutation({
+    mutationFn: async () => api.saveAiSupportConfig({ storeId: store.id, enabled, welcomeMessage: welcome.trim(), handoffRules: rules.trim() }),
+    onSuccess: () => { setMsg("Configuração do Atendimento IA salva."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível salvar agora."),
+  });
+  const handled = useMutation({
+    mutationFn: async (chatId: number) => api.markAiChatHandled({ storeId: store.id, chatId }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["ai-chats", store.id] }); qc.invalidateQueries({ queryKey: ["ai-chat-detail", store.id, selectedChat] }); },
+    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível marcar como atendido."),
+  });
+  const waiting = (chats.data?.chats ?? []).filter((c) => c.needsHuman).length;
+
+  return (
+    <section className="mt-4 space-y-4">
+      <div>
+        <p className="mt-1 text-sm text-[#5c6b62]">O atendimento virtual da sua loja, dentro do MaiaFood: responde o cliente com o seu cardápio, seus preços e o status real dos pedidos dele, monta o pedido pela conversa e cria o pedido de verdade no seu painel. Quando não souber — ou o cliente pedir uma pessoa — ele chama você e mostra a conversa inteira aqui.</p>
+        <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">Por enquanto ele atende só dentro do MaiaFood. Responder direto no WhatsApp do cliente depende da integração oficial do WhatsApp Business, que ainda não está conectada — nada é fingido como enviado.</p>
+      </div>
+
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h3 className="font-display text-lg font-black">Configuração</h3>
+        <label className="mt-3 flex cursor-pointer items-center gap-3 rounded-xl border border-[#e7e7e0] px-4 py-3">
+          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-6 w-6 shrink-0 accent-[#7c3aed]" aria-label="Ligar o Atendimento IA da loja" />
+          <span><strong className="block font-display">Atendimento IA ligado</strong><span className="text-sm text-[#5c6b62]">Desligado, o botão de conversa some da página da sua loja.</span></span>
+        </label>
+        <div className="mt-3">
+          <label htmlFor="ai-welcome" className={labelCls}>Mensagem de boas-vindas</label>
+          <textarea id="ai-welcome" {...FIELDS.saveAiSupportConfig.welcomeMessage} rows={3} className={inputCls} value={welcome} onChange={(e) => setWelcome(e.target.value)} placeholder={`Ex.: Olá! Sou o atendimento virtual da ${store.name}. Posso mostrar o cardápio, montar seu pedido e acompanhar seu pedido. Como posso ajudar?`} />
+          <p className="mt-1 text-xs text-[#5c6b62]">Se deixar vazio, o MaiaFood usa uma mensagem padrão com o nome da sua loja.</p>
+        </div>
+        <div className="mt-3">
+          <label htmlFor="ai-rules" className={labelCls}>Quando a IA deve chamar você (atendimento humano)</label>
+          <textarea id="ai-rules" {...FIELDS.saveAiSupportConfig.handoffRules} rows={3} className={inputCls} value={rules} onChange={(e) => setRules(e.target.value)} placeholder="Ex.: pedidos acima de R$ 200; encomendas para festa; qualquer reclamação; cliente pedindo desconto fora de cupom." />
+          <p className="mt-1 text-xs text-[#5c6b62]">Além das suas regras, a IA sempre chama você quando: o cliente pede para falar com uma pessoa, reclama de um pedido, quer cancelar ou alterar um pedido já feito, ou ela não entende o que o cliente quer.</p>
+        </div>
+        {msg && <p role="status" className="mt-2 text-sm font-semibold">{msg}</p>}
+        <div className="mt-3 flex flex-wrap gap-2">
+          <button type="button" disabled={save.isPending} onClick={() => { setMsg(""); save.mutate(); }} className="rounded-xl bg-[#7c3aed] px-4 py-3 font-display font-bold text-white disabled:opacity-50">{save.isPending ? "Salvando…" : "Salvar configuração"}</button>
+          <button type="button" onClick={onLoja} className={btnGhost}>Ver como o cliente vê (abrir minha loja)</button>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h3 className="font-display text-lg font-black">Conversas dos clientes {waiting > 0 && <span className="ml-1 rounded-full bg-[#d92323] px-2.5 py-0.5 text-sm font-black text-white">{waiting} chamando você</span>}</h3>
+        <p className="mt-1 text-xs text-[#5c6b62]">Cada mensagem some sozinha 7 dias depois dela — conversa sem mensagem nova há 7 dias sai daqui.</p>
+        {chats.isPending && <p className="mt-2 text-sm text-[#5c6b62]">Carregando conversas…</p>}
+        {chats.data && chats.data.chats.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">Nenhuma conversa ainda. Quando um cliente falar com o atendimento na página da sua loja, a conversa aparece aqui.</p>}
+        <ul className="mt-2 divide-y divide-[#eeeeea]">
+          {(chats.data?.chats ?? []).map((c) => (
+            <li key={c.id}>
+              <button type="button" onClick={() => setSelectedChat(selectedChat === c.id ? null : c.id)} className="flex w-full items-start gap-3 px-1 py-3 text-left" aria-expanded={selectedChat === c.id}>
+                <span className="min-w-0 flex-1">
+                  <span className="flex flex-wrap items-center gap-2">
+                    <strong className="font-display">{c.customerName || "Cliente"}</strong>
+                    {c.customerPhone && <span className="text-xs font-semibold text-[#5c6b62]">{c.customerPhone}</span>}
+                    {c.needsHuman && <span className="rounded-full bg-[#d92323] px-2 py-0.5 text-[11px] font-black text-white">CHAMOU VOCÊ</span>}
+                  </span>
+                  <span className="mt-0.5 block truncate text-sm text-[#5c6b62]">{c.lastMessage || "—"}</span>
+                  {c.needsHuman && c.handoffReason && <span className="mt-0.5 block text-xs font-bold text-[#d92323]">Motivo: {c.handoffReason}</span>}
+                  <span className="mt-0.5 block text-xs text-[#5c6b62]">{c.messageCount} mensagens · última em {new Date(c.updatedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+                </span>
+                <ChevronDown size={18} className={`mt-1 shrink-0 text-[#5c6b62] ${selectedChat === c.id ? "rotate-180" : ""}`} />
+              </button>
+              {selectedChat === c.id && (
+                <div className="pb-4 pl-1 pr-1">
+                  {detail.isPending && <p className="text-sm text-[#5c6b62]">Carregando a conversa…</p>}
+                  {detail.data && (
+                    <>
+                      <div className="grid max-h-80 gap-2 overflow-y-auto rounded-2xl bg-[#f6f6f3] p-3">
+                        {detail.data.messages.map((m) => (
+                          <div key={m.id} className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm leading-snug ${m.role === "cliente" ? "justify-self-end bg-[#7c3aed] text-white" : "justify-self-start bg-white text-[#14201b] border border-[#e7e7e0]"}`}>
+                            <span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide opacity-70">{m.role === "cliente" ? (detail.data.customerName || "Cliente") : "Atendimento IA"}</span>
+                            {m.text}
+                          </div>
+                        ))}
+                      </div>
+                      {detail.data.needsHuman && (
+                        <button type="button" disabled={handled.isPending} onClick={() => handled.mutate(c.id)} className="mt-2 rounded-xl bg-emerald-600 px-4 py-2.5 font-display text-sm font-bold text-white disabled:opacity-50">
+                          <Check size={16} className="mr-1 inline" /> Já atendi — marcar como atendido
+                        </button>
+                      )}
+                      <p className="mt-2 text-xs text-[#5c6b62]">Os pedidos que a IA cria aparecem em Pedidos, como qualquer pedido — lá você aceita, corrige ou cancela normalmente.</p>
+                    </>
+                  )}
+                </div>
+              )}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </section>
+  );
+}
+
+/* --------------------- Saúde do Sistema (tela do lojista) --------------------- */
+
+type HealthEvent = ApiResponse<typeof api, "listHealthEvents">["events"][number];
+
+export function HealthEventCard({ ev, onResolve, onOpenRef, showStore }: { ev: HealthEvent; onResolve?: () => void; onOpenRef?: () => void; showStore?: boolean }) {
+  const sev = ev.severity === "critico"
+    ? { label: "Importante", cls: "bg-red-100 text-red-800" }
+    : ev.severity === "alerta"
+      ? { label: "Atenção", cls: "bg-amber-100 text-amber-900" }
+      : { label: "Informação", cls: "bg-sky-100 text-sky-900" };
+  const status = ev.status === "corrigido"
+    ? { label: "Corrigido sozinho", cls: "bg-emerald-100 text-emerald-800" }
+    : ev.status === "resolvido"
+      ? { label: "Resolvido", cls: "bg-emerald-100 text-emerald-800" }
+      : { label: "Esperando você", cls: "bg-[#14201b] text-white" };
+  return (
+    <article className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${sev.cls}`}>{sev.label}</span>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${status.cls}`}>{status.label}</span>
+        {showStore && ev.storeName && <span className="text-xs font-bold text-[#5c6b62]">{ev.storeName}</span>}
+        <span className="ml-auto text-xs text-[#5c6b62]">{new Date(ev.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
+      </div>
+      <h4 className="mt-2 font-display font-black leading-tight">{ev.title}</h4>
+      {ev.detail && <p className="mt-1 text-sm text-[#5c6b62]">{ev.detail}</p>}
+      {ev.actionTaken && <p className="mt-2 rounded-xl bg-[#f6f6f3] px-3 py-2 text-sm"><strong>{ev.status === "corrigido" ? "O que foi feito: " : "O que fazer: "}</strong>{ev.actionTaken}</p>}
+      {(onResolve || onOpenRef) && ev.status === "aberto" && (
+        <div className="mt-3 flex flex-wrap gap-2">
+          {onOpenRef && <button type="button" onClick={onOpenRef} className="rounded-xl bg-[#0e7490] px-3.5 py-2.5 font-display text-sm font-bold text-white">Abrir onde resolve</button>}
+          {onResolve && <button type="button" onClick={onResolve} className="rounded-xl border border-[#d8d8d2] px-3.5 py-2.5 font-display text-sm font-bold">Marcar como resolvido</button>}
+        </div>
+      )}
+    </article>
+  );
+}
+
+export function SaudeTab({ store, onNavigate }: { store: Store; onNavigate: (k: PanelScreen) => void }) {
+  const qc = useQueryClient();
+  const check = useQuery({ queryKey: ["health-check", store.id], queryFn: () => api.runHealthCheck({ storeId: store.id }) });
+  const resolve = useMutation({
+    mutationFn: async (eventId: number) => api.resolveHealthEvent({ eventId, storeId: store.id }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["health-check", store.id] }); qc.invalidateQueries({ queryKey: ["health-events", store.id] }); },
+  });
+  const openRef = (ev: HealthEvent) => {
+    if (ev.refType === "item") onNavigate("cardapio");
+    else if (ev.refType === "pedido") onNavigate("pedidos");
+    else if (ev.refType === "chat") onNavigate("atendimento");
+    else onNavigate("config");
+  };
+  const events = check.data?.events ?? [];
+  const open = events.filter((e) => e.status === "aberto");
+  const fixedTotal = events.filter((e) => e.status === "corrigido").length;
+  return (
+    <section className="mt-4 space-y-4">
+      <div>
+        <p className="mt-1 text-sm text-[#5c6b62]">A IA de monitoramento confere sua loja por dentro: pedidos travados, item sem preço, item sem grupo, estoque errado, loja fechada com pedido andando, total que não confere e cliente esperando no Atendimento IA. O que é seguro, ela corrige sozinha e registra aqui — <strong>sem nunca apagar pedido, cliente, item ou configuração</strong>. O que precisa da sua decisão, ela só avisa e sugere o caminho.</p>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
+          <p className="font-display text-2xl font-black">{check.isPending ? "…" : open.length}</p>
+          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Avisos esperando você</p>
+        </div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
+          <p className="font-display text-2xl font-black">{check.isPending ? "…" : fixedTotal}</p>
+          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Corrigidos sozinhos (histórico)</p>
+        </div>
+        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
+          <p className="font-display text-2xl font-black">{check.data ? check.data.fixedNow : "…"}</p>
+          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Corrigidos nesta verificação</p>
+        </div>
+      </div>
+      <button type="button" disabled={check.isFetching} onClick={() => { void check.refetch(); }} className="w-full rounded-xl bg-[#0e7490] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
+        {check.isFetching ? "Verificando sua loja…" : "Verificar agora"}
+      </button>
+      {check.isError && <p role="alert" className="text-sm font-semibold text-red-600">Não foi possível verificar agora. Toque em "Verificar agora" para tentar de novo.</p>}
+      {check.data && open.length === 0 && (
+        <p className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 font-display font-bold text-emerald-900">Tudo certo por aqui: nenhum problema aberto na sua loja nesta verificação.</p>
+      )}
+      {open.length > 0 && (
+        <div className="space-y-3">
+          <h3 className="font-display text-lg font-black">Precisa da sua atenção</h3>
+          {open.map((ev) => (<HealthEventCard key={ev.id} ev={ev} onResolve={() => resolve.mutate(ev.id)} onOpenRef={() => openRef(ev)} />))}
+        </div>
+      )}
+      {events.filter((e) => e.status !== "aberto").length > 0 && (
+        <div className="space-y-3">
+          <h3 className="font-display text-lg font-black">Histórico — corrigidos e resolvidos</h3>
+          {events.filter((e) => e.status !== "aberto").map((ev) => (<HealthEventCard key={ev.id} ev={ev} />))}
+        </div>
+      )}
+      <p className="text-xs text-[#5c6b62]">A verificação roda quando você abre esta tela e quando toca em "Verificar agora". Nenhuma correção automática apaga dados: as únicas correções sozinhas são pausar um item quebrado (sem preço ou sem grupo) e zerar um estoque negativo — tudo registrado acima, e você desfaz quando quiser no cardápio.</p>
+    </section>
+  );
+}
+
+/* --------------- Saúde do Sistema (administrador geral) --------------- */
+
+export function SaudeGeralSection() {
+  const qc = useQueryClient();
+  const [ran, setRan] = useState(false);
+  const check = useQuery({ queryKey: ["health-platform"], queryFn: () => api.runPlatformHealthCheck({ adminToken: readOwnerToken() }), enabled: ran });
+  const events = useQuery({ queryKey: ["health-events-all"], queryFn: () => api.listHealthEvents({ storeId: null, adminToken: readOwnerToken() }) });
+  const resolve = useMutation({
+    mutationFn: async (eventId: number) => api.resolveHealthEvent({ eventId, storeId: null, adminToken: readOwnerToken() }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["health-events-all"] }); qc.invalidateQueries({ queryKey: ["health-platform"] }); },
+  });
+  const shown = (ran && check.data ? check.data.events : events.data?.events) ?? [];
+  const open = shown.filter((e) => e.status === "aberto");
+  return (
+    <section className="mt-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
+      <h2 className="flex items-center gap-2 font-display text-xl font-black"><HeartPulse size={21} className="text-[#0e7490]" /> Saúde do Sistema — todas as lojas</h2>
+      <p className="mt-1 text-sm text-[var(--dim)]">A IA de monitoramento confere todas as lojas: pedidos travados, itens sem preço, loja fechada com pedidos e o resto. Ela corrige sozinha só o que é seguro (sem apagar nada) e registra tudo aqui e no painel de cada lojista.</p>
+      <button type="button" disabled={check.isFetching} onClick={() => { setRan(true); void check.refetch(); }} className="mt-3 rounded-xl bg-[#0e7490] px-4 py-3 font-display font-bold text-white disabled:opacity-50">
+        {check.isFetching ? "Verificando todas as lojas…" : "Verificar todas as lojas agora"}
+      </button>
+      {ran && check.data && (
+        <ul className="mt-3 divide-y divide-[var(--border)]">
+          {check.data.stores.map((s) => (
+            <li key={s.storeId} className="flex flex-wrap items-center gap-2 py-2 text-sm">
+              <strong className="font-display">{s.storeName}</strong>
+              <span className={s.openCount === 0 ? "font-semibold text-emerald-700" : "font-semibold text-amber-700"}>{s.openCount === 0 ? "Tudo certo" : `${s.openCount} ${s.openCount === 1 ? "aviso aberto" : "avisos abertos"}${s.criticalCount > 0 ? ` (${s.criticalCount} importante${s.criticalCount > 1 ? "s" : ""})` : ""}`}</span>
+              {s.fixedNow > 0 && <span className="font-semibold text-emerald-700">· {s.fixedNow} corrigido(s) agora</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {open.length > 0 && (
+        <div className="mt-4 space-y-3">
+          <h3 className="font-display font-black">Avisos abertos em todas as lojas ({open.length})</h3>
+          {open.slice(0, 20).map((ev) => (<HealthEventCard key={ev.id} ev={ev} showStore onResolve={() => resolve.mutate(ev.id)} />))}
+        </div>
+      )}
+      {!check.isFetching && open.length === 0 && (
+        <p className="mt-3 text-sm font-semibold text-emerald-700">Nenhum aviso aberto no momento.</p>
+      )}
+    </section>
+  );
+}
+
+/**
+ * Aviso de mensalidade no painel (pedido do Eduardo, 2026-12-13): o lojista
+ * vê no painel que a mensalidade está para vencer dia 10, com o valor e o
+ * botão para Suporte > Pagamento Mensalidade. Dias 11-12 viram aviso de
+ * tolerância; do dia 13 em diante, o aviso de loja bloqueada. Sem fatura
+ * em aberto (paga ou faixa grátis), nenhum banner aparece.
+ */
+function MensalidadeBanner({ storeId, onOpen }: { storeId: number; onOpen: () => void }) {
+  const q = useQuery({
+    queryKey: ["mensalidade-notice", storeId],
+    queryFn: () => api.getMensalidadeNotice({ storeId }),
+    refetchInterval: 60_000,
+  });
+  const notice = q.data;
+  if (!notice || notice.phase === "nenhuma") return null;
+  const due = notice.dueDate ? new Date(`${notice.dueDate}T12:00:00`) : null;
+  const dueDay = due ? due.getDate() : 10;
+  const toleranceEndDay = due ? new Date(due.getFullYear(), due.getMonth(), due.getDate() + 2).getDate() : 12;
+  const extra = notice.openCount > 1 ? ` (${notice.openCount} faturas em aberto, ${fmt(notice.totalAmountCents)} no total)` : "";
+  // Quadradinho VERMELHO bem visível no topo do painel (especificação do
+  // Eduardo, 2026-12-13), tocável inteiro: leva para Suporte > Pagamento
+  // Mensalidade. Sem fatura em aberto, nada aparece (phase "nenhuma" acima).
+  const text = notice.phase === "bloqueado"
+    ? `⚠️ Loja bloqueada por mensalidade vencida — venceu dia ${dueDay} (${fmt(notice.amountCents)})${extra}. Toque para pagar e liberar.`
+    : notice.phase === "tolerancia"
+      ? `⚠️ Sua mensalidade venceu dia ${dueDay} (${fmt(notice.amountCents)})${extra} — tolerância até dia ${toleranceEndDay}, depois bloqueia. Toque para pagar.`
+      : `⚠️ Sua mensalidade está para vencer — vencimento dia ${dueDay} (${fmt(notice.amountCents)})${extra}. Toque para pagar.`;
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      role={notice.phase === "vence" ? "status" : "alert"}
+      aria-label={`${text} Abrir Pagamento Mensalidade.`}
+      className="mt-4 flex w-full items-center gap-3 rounded-2xl border-2 border-red-700 bg-red-600 p-4 text-left text-white shadow-sm"
+    >
+      <Wallet size={24} className="shrink-0" />
+      <span className="min-w-0 flex-1 font-display font-black leading-snug">{text}</span>
+      <span className="shrink-0 rounded-xl bg-white px-3 py-2 font-display text-sm font-black text-red-700">Pagar</span>
+    </button>
+  );
+}
+
+/**
+ * Minhas lojas (multicidade): todas as lojas do mesmo dono num lugar só —
+ * achar pela busca/cidade, ver aberta/fechada, pendentes e vendas, trocar
+ * de loja com um toque e criar outra loja (outra cidade) já com os dados dele.
+ * A Equipe mora aqui dentro, no espacinho do dono (Eduardo, 2026-12-16):
+ * sem botão próprio na grade, aba ao lado das lojas, escolhendo de qual
+ * loja é a equipe quando o dono tem mais de uma.
+ */
+function MinhasLojasTab({ store, onSelectStore, onLoja, access = OWNER_ACCESS, initialTab = "lojas" }: {
+  store: Store;
+  onSelectStore: (id: number) => void;
+  onLoja: (id: number) => void;
+  access?: PanelAccess;
+  initialTab?: "lojas" | "equipe";
+}) {
+  const mine = useQuery({ queryKey: ["my-stores", store.id], queryFn: () => api.listMyStores({ storeId: store.id }) });
+  const [search, setSearch] = useState("");
+  const [creating, setCreating] = useState(false);
+  const [aba, setAba] = useState<"lojas" | "equipe">(initialTab);
+  const [equipeStoreId, setEquipeStoreId] = useState<number | null>(null);
+  const all = mine.data?.stores ?? [store];
+  const q = foldText(search.trim());
+  const visible = all.filter((st) => !q || foldText(st.name).includes(q) || foldText(st.cityLabel).includes(q) || foldText(st.segment).includes(q) || foldText(st.slug).includes(q));
+  const byCity = new Map<string, Store[]>();
+  for (const st of visible) {
+    const key = st.cityLabel || "Sem cidade cadastrada";
+    byCity.set(key, [...(byCity.get(key) ?? []), st]);
+  }
+  const totalPending = all.reduce((sum, st) => sum + st.pendingOrders, 0);
+  const totalToday = all.reduce((sum, st) => sum + st.todaySalesCents, 0);
+  const totalMonth = all.reduce((sum, st) => sum + st.monthSalesCents, 0);
+  const equipeStore = all.find((st) => st.id === equipeStoreId) ?? store;
+  return (
+    <section className="mt-5 space-y-4">
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <h2 className="font-display text-xl font-black">Minhas lojas</h2>
+        <p className="mt-1 text-sm text-[#5c6b62]">O seu espaço de dono: as suas lojas e a equipe de cada uma, tudo junto aqui.</p>
+        <div className="mt-3 grid grid-cols-2 gap-2">
+          {([
+            { v: "lojas", label: "Minhas lojas" },
+            { v: "equipe", label: "Equipe" },
+          ] as const).map((a) => (
+            <button key={a.v} type="button" aria-pressed={aba === a.v} onClick={() => setAba(a.v)}
+              className={`rounded-full px-2 py-2.5 text-[13px] font-black leading-tight sm:text-sm ${aba === a.v ? "bg-[#171310] text-white" : "bg-[#f1ead9] text-[#6b6252]"}`}>
+              {a.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {aba === "equipe" ? (
+        <div className="space-y-4">
+          {all.length > 1 && (
+            <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+              <p className="font-display font-black">Equipe de qual loja?</p>
+              <p className="mt-1 text-sm text-[#5c6b62]">Cada loja tem a equipe dela. Toque na loja para ver e mexer na equipe dela — sem trocar de painel.</p>
+              <div className="mt-3 flex flex-wrap gap-2">
+                {all.map((st) => (
+                  <button key={st.id} type="button" aria-pressed={equipeStore.id === st.id} onClick={() => setEquipeStoreId(st.id)}
+                    className={`rounded-full px-3 py-2 text-sm font-black ${equipeStore.id === st.id ? "bg-teal-700 text-white" : "bg-[#f1ead9] text-[#6b6252]"}`}>
+                    {st.name}{st.cityLabel ? ` — ${st.cityLabel}` : ""}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <EquipeTab key={equipeStore.id} store={equipeStore} access={access} />
+        </div>
+      ) : (<>
+      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
+        <p className="font-display text-lg font-black">
+          {all.length === 1 ? "Você tem 1 loja no MaiaFood" : `Você tem ${all.length} lojas no MaiaFood`}
+        </p>
+        <p className="mt-1 text-sm text-[#5c6b62]">
+          Todas as suas lojas juntas aqui: toque em <strong>Abrir painel</strong> para trocar de loja sem sair e sem digitar senha de novo.
+          {all.length > 1 ? ` Hoje: ${fmt(totalToday)} · Mês: ${fmt(totalMonth)} · ${totalPending} pedido${totalPending === 1 ? "" : "s"} pendente${totalPending === 1 ? "" : "s"} somando todas.` : " Tem loja em outra cidade? Crie abaixo com o mesmo e-mail e a mesma senha — ela entra nesta lista."}
+        </p>
+        <div className="mt-3 max-w-md">
+          <label htmlFor="my-stores-search" className={labelCls}>Buscar minha loja ou cidade</label>
+          <input id="my-stores-search" className={inputCls} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Ex.: Rolândia, nome da loja…" />
+        </div>
+      </div>
+      {mine.isPending && <p className="text-[#5c6b62]">Carregando suas lojas…</p>}
+      {!mine.isPending && visible.length === 0 && (
+        <p role="status" className="rounded-xl bg-[#f6f6f3] px-4 py-3 font-semibold">Nenhuma loja sua com “{search.trim()}”. Apague a busca para ver todas.</p>
+      )}
+      {[...byCity.entries()].map(([cityLabel, cityStores]) => (
+        <div key={cityLabel}>
+          <h3 className="flex items-center gap-1.5 font-display text-base font-black"><MapPin size={17} /> {cityLabel} <span className="text-sm font-bold text-[#5c6b62]">· {cityStores.length} {cityStores.length === 1 ? "loja" : "lojas"}</span></h3>
+          <div className="mt-2 grid gap-3 sm:grid-cols-2">
+            {cityStores.map((st) => (
+              <article key={st.id} className={`rounded-2xl border-2 bg-white p-4 ${st.id === store.id ? "border-[var(--accent)]" : "border-[#e7e7e0]"}`}>
+                <div className="flex items-start justify-between gap-2">
+                  <h4 className="font-display text-lg font-black">{st.name}</h4>
+                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-black ${st.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{st.isOpen ? "Aberta" : "Fechada"}</span>
+                </div>
+                <p className="mt-0.5 text-sm font-semibold text-[#5c6b62]">{st.segment}{st.cityLabel ? ` · ${st.cityLabel}` : " · sem cidade cadastrada"}</p>
+                <p className="mt-1 break-all text-sm font-semibold text-[var(--accent)]">{storeFullLink(st.slug)}</p>
+                <dl className="mt-2 grid grid-cols-3 gap-2 text-center text-sm">
+                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Pendentes</dt><dd className="font-display font-black">{st.pendingOrders}</dd></div>
+                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Hoje</dt><dd className="font-display font-black">{fmt(st.todaySalesCents)}</dd></div>
+                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Mês</dt><dd className="font-display font-black">{fmt(st.monthSalesCents)}</dd></div>
+                </dl>
+                {st.approvalStatus !== "aprovada" && <p className="mt-2 text-sm font-bold text-red-700">Marketplace: {st.approvalStatus === "aguardando" ? "aguardando aprovação" : st.approvalStatus === "recusada" ? "recusada" : "suspensa"}</p>}
+                {!st.city && <p className="mt-2 rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">Sem cidade cadastrada: ela não aparece no marketplace por cidade. Abra o painel dela e preencha em Configurações → Gerais.</p>}
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {st.id === store.id ? (
+                    <span className="inline-flex items-center rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]">Você está nesta loja</span>
+                  ) : (
+                    <button type="button" onClick={() => onSelectStore(st.id)} className="rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]">Abrir painel</button>
+                  )}
+                  <button type="button" onClick={() => onLoja(st.id)} className={btnGhost}>Ver cardápio</button>
+                </div>
+              </article>
+            ))}
+          </div>
+        </div>
+      ))}
+      <div className="rounded-2xl border-2 border-dashed border-[#d8d8d2] bg-white p-4">
+        <p className="font-display font-black">Outra loja sua, em outra cidade?</p>
+        <p className="mt-1 text-sm text-[#5c6b62]">Crie com o mesmo e-mail, CPF/CNPJ e a mesma senha — ela nasce aprovada, com link próprio, e entra nesta lista para você trocar entre todas.</p>
+        {!creating ? (
+          <button type="button" onClick={() => setCreating(true)} className={`${btnPrimary} mt-3`}><Plus size={18} /> Criar outra loja</button>
+        ) : (
+          <div className="mt-4 max-w-xl">
+            <CreateStoreForm
+              compact
+              initial={{ name: store.name, email: store.email, taxId: store.taxId, whatsapp: store.whatsapp, segment: store.segment }}
+              onCreated={(id) => { setCreating(false); onSelectStore(id); }}
+            />
+            <button type="button" onClick={() => setCreating(false)} className="mt-3 text-sm font-semibold text-[#5c6b62] underline underline-offset-2">Cancelar</button>
+          </div>
+        )}
+      </div>
+      </>)}
+    </section>
+  );
+}
+
+/* ------------------------- Equipe e permissões ------------------------- */
+
+function StaffLoginView({ onEnter }: { onEnter: (staff: StaffAccess, token: string) => void }) {
+  const [identifier, setIdentifier] = useState("");
+  const [password, setPassword] = useState("");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [choices, setChoices] = useState<StaffAccess[]>([]);
+  const login = async (staffId?: number) => {
+    setError("");
+    if (identifier.trim().length < 3) { setError("Digite o seu e-mail ou telefone cadastrado pelo dono."); return; }
+    if (!password) { setError("Digite a sua senha."); return; }
+    setBusy(true);
+    try {
+      const r = await api.loginStaff({ identifier: identifier.trim(), password, staffId: staffId ?? null });
+      if (r.access && r.token) { onEnter(r.access, r.token); return; }
+      setChoices(r.choices);
+      if (r.choices.length === 0) setError("Não foi possível entrar agora. Tente de novo.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível entrar agora. Tente de novo.");
+    } finally { setBusy(false); }
+  };
+  return (
+    <section className="mx-auto mt-6 max-w-xl rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
+      <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Users size={26} className="text-[var(--accent)]" /> Sou da equipe — entrar</h1>
+      <p className="mt-1 text-sm text-[var(--dim)]">Gerente ou funcionário: entre com o <strong>seu</strong> e-mail ou telefone e a <strong>sua</strong> senha, cadastrados pelo dono em Equipe e permissões. Você cai só na sua loja e só abre o que o dono liberou — financeiro, relatórios, mensalidade e Pix ficam só com o dono — não tem como liberar para a equipe.</p>
+      <form className="mt-4 grid gap-3" onSubmit={(e) => { e.preventDefault(); void login(); }}>
         <div>
           <label htmlFor="staff-id" className={labelCls}>Seu e-mail ou telefone</label>
           <input id="staff-id" className={inputCls} value={identifier} onChange={(e) => setIdentifier(e.target.value)} placeholder="Ex.: gerente@email.com.br ou (00) 00000-0000" autoComplete="username" />
@@ -7909,673 +8576,6 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
           {editingId && <button type="button" onClick={resetForm} className={btnGhost}>Cancelar edição</button>}
         </div>
       </form>
-      <ul className="mt-3 space-y-2">
-            {checklist.map((c) => (
-              <li key={c.label} className="flex items-center gap-3 rounded-xl bg-[#f6f6f3] px-3 py-2.5">
-                <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full ${c.done ? "bg-emerald-600 text-white" : "border-2 border-[#d8d8d2] text-transparent"}`}><Check size={15} /></span>
-                <span className={`flex-1 text-sm font-semibold ${c.done ? "text-[#5c6b62] line-through" : ""}`}>{c.label}</span>
-                {!c.done && <button type="button" onClick={c.action} className="rounded-lg bg-[#d92323] px-3 py-2 text-sm font-bold text-white">{c.cta}</button>}
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-
-
-      {/* Mais da sua loja — funções que não estão na grade do print */}
-      {!q && (
-        <div>
-          <h3 className="mb-2 font-display text-sm font-black uppercase tracking-wide text-[#5c6b62]">Mais da sua loja</h3>
-          <div className="divide-y divide-[#eeeeea] overflow-hidden rounded-2xl border border-[#e7e7e0] bg-white">
-            {canAccessScreen(access, "meulink") && <ListRow label="Meu Link" desc={`Seu link: ${storeFullLink(store.slug)} — copiar, compartilhar, QR Code e trocar o final`} icon={<Link2 size={19} />} onClick={() => onNavigate("meulink")} />}
-            {canAccessScreen(access, "integracoes") && <ListRow label="Integrações / iFood" desc="Configurar a integração com o iFood" icon={<Link2 size={19} />} onClick={() => onNavigate("integracoes")} />}
-            {canAccessScreen(access, "social") && <ListRow label="Publicações / Rede social" desc="Publique fotos, promoções e novidades para seus clientes" icon={<Megaphone size={19} />} onClick={() => onNavigate("social")} />}
-            {canAccessScreen(access, "perfil") && <ListRow label="Perfil do lojista" desc="Seus dados, senha e status da loja" icon={<Users size={19} />} onClick={() => onNavigate("perfil")} />}
-          </div>
-        </div>
-      )}
-    </section>
-  );
-}
-
-function MeuLinkTab({ store, stores, onLoja }: { store: Store; stores: Store[]; onLoja: () => void }) {
-  const qc = useQueryClient();
-  const [copiedLink, setCopiedLink] = useState(false);
-  const [copiedMsg, setCopiedMsg] = useState(false);
-  const [copyMsg, setCopyMsg] = useState("");
-  const [qrUrl, setQrUrl] = useState("");
-  const [draft, setDraft] = useState(store.slug);
-  const [msg, setMsg] = useState("");
-  const [ok, setOk] = useState("");
-  const link = storeFullLink(store.slug);
-
-  useEffect(() => { setDraft(store.slug); }, [store.slug]);
-  useEffect(() => {
-    let alive = true;
-    QRCode.toDataURL(link, { width: 320, margin: 2 }).then((url) => { if (alive) setQrUrl(url); }).catch(() => { if (alive) setQrUrl(""); });
-    return () => { alive = false; };
-  }, [link]);
-
-  const normalized = draft.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase().trim().replace(/\s+/g, "-").replace(/[^a-z0-9-]+/g, "").replace(/-{2,}/g, "-").replace(/^-+|-+$/g, "");
-  const conflict = normalized && normalized !== store.slug ? stores.find((s) => s.id !== store.id && slugKey(s.slug) === slugKey(normalized)) : undefined;
-  const tooShort = normalized.length > 0 && normalized.length < 3;
-  const tooLong = normalized.length > 40;
-  const changed = normalized !== store.slug;
-
-  const save = useMutation({
-    mutationFn: async () => api.updateStoreSlug({ storeId: store.id, slug: draft }),
-    onSuccess: (r) => { setOk(`Pronto! Seu link agora é ${storeFullLink(r.slug)}.`); setMsg(""); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
-    onError: (e) => { setOk(""); setMsg(e instanceof Error ? e.message : "Não foi possível salvar o link."); },
-  });
-
-  const shareText = storeShareText(store.name, store.slug);
-  const waShareHref = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
-  const doCopy = async (text: string, which: "link" | "msg") => {
-    const ok = await copyTextToClipboard(text);
-    if (which === "link") setCopiedLink(ok); else setCopiedMsg(ok);
-    setCopyMsg(ok ? "" : "A cópia automática foi bloqueada neste aparelho. Toque no campo da mensagem pronta abaixo, selecione tudo e copie na mão — ou use o Compartilhar.");
-  };
-  const doShare = () => {
-    void shareTextNative(`Cardápio da ${store.name} no MaiaFood`, shareText).then((r) => {
-      if (r === "shared" || r === "cancelled") { setCopyMsg(""); return; }
-      const copied = copyTextSync(shareText);
-      setCopiedMsg(copied);
-      setCopyMsg(copied
-        ? "A folha de compartilhar não abre dentro deste aplicativo — já copiei a mensagem pronta da sua loja. Abra o WhatsApp, escolha a conversa e cole."
-        : "A folha de compartilhar não abre dentro deste aplicativo e a cópia automática também foi bloqueada. Toque na mensagem pronta abaixo, selecione tudo e copie na mão.");
-    });
-  };
-
-  return (
-    <section className="mt-5 max-w-2xl space-y-4">
-      <p className="text-sm text-[#5c6b62]">Este é o link da sua loja no MaiaFood, criado automaticamente do nome dela quando ela foi cadastrada. É ele que você manda para os seus clientes pedirem.</p>
-
-      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
-        <p className="text-xs font-black uppercase tracking-wide text-[#5c6b62]">Seu link — toque para entrar no cardápio</p>
-        <button type="button" onClick={onLoja} aria-label={`Abrir o cardápio da loja ${store.name} pelo link ${link}`} className="mt-1 flex w-full items-center gap-2 text-left">
-          <span className="min-w-0 break-all font-display text-2xl font-black text-[#14201b] underline decoration-[#d92323] decoration-2 underline-offset-4">{link}</span>
-          <ExternalLink size={22} className="shrink-0 text-[#d92323]" />
-        </button>
-        <p className="mt-1 text-xs font-semibold text-[#d92323]">Toque no link para abrir seu cardápio agora →</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" onClick={() => { void doCopy(link, "link"); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1a1a1a] px-4 py-3 font-display font-bold text-white">
-            <Copy size={17} /> {copiedLink ? "Link copiado!" : "Copiar Link"}
-          </button>
-          <button type="button" onClick={() => { void doShare(); }} className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-4 py-3 font-display font-bold text-white">
-            <Share2 size={17} /> Compartilhar
-          </button>
-          <a href={waShareHref} target="_blank" rel="noreferrer" className="inline-flex items-center gap-2 rounded-xl bg-[#1faa55] px-4 py-3 font-display font-bold text-white">
-            <MessageCircle size={17} /> WhatsApp
-          </a>
-          <button type="button" onClick={onLoja} className="inline-flex items-center gap-2 rounded-xl border border-[#d8d8d2] bg-white px-4 py-3 font-display font-bold text-[#14201b]">
-            <ExternalLink size={17} /> Abrir meu cardápio
-          </button>
-        </div>
-        {copyMsg && <p role="status" className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">{copyMsg}</p>}
-        <div className="mt-4 border-t border-[#eeeeea] pt-4">
-          <label htmlFor="meulink-msg-pronta" className="text-xs font-black uppercase tracking-wide text-[#5c6b62]">Mensagem pronta que vai para o cliente</label>
-          <textarea id="meulink-msg-pronta" readOnly rows={3} value={shareText} onFocus={(e) => e.target.select()} className="mt-1.5 w-full rounded-xl border border-[#d8d8d2] bg-[#f6f6f3] px-3 py-2.5 text-sm text-[#14201b] outline-none" />
-          <button type="button" onClick={() => { void doCopy(shareText, "msg"); }} className="mt-2 inline-flex items-center gap-2 rounded-xl border border-[#d8d8d2] bg-white px-3 py-2.5 font-display text-sm font-bold text-[#14201b]">
-            <Copy size={16} /> {copiedMsg ? "Mensagem copiada!" : "Copiar a mensagem inteira"}
-          </button>
-          <p className="mt-2 text-xs text-[#5c6b62]">Se a cópia automática não funcionar no seu aparelho, toque na mensagem, selecione tudo e copie na mão — ela já vai com o seu link dentro.</p>
-        </div>
-        <div className="mt-4 flex flex-col items-center gap-2 border-t border-[#eeeeea] pt-4 text-center">
-          {qrUrl
-            ? <img src={qrUrl} alt={`QR Code do link da loja ${store.name}`} className="h-48 w-48" />
-            : <p className="py-8 text-sm text-[#5c6b62]">Gerando o QR Code…</p>}
-          <p className="text-sm text-[#5c6b62]">QR Code do seu link — dentro do MaiaFood, ele abre direto o seu cardápio.</p>
-        </div>
-      </div>
-
-      {store.approvalStatus !== "aprovada" && (
-        <div className="rounded-2xl border-2 border-amber-300 bg-amber-50 p-4" role="status">
-          <p className="font-display font-black">Seu link já existe, mas a loja ainda não recebe pedidos por ele</p>
-          <p className="mt-1 text-sm text-[#5c6b62]">{store.approvalStatus === "aguardando" ? "Sua loja está aguardando a aprovação do Maia Food. Quem abrir o link vê o aviso de aguardando aprovação; os pedidos começam depois que o administrador aprovar." : store.approvalStatus === "recusada" ? "Sua loja foi recusada pelo Maia Food. Quem abrir o link vê o aviso e não consegue pedir." : "Sua loja está suspensa no Maia Food. Quem abrir o link vê o aviso e não consegue pedir."}</p>
-        </div>
-      )}
-
-      <form className="rounded-2xl border border-[#e7e7e0] bg-white p-4" onSubmit={(e) => { e.preventDefault(); if (changed && !conflict && !tooShort && !tooLong) save.mutate(); }}>
-        <h3 className="font-display text-lg font-black">Trocar o final do meu link</h3>
-        <p className="mt-1 text-sm text-[#5c6b62]">Use o nome da sua loja, sem espaços nem acentos, com hífen entre as palavras — por exemplo: <strong>pizzaria-do-bairro</strong>. Cada loja tem um final só seu: se outra loja já usar o final que você quer, aparece o aviso aqui.</p>
-        <label htmlFor="meu-link-final" className="mt-3 block text-sm font-semibold">Final do link</label>
-        <div className="mt-1 flex items-stretch overflow-hidden rounded-xl border border-[#d8d8d2] bg-white focus-within:border-[#d92323]">
-          <span className="flex items-center bg-[#f6f6f3] px-3 font-display text-base font-black text-[#5c6b62]">maiafood.com.br/</span>
-          <input id="meu-link-final" {...FIELDS.updateStoreSlug.slug} className="min-w-0 flex-1 px-3 py-3 text-base text-[#14201b] outline-none" value={draft} onChange={(e) => { setDraft(e.target.value); setOk(""); }} placeholder="nome-da-sua-loja" autoCapitalize="none" autoCorrect="off" />
-        </div>
-        {normalized && normalized !== draft.trim().toLowerCase() && <p className="mt-1 text-xs text-[#5c6b62]">Vai ficar assim: <strong>{storeFullLink(normalized)}</strong> (espaços e acentos são retirados automaticamente).</p>}
-        {conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">Este final já está em uso pela loja {conflict.name}. Escolha outro final para o seu link.</p>}
-        {tooShort && !conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">O final precisa de pelo menos 3 letras ou números.</p>}
-        {tooLong && !conflict && <p role="alert" className="mt-2 rounded-xl bg-red-50 px-3 py-2 text-sm font-semibold text-red-700">O final pode ter no máximo 40 caracteres.</p>}
-        {changed && !conflict && !tooShort && !tooLong && <p className="mt-2 rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700">Final disponível! Seu link vai ficar {storeFullLink(normalized)}.</p>}
-        {!changed && <p className="mt-2 text-sm text-[#5c6b62]">Este já é o final atual do seu link.</p>}
-        {msg && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{msg}</p>}
-        {ok && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{ok}</p>}
-        <button type="submit" disabled={!changed || Boolean(conflict) || tooShort || tooLong || save.isPending} className="mt-3 w-full rounded-xl bg-[#d92323] px-4 py-3.5 font-display font-black text-white disabled:opacity-40">
-          {save.isPending ? "Salvando…" : "Salvar novo final do link"}
-        </button>
-        <p className="mt-2 text-xs text-[#5c6b62]">Atenção: se trocar o final, o link antigo para de abrir a sua loja. Avise seus clientes e passe a usar o link novo.</p>
-      </form>
-
-      <div className="rounded-2xl border border-[#e7e7e0] bg-[#f6f6f3] p-4">
-        <p className="font-display font-black">Como o link funciona hoje</p>
-        <p className="mt-1 text-sm text-[#5c6b62]">{LINK_STATUS_NOTE}</p>
-      </div>
-    </section>
-  );
-}
-
-function ConsultorTab({ store, menu, onNavigate }: { store: Store; menu: Menu | undefined; onNavigate: (k: PanelScreen) => void }) {
-  const itemCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted).length, 0) ?? store.itemCount;
-  const pausedCount = menu?.categories.reduce((s, c) => s + c.items.filter((i) => !i.deleted && !i.available).length, 0) ?? 0;
-  const ticket = store.monthOrdersCount > 0 ? Math.round(store.monthSalesCents / store.monthOrdersCount) : 0;
-  const tips: { text: string; cta: string; go: PanelScreen }[] = [];
-  if (itemCount === 0) tips.push({ text: "Sua loja ainda não tem itens no cardápio. Crie o primeiro item para começar a vender.", cta: "Criar item", go: "cardapio" });
-  if (pausedCount > 0) tips.push({ text: `Você tem ${pausedCount} ${pausedCount === 1 ? "item pausado" : "itens pausados"}. Confira se algum já pode voltar a vender.`, cta: "Ver itens pausados", go: "pausar" });
-  if (store.pendingOrders > 0) tips.push({ text: `Há ${store.pendingOrders} ${store.pendingOrders === 1 ? "pedido novo esperando" : "pedidos novos esperando"} aceitação. Responder rápido aumenta a chance do cliente voltar.`, cta: "Ver pedidos", go: "pedidos" });
-  if (!store.loyaltyEnabled && store.loyaltyMode === "desativado") tips.push({ text: "Fidelidade/Cashback está desligado. Ativar faz o cliente voltar para gastar os pontos.", cta: "Ativar fidelidade", go: "fidelidade" });
-  if (store.todayOrdersCount === 0) tips.push({ text: "Nenhum pedido hoje ainda. Um disparo de WhatsApp no horário de pico costuma movimentar a loja.", cta: "Fazer um disparo", go: "disparos" });
-  tips.push({ text: "Descrições de item geradas com IA já estão no formulário do item (Editar Cardápio → item → Gerar com IA).", cta: "Abrir cardápio", go: "cardapio" });
-  return (
-    <section className="mt-5 max-w-2xl space-y-3">
-      <p className="text-sm text-[#5c6b62]">Dicas do Consultor IA a partir dos números reais da sua loja — sem inventar vendas nem clientes.</p>
-      <div className="grid grid-cols-3 gap-2">
-        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{fmt(store.monthSalesCents)}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Vendas do mês</p></div>
-        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{ticket > 0 ? fmt(ticket) : "—"}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Ticket médio do mês</p></div>
-        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3"><p className="font-display text-lg font-black">{itemCount}</p><p className="text-[11px] font-semibold text-[#5c6b62]">Itens no cardápio</p></div>
-      </div>
-      {tips.map((t) => (
-        <div key={t.text} className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#e7e7e0] bg-white p-4">
-          <Bot size={22} className="shrink-0 text-[#14b8a6]" />
-          <p className="min-w-0 flex-1 text-sm font-semibold">{t.text}</p>
-          <button type="button" onClick={() => onNavigate(t.go)} className="rounded-lg bg-[#14b8a6] px-3 py-2 text-sm font-bold text-white">{t.cta}</button>
-        </div>
-      ))}
-      <p className="text-xs text-[#5c6b62]">O consultor completo com conversa por IA entra num próximo módulo. Por enquanto, os relatórios completos estão na tela Relatórios gerais.</p>
-      <button type="button" onClick={() => onNavigate("relatorios")} className={btnGhost}>Abrir Relatórios gerais</button>
-    </section>
-  );
-}
-
-function FecharTab({ store }: { store: Store }) {
-  const qc = useQueryClient();
-  const [msg, setMsg] = useState("");
-  const [ok, setOk] = useState("");
-  const channels = useMutation({
-    mutationFn: async (a: { isOpen: boolean; deliveryOpen: boolean; onlineOpen?: boolean; ifoodOpen?: boolean; clearScheduledClose?: boolean }) => api.setStoreChannels({ storeId: store.id, scheduledPause: store.scheduledPause, ...a }),
-    onSuccess: () => { setOk("Pronto — o status da loja foi atualizado."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
-    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível atualizar a loja."),
-  });
-  return (
-    <section className="mt-5 max-w-2xl space-y-3">
-      <p className="text-sm text-[#5c6b62]">Só fechar e reabrir aqui: feche a loja inteira, só o delivery, ou agende um fechamento (férias, feriado).</p>
-      <div className={`rounded-2xl border-2 p-4 ${store.isOpen ? "border-emerald-200 bg-emerald-50" : "border-red-200 bg-red-50"}`}>
-        <p className="font-display font-black">{store.isOpen ? "Sua loja está aberta agora" : "Sua loja está fechada agora"}</p>
-        <p className="mt-1 text-sm text-[#5c6b62]">Delivery: {store.deliveryOpen ? "aberto" : "fechado"}{store.scheduledPause ? ` · Fechamento agendado: ${store.scheduledPause}` : ""}</p>
-      </div>
-      {msg && <p role="alert" className="text-sm font-semibold text-red-600">{msg}</p>}
-      {ok && <p role="status" className="text-sm font-semibold text-emerald-600">{ok}</p>}
-      <div className="grid gap-2">
-        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: false, deliveryOpen: false }); }} className="rounded-xl bg-[#dd3b3b] px-4 py-3.5 text-left font-display font-bold text-white">Fechar a loja temporariamente<span className="block text-xs font-semibold opacity-90">para tudo: delivery, mesa e retirada</span></button>
-        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: false }); }} className="rounded-xl bg-amber-500 px-4 py-3.5 text-left font-display font-bold text-white">Fechar só o delivery<span className="block text-xs font-semibold opacity-90">mesa e retirada continuam funcionando</span></button>
-        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: store.deliveryOpen, onlineOpen: false, ifoodOpen: false }); }} className="rounded-xl bg-[#2c3e50] px-4 py-3.5 text-left font-display font-bold text-white">Fechar MaiaFood + iFood<span className="block text-xs font-semibold opacity-90">mesa, retirada e PDV continuam funcionando</span></button>
-        <button type="button" disabled={channels.isPending} onClick={() => { setMsg(""); setOk(""); channels.mutate({ isOpen: true, deliveryOpen: true, onlineOpen: true, ifoodOpen: true, clearScheduledClose: true }); }} className="rounded-xl bg-emerald-600 px-4 py-3.5 text-left font-display font-bold text-white">Reabrir tudo</button>
-      </div>
-      <p className="text-sm text-[#5c6b62]">Para agendar um fechamento com data e hora (férias, feriado), use <strong>Agendar Fechamento</strong> no Início do painel, logo abaixo do nome da loja.</p>
-    </section>
-  );
-}
-
-/* --------------------- Atendimento IA (tela do lojista) --------------------- */
-
-export function AtendimentoIaTab({ store, onLoja }: { store: Store; onLoja: () => void }) {
-  const qc = useQueryClient();
-  const [enabled, setEnabled] = useState(store.aiSupportEnabled);
-  const [welcome, setWelcome] = useState(store.aiWelcomeMessage);
-  const [rules, setRules] = useState(store.aiHandoffRules);
-  const [msg, setMsg] = useState("");
-  const [selectedChat, setSelectedChat] = useState<number | null>(null);
-  const chats = useQuery({ queryKey: ["ai-chats", store.id], queryFn: () => api.listAiChats({ storeId: store.id }), refetchInterval: 10000 });
-  const detail = useQuery({ queryKey: ["ai-chat-detail", store.id, selectedChat], queryFn: () => api.getAiChatMessages({ storeId: store.id, chatId: selectedChat ?? 0 }), enabled: selectedChat !== null });
-  const save = useMutation({
-    mutationFn: async () => api.saveAiSupportConfig({ storeId: store.id, enabled, welcomeMessage: welcome.trim(), handoffRules: rules.trim() }),
-    onSuccess: () => { setMsg("Configuração do Atendimento IA salva."); qc.invalidateQueries({ queryKey: ["stores"] }); qc.invalidateQueries({ queryKey: ["menu", store.id] }); },
-    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível salvar agora."),
-  });
-  const handled = useMutation({
-    mutationFn: async (chatId: number) => api.markAiChatHandled({ storeId: store.id, chatId }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["ai-chats", store.id] }); qc.invalidateQueries({ queryKey: ["ai-chat-detail", store.id, selectedChat] }); },
-    onError: (e) => setMsg(e instanceof Error ? e.message : "Não foi possível marcar como atendido."),
-  });
-  const waiting = (chats.data?.chats ?? []).filter((c) => c.needsHuman).length;
-
-  return (
-    <section className="mt-4 space-y-4">
-      <div>
-        <p className="mt-1 text-sm text-[#5c6b62]">O atendimento virtual da sua loja, dentro do MaiaFood: responde o cliente com o seu cardápio, seus preços e o status real dos pedidos dele, monta o pedido pela conversa e cria o pedido de verdade no seu painel. Quando não souber — ou o cliente pedir uma pessoa — ele chama você e mostra a conversa inteira aqui.</p>
-        <p className="mt-2 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-800">Por enquanto ele atende só dentro do MaiaFood. Responder direto no WhatsApp do cliente depende da integração oficial do WhatsApp Business, que ainda não está conectada — nada é fingido como enviado.</p>
-      </div>
-
-      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
-        <h3 className="font-display text-lg font-black">Configuração</h3>
-        <label className="mt-3 flex cursor-pointer items-center gap-3 rounded-xl border border-[#e7e7e0] px-4 py-3">
-          <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} className="h-6 w-6 shrink-0 accent-[#7c3aed]" aria-label="Ligar o Atendimento IA da loja" />
-          <span><strong className="block font-display">Atendimento IA ligado</strong><span className="text-sm text-[#5c6b62]">Desligado, o botão de conversa some da página da sua loja.</span></span>
-        </label>
-        <div className="mt-3">
-          <label htmlFor="ai-welcome" className={labelCls}>Mensagem de boas-vindas</label>
-          <textarea id="ai-welcome" {...FIELDS.saveAiSupportConfig.welcomeMessage} rows={3} className={inputCls} value={welcome} onChange={(e) => setWelcome(e.target.value)} placeholder={`Ex.: Olá! Sou o atendimento virtual da ${store.name}. Posso mostrar o cardápio, montar seu pedido e acompanhar seu pedido. Como posso ajudar?`} />
-          <p className="mt-1 text-xs text-[#5c6b62]">Se deixar vazio, o MaiaFood usa uma mensagem padrão com o nome da sua loja.</p>
-        </div>
-        <div className="mt-3">
-          <label htmlFor="ai-rules" className={labelCls}>Quando a IA deve chamar você (atendimento humano)</label>
-          <textarea id="ai-rules" {...FIELDS.saveAiSupportConfig.handoffRules} rows={3} className={inputCls} value={rules} onChange={(e) => setRules(e.target.value)} placeholder="Ex.: pedidos acima de R$ 200; encomendas para festa; qualquer reclamação; cliente pedindo desconto fora de cupom." />
-          <p className="mt-1 text-xs text-[#5c6b62]">Além das suas regras, a IA sempre chama você quando: o cliente pede para falar com uma pessoa, reclama de um pedido, quer cancelar ou alterar um pedido já feito, ou ela não entende o que o cliente quer.</p>
-        </div>
-        {msg && <p role="status" className="mt-2 text-sm font-semibold">{msg}</p>}
-        <div className="mt-3 flex flex-wrap gap-2">
-          <button type="button" disabled={save.isPending} onClick={() => { setMsg(""); save.mutate(); }} className="rounded-xl bg-[#7c3aed] px-4 py-3 font-display font-bold text-white disabled:opacity-50">{save.isPending ? "Salvando…" : "Salvar configuração"}</button>
-          <button type="button" onClick={onLoja} className={btnGhost}>Ver como o cliente vê (abrir minha loja)</button>
-        </div>
-      </div>
-
-      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
-        <h3 className="font-display text-lg font-black">Conversas dos clientes {waiting > 0 && <span className="ml-1 rounded-full bg-[#d92323] px-2.5 py-0.5 text-sm font-black text-white">{waiting} chamando você</span>}</h3>
-        <p className="mt-1 text-xs text-[#5c6b62]">Cada mensagem some sozinha 7 dias depois dela — conversa sem mensagem nova há 7 dias sai daqui.</p>
-        {chats.isPending && <p className="mt-2 text-sm text-[#5c6b62]">Carregando conversas…</p>}
-        {chats.data && chats.data.chats.length === 0 && <p className="mt-2 text-sm text-[#5c6b62]">Nenhuma conversa ainda. Quando um cliente falar com o atendimento na página da sua loja, a conversa aparece aqui.</p>}
-        <ul className="mt-2 divide-y divide-[#eeeeea]">
-          {(chats.data?.chats ?? []).map((c) => (
-            <li key={c.id}>
-              <button type="button" onClick={() => setSelectedChat(selectedChat === c.id ? null : c.id)} className="flex w-full items-start gap-3 px-1 py-3 text-left" aria-expanded={selectedChat === c.id}>
-                <span className="min-w-0 flex-1">
-                  <span className="flex flex-wrap items-center gap-2">
-                    <strong className="font-display">{c.customerName || "Cliente"}</strong>
-                    {c.customerPhone && <span className="text-xs font-semibold text-[#5c6b62]">{c.customerPhone}</span>}
-                    {c.needsHuman && <span className="rounded-full bg-[#d92323] px-2 py-0.5 text-[11px] font-black text-white">CHAMOU VOCÊ</span>}
-                  </span>
-                  <span className="mt-0.5 block truncate text-sm text-[#5c6b62]">{c.lastMessage || "—"}</span>
-                  {c.needsHuman && c.handoffReason && <span className="mt-0.5 block text-xs font-bold text-[#d92323]">Motivo: {c.handoffReason}</span>}
-                  <span className="mt-0.5 block text-xs text-[#5c6b62]">{c.messageCount} mensagens · última em {new Date(c.updatedAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
-                </span>
-                <ChevronDown size={18} className={`mt-1 shrink-0 text-[#5c6b62] ${selectedChat === c.id ? "rotate-180" : ""}`} />
-              </button>
-              {selectedChat === c.id && (
-                <div className="pb-4 pl-1 pr-1">
-                  {detail.isPending && <p className="text-sm text-[#5c6b62]">Carregando a conversa…</p>}
-                  {detail.data && (
-                    <>
-                      <div className="grid max-h-80 gap-2 overflow-y-auto rounded-2xl bg-[#f6f6f3] p-3">
-                        {detail.data.messages.map((m) => (
-                          <div key={m.id} className={`max-w-[85%] whitespace-pre-wrap rounded-2xl px-3 py-2 text-sm leading-snug ${m.role === "cliente" ? "justify-self-end bg-[#7c3aed] text-white" : "justify-self-start bg-white text-[#14201b] border border-[#e7e7e0]"}`}>
-                            <span className="mb-0.5 block text-[10px] font-black uppercase tracking-wide opacity-70">{m.role === "cliente" ? (detail.data.customerName || "Cliente") : "Atendimento IA"}</span>
-                            {m.text}
-                          </div>
-                        ))}
-                      </div>
-                      {detail.data.needsHuman && (
-                        <button type="button" disabled={handled.isPending} onClick={() => handled.mutate(c.id)} className="mt-2 rounded-xl bg-emerald-600 px-4 py-2.5 font-display text-sm font-bold text-white disabled:opacity-50">
-                          <Check size={16} className="mr-1 inline" /> Já atendi — marcar como atendido
-                        </button>
-                      )}
-                      <p className="mt-2 text-xs text-[#5c6b62]">Os pedidos que a IA cria aparecem em Pedidos, como qualquer pedido — lá você aceita, corrige ou cancela normalmente.</p>
-                    </>
-                  )}
-                </div>
-              )}
-            </li>
-          ))}
-        </ul>
-      </div>
-    </section>
-  );
-}
-
-/* --------------------- Saúde do Sistema (tela do lojista) --------------------- */
-
-type HealthEvent = ApiResponse<typeof api, "listHealthEvents">["events"][number];
-
-export function HealthEventCard({ ev, onResolve, onOpenRef, showStore }: { ev: HealthEvent; onResolve?: () => void; onOpenRef?: () => void; showStore?: boolean }) {
-  const sev = ev.severity === "critico"
-    ? { label: "Importante", cls: "bg-red-100 text-red-800" }
-    : ev.severity === "alerta"
-      ? { label: "Atenção", cls: "bg-amber-100 text-amber-900" }
-      : { label: "Informação", cls: "bg-sky-100 text-sky-900" };
-  const status = ev.status === "corrigido"
-    ? { label: "Corrigido sozinho", cls: "bg-emerald-100 text-emerald-800" }
-    : ev.status === "resolvido"
-      ? { label: "Resolvido", cls: "bg-emerald-100 text-emerald-800" }
-      : { label: "Esperando você", cls: "bg-[#14201b] text-white" };
-  return (
-    <article className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${sev.cls}`}>{sev.label}</span>
-        <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${status.cls}`}>{status.label}</span>
-        {showStore && ev.storeName && <span className="text-xs font-bold text-[#5c6b62]">{ev.storeName}</span>}
-        <span className="ml-auto text-xs text-[#5c6b62]">{new Date(ev.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}</span>
-      </div>
-      <h4 className="mt-2 font-display font-black leading-tight">{ev.title}</h4>
-      {ev.detail && <p className="mt-1 text-sm text-[#5c6b62]">{ev.detail}</p>}
-      {ev.actionTaken && <p className="mt-2 rounded-xl bg-[#f6f6f3] px-3 py-2 text-sm"><strong>{ev.status === "corrigido" ? "O que foi feito: " : "O que fazer: "}</strong>{ev.actionTaken}</p>}
-      {(onResolve || onOpenRef) && ev.status === "aberto" && (
-        <div className="mt-3 flex flex-wrap gap-2">
-          {onOpenRef && <button type="button" onClick={onOpenRef} className="rounded-xl bg-[#0e7490] px-3.5 py-2.5 font-display text-sm font-bold text-white">Abrir onde resolve</button>}
-          {onResolve && <button type="button" onClick={onResolve} className="rounded-xl border border-[#d8d8d2] px-3.5 py-2.5 font-display text-sm font-bold">Marcar como resolvido</button>}
-        </div>
-      )}
-    </article>
-  );
-}
-
-export function SaudeTab({ store, onNavigate }: { store: Store; onNavigate: (k: PanelScreen) => void }) {
-  const qc = useQueryClient();
-  const check = useQuery({ queryKey: ["health-check", store.id], queryFn: () => api.runHealthCheck({ storeId: store.id }) });
-  const resolve = useMutation({
-    mutationFn: async (eventId: number) => api.resolveHealthEvent({ eventId, storeId: store.id }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["health-check", store.id] }); qc.invalidateQueries({ queryKey: ["health-events", store.id] }); },
-  });
-  const openRef = (ev: HealthEvent) => {
-    if (ev.refType === "item") onNavigate("cardapio");
-    else if (ev.refType === "pedido") onNavigate("pedidos");
-    else if (ev.refType === "chat") onNavigate("atendimento");
-    else onNavigate("config");
-  };
-  const events = check.data?.events ?? [];
-  const open = events.filter((e) => e.status === "aberto");
-  const fixedTotal = events.filter((e) => e.status === "corrigido").length;
-  return (
-    <section className="mt-4 space-y-4">
-      <div>
-        <p className="mt-1 text-sm text-[#5c6b62]">A IA de monitoramento confere sua loja por dentro: pedidos travados, item sem preço, item sem grupo, estoque errado, loja fechada com pedido andando, total que não confere e cliente esperando no Atendimento IA. O que é seguro, ela corrige sozinha e registra aqui — <strong>sem nunca apagar pedido, cliente, item ou configuração</strong>. O que precisa da sua decisão, ela só avisa e sugere o caminho.</p>
-      </div>
-      <div className="grid grid-cols-3 gap-2">
-        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
-          <p className="font-display text-2xl font-black">{check.isPending ? "…" : open.length}</p>
-          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Avisos esperando você</p>
-        </div>
-        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
-          <p className="font-display text-2xl font-black">{check.isPending ? "…" : fixedTotal}</p>
-          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Corrigidos sozinhos (histórico)</p>
-        </div>
-        <div className="rounded-2xl border border-[#e7e7e0] bg-white p-3 text-center">
-          <p className="font-display text-2xl font-black">{check.data ? check.data.fixedNow : "…"}</p>
-          <p className="text-[11px] font-semibold leading-tight text-[#5c6b62]">Corrigidos nesta verificação</p>
-        </div>
-      </div>
-      <button type="button" disabled={check.isFetching} onClick={() => { void check.refetch(); }} className="w-full rounded-xl bg-[#0e7490] px-4 py-3.5 font-display text-base font-black text-white disabled:opacity-50">
-        {check.isFetching ? "Verificando sua loja…" : "Verificar agora"}
-      </button>
-      {check.isError && <p role="alert" className="text-sm font-semibold text-red-600">Não foi possível verificar agora. Toque em "Verificar agora" para tentar de novo.</p>}
-      {check.data && open.length === 0 && (
-        <p className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 font-display font-bold text-emerald-900">Tudo certo por aqui: nenhum problema aberto na sua loja nesta verificação.</p>
-      )}
-      {open.length > 0 && (
-        <div className="space-y-3">
-          <h3 className="font-display text-lg font-black">Precisa da sua atenção</h3>
-          {open.map((ev) => (<HealthEventCard key={ev.id} ev={ev} onResolve={() => resolve.mutate(ev.id)} onOpenRef={() => openRef(ev)} />))}
-        </div>
-      )}
-      {events.filter((e) => e.status !== "aberto").length > 0 && (
-        <div className="space-y-3">
-          <h3 className="font-display text-lg font-black">Histórico — corrigidos e resolvidos</h3>
-          {events.filter((e) => e.status !== "aberto").map((ev) => (<HealthEventCard key={ev.id} ev={ev} />))}
-        </div>
-      )}
-      <p className="text-xs text-[#5c6b62]">A verificação roda quando você abre esta tela e quando toca em "Verificar agora". Nenhuma correção automática apaga dados: as únicas correções sozinhas são pausar um item quebrado (sem preço ou sem grupo) e zerar um estoque negativo — tudo registrado acima, e você desfaz quando quiser no cardápio.</p>
-    </section>
-  );
-}
-
-/* --------------- Saúde do Sistema (administrador geral) --------------- */
-
-export function SaudeGeralSection() {
-  const qc = useQueryClient();
-  const [ran, setRan] = useState(false);
-  const check = useQuery({ queryKey: ["health-platform"], queryFn: () => api.runPlatformHealthCheck({ adminToken: readOwnerToken() }), enabled: ran });
-  const events = useQuery({ queryKey: ["health-events-all"], queryFn: () => api.listHealthEvents({ storeId: null, adminToken: readOwnerToken() }) });
-  const resolve = useMutation({
-    mutationFn: async (eventId: number) => api.resolveHealthEvent({ eventId, storeId: null, adminToken: readOwnerToken() }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["health-events-all"] }); qc.invalidateQueries({ queryKey: ["health-platform"] }); },
-  });
-  const shown = (ran && check.data ? check.data.events : events.data?.events) ?? [];
-  const open = shown.filter((e) => e.status === "aberto");
-  return (
-    <section className="mt-6 rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5">
-      <h2 className="flex items-center gap-2 font-display text-xl font-black"><HeartPulse size={21} className="text-[#0e7490]" /> Saúde do Sistema — todas as lojas</h2>
-      <p className="mt-1 text-sm text-[var(--dim)]">A IA de monitoramento confere todas as lojas: pedidos travados, itens sem preço, loja fechada com pedidos e o resto. Ela corrige sozinha só o que é seguro (sem apagar nada) e registra tudo aqui e no painel de cada lojista.</p>
-      <button type="button" disabled={check.isFetching} onClick={() => { setRan(true); void check.refetch(); }} className="mt-3 rounded-xl bg-[#0e7490] px-4 py-3 font-display font-bold text-white disabled:opacity-50">
-        {check.isFetching ? "Verificando todas as lojas…" : "Verificar todas as lojas agora"}
-      </button>
-      {ran && check.data && (
-        <ul className="mt-3 divide-y divide-[var(--border)]">
-          {check.data.stores.map((s) => (
-            <li key={s.storeId} className="flex flex-wrap items-center gap-2 py-2 text-sm">
-              <strong className="font-display">{s.storeName}</strong>
-              <span className={s.openCount === 0 ? "font-semibold text-emerald-700" : "font-semibold text-amber-700"}>{s.openCount === 0 ? "Tudo certo" : `${s.openCount} ${s.openCount === 1 ? "aviso aberto" : "avisos abertos"}${s.criticalCount > 0 ? ` (${s.criticalCount} importante${s.criticalCount > 1 ? "s" : ""})` : ""}`}</span>
-              {s.fixedNow > 0 && <span className="font-semibold text-emerald-700">· {s.fixedNow} corrigido(s) agora</span>}
-            </li>
-          ))}
-        </ul>
-      )}
-      {open.length > 0 && (
-        <div className="mt-4 space-y-3">
-          <h3 className="font-display font-black">Avisos abertos em todas as lojas ({open.length})</h3>
-          {open.slice(0, 20).map((ev) => (<HealthEventCard key={ev.id} ev={ev} showStore onResolve={() => resolve.mutate(ev.id)} />))}
-        </div>
-      )}
-      {!check.isFetching && open.length === 0 && (
-        <p className="mt-3 text-sm font-semibold text-emerald-700">Nenhum aviso aberto no momento.</p>
-      )}
-    </section>
-  );
-}
-
-/**
- * Aviso de mensalidade no painel (pedido do Eduardo, 2026-12-13): o lojista
- * vê no painel que a mensalidade está para vencer dia 10, com o valor e o
- * botão para Suporte > Pagamento Mensalidade. Dias 11-12 viram aviso de
- * tolerância; do dia 13 em diante, o aviso de loja bloqueada. Sem fatura
- * em aberto (paga ou faixa grátis), nenhum banner aparece.
- */
-function MensalidadeBanner({ storeId, onOpen }: { storeId: number; onOpen: () => void }) {
-  const q = useQuery({
-    queryKey: ["mensalidade-notice", storeId],
-    queryFn: () => api.getMensalidadeNotice({ storeId }),
-    refetchInterval: 60_000,
-  });
-  const notice = q.data;
-  if (!notice || notice.phase === "nenhuma") return null;
-  const due = notice.dueDate ? new Date(`${notice.dueDate}T12:00:00`) : null;
-  const dueDay = due ? due.getDate() : 10;
-  const toleranceEndDay = due ? new Date(due.getFullYear(), due.getMonth(), due.getDate() + 2).getDate() : 12;
-  const extra = notice.openCount > 1 ? ` (${notice.openCount} faturas em aberto, ${fmt(notice.totalAmountCents)} no total)` : "";
-  // Quadradinho VERMELHO bem visível no topo do painel (especificação do
-  // Eduardo, 2026-12-13), tocável inteiro: leva para Suporte > Pagamento
-  // Mensalidade. Sem fatura em aberto, nada aparece (phase "nenhuma" acima).
-  const text = notice.phase === "bloqueado"
-    ? `⚠️ Loja bloqueada por mensalidade vencida — venceu dia ${dueDay} (${fmt(notice.amountCents)})${extra}. Toque para pagar e liberar.`
-    : notice.phase === "tolerancia"
-      ? `⚠️ Sua mensalidade venceu dia ${dueDay} (${fmt(notice.amountCents)})${extra} — tolerância até dia ${toleranceEndDay}, depois bloqueia. Toque para pagar.`
-      : `⚠️ Sua mensalidade está para vencer — vencimento dia ${dueDay} (${fmt(notice.amountCents)})${extra}. Toque para pagar.`;
-  return (
-    <button
-      type="button"
-      onClick={onOpen}
-      role={notice.phase === "vence" ? "status" : "alert"}
-      aria-label={`${text} Abrir Pagamento Mensalidade.`}
-      className="mt-4 flex w-full items-center gap-3 rounded-2xl border-2 border-red-700 bg-red-600 p-4 text-left text-white shadow-sm"
-    >
-      <Wallet size={24} className="shrink-0" />
-      <span className="min-w-0 flex-1 font-display font-black leading-snug">{text}</span>
-      <span className="shrink-0 rounded-xl bg-white px-3 py-2 font-display text-sm font-black text-red-700">Pagar</span>
-    </button>
-  );
-}
-
-/**
- * Minhas lojas (multicidade): todas as lojas do mesmo dono num lugar só —
- * achar pela busca/cidade, ver aberta/fechada, pendentes e vendas, trocar
- * de loja com um toque e criar outra loja (outra cidade) já com os dados dele.
- * A Equipe mora aqui dentro, no espacinho do dono (Eduardo, 2026-12-16):
- * sem botão próprio na grade, aba ao lado das lojas, escolhendo de qual
- * loja é a equipe quando o dono tem mais de uma.
- */
-function MinhasLojasTab({ store, onSelectStore, onLoja, access = OWNER_ACCESS, initialTab = "lojas" }: {
-  store: Store;
-  onSelectStore: (id: number) => void;
-  onLoja: (id: number) => void;
-  access?: PanelAccess;
-  initialTab?: "lojas" | "equipe";
-}) {
-  const mine = useQuery({ queryKey: ["my-stores", store.id], queryFn: () => api.listMyStores({ storeId: store.id }) });
-  const [search, setSearch] = useState("");
-  const [creating, setCreating] = useState(false);
-  const [aba, setAba] = useState<"lojas" | "equipe">(initialTab);
-  const [equipeStoreId, setEquipeStoreId] = useState<number | null>(null);
-  const all = mine.data?.stores ?? [store];
-  const q = foldText(search.trim());
-  const visible = all.filter((st) => !q || foldText(st.name).includes(q) || foldText(st.cityLabel).includes(q) || foldText(st.segment).includes(q) || foldText(st.slug).includes(q));
-  const byCity = new Map<string, Store[]>();
-  for (const st of visible) {
-    const key = st.cityLabel || "Sem cidade cadastrada";
-    byCity.set(key, [...(byCity.get(key) ?? []), st]);
-  }
-  const totalPending = all.reduce((sum, st) => sum + st.pendingOrders, 0);
-  const totalToday = all.reduce((sum, st) => sum + st.todaySalesCents, 0);
-  const totalMonth = all.reduce((sum, st) => sum + st.monthSalesCents, 0);
-  const equipeStore = all.find((st) => st.id === equipeStoreId) ?? store;
-  return (
-    <section className="mt-5 space-y-4">
-      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
-        <h2 className="font-display text-xl font-black">Minhas lojas</h2>
-        <p className="mt-1 text-sm text-[#5c6b62]">O seu espaço de dono: as suas lojas e a equipe de cada uma, tudo junto aqui.</p>
-        <div className="mt-3 grid grid-cols-2 gap-2">
-          {([
-            { v: "lojas", label: "Minhas lojas" },
-            { v: "equipe", label: "Equipe" },
-          ] as const).map((a) => (
-            <button key={a.v} type="button" aria-pressed={aba === a.v} onClick={() => setAba(a.v)}
-              className={`rounded-full px-2 py-2.5 text-[13px] font-black leading-tight sm:text-sm ${aba === a.v ? "bg-[#171310] text-white" : "bg-[#f1ead9] text-[#6b6252]"}`}>
-              {a.label}
-            </button>
-          ))}
-        </div>
-      </div>
-      {aba === "equipe" ? (
-        <div className="space-y-4">
-          {all.length > 1 && (
-            <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
-              <p className="font-display font-black">Equipe de qual loja?</p>
-              <p className="mt-1 text-sm text-[#5c6b62]">Cada loja tem a equipe dela. Toque na loja para ver e mexer na equipe dela — sem trocar de painel.</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {all.map((st) => (
-                  <button key={st.id} type="button" aria-pressed={equipeStore.id === st.id} onClick={() => setEquipeStoreId(st.id)}
-                    className={`rounded-full px-3 py-2 text-sm font-black ${equipeStore.id === st.id ? "bg-teal-700 text-white" : "bg-[#f1ead9] text-[#6b6252]"}`}>
-                    {st.name}{st.cityLabel ? ` — ${st.cityLabel}` : ""}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-          <EquipeTab key={equipeStore.id} store={equipeStore} access={access} />
-        </div>
-      ) : (<>
-      <div className="rounded-2xl border border-[#e7e7e0] bg-white p-4">
-        <p className="font-display text-lg font-black">
-          {all.length === 1 ? "Você tem 1 loja no MaiaFood" : `Você tem ${all.length} lojas no MaiaFood`}
-        </p>
-        <p className="mt-1 text-sm text-[#5c6b62]">
-          Todas as suas lojas juntas aqui: toque em <strong>Abrir painel</strong> para trocar de loja sem sair e sem digitar senha de novo.
-          {all.length > 1 ? ` Hoje: ${fmt(totalToday)} · Mês: ${fmt(totalMonth)} · ${totalPending} pedido${totalPending === 1 ? "" : "s"} pendente${totalPending === 1 ? "" : "s"} somando todas.` : " Tem loja em outra cidade? Crie abaixo com o mesmo e-mail e a mesma senha — ela entra nesta lista."}
-        </p>
-        <div className="mt-3 max-w-md">
-          <label htmlFor="my-stores-search" className={labelCls}>Buscar minha loja ou cidade</label>
-          <input id="my-stores-search" className={inputCls} value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Ex.: Rolândia, nome da loja…" />
-        </div>
-      </div>
-      {mine.isPending && <p className="text-[#5c6b62]">Carregando suas lojas…</p>}
-      {!mine.isPending && visible.length === 0 && (
-        <p role="status" className="rounded-xl bg-[#f6f6f3] px-4 py-3 font-semibold">Nenhuma loja sua com “{search.trim()}”. Apague a busca para ver todas.</p>
-      )}
-      {[...byCity.entries()].map(([cityLabel, cityStores]) => (
-        <div key={cityLabel}>
-          <h3 className="flex items-center gap-1.5 font-display text-base font-black"><MapPin size={17} /> {cityLabel} <span className="text-sm font-bold text-[#5c6b62]">· {cityStores.length} {cityStores.length === 1 ? "loja" : "lojas"}</span></h3>
-          <div className="mt-2 grid gap-3 sm:grid-cols-2">
-            {cityStores.map((st) => (
-              <article key={st.id} className={`rounded-2xl border-2 bg-white p-4 ${st.id === store.id ? "border-[var(--accent)]" : "border-[#e7e7e0]"}`}>
-                <div className="flex items-start justify-between gap-2">
-                  <h4 className="font-display text-lg font-black">{st.name}</h4>
-                  <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-black ${st.isOpen ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{st.isOpen ? "Aberta" : "Fechada"}</span>
-                </div>
-                <p className="mt-0.5 text-sm font-semibold text-[#5c6b62]">{st.segment}{st.cityLabel ? ` · ${st.cityLabel}` : " · sem cidade cadastrada"}</p>
-                <p className="mt-1 break-all text-sm font-semibold text-[var(--accent)]">{storeFullLink(st.slug)}</p>
-                <dl className="mt-2 grid grid-cols-3 gap-2 text-center text-sm">
-                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Pendentes</dt><dd className="font-display font-black">{st.pendingOrders}</dd></div>
-                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Hoje</dt><dd className="font-display font-black">{fmt(st.todaySalesCents)}</dd></div>
-                  <div className="rounded-xl bg-[#f6f6f3] px-2 py-2"><dt className="text-xs font-bold text-[#5c6b62]">Mês</dt><dd className="font-display font-black">{fmt(st.monthSalesCents)}</dd></div>
-                </dl>
-                {st.approvalStatus !== "aprovada" && <p className="mt-2 text-sm font-bold text-red-700">Marketplace: {st.approvalStatus === "aguardando" ? "aguardando aprovação" : st.approvalStatus === "recusada" ? "recusada" : "suspensa"}</p>}
-                {!st.city && <p className="mt-2 rounded-xl bg-yellow-50 px-3 py-2 text-sm font-semibold text-yellow-900">Sem cidade cadastrada: ela não aparece no marketplace por cidade. Abra o painel dela e preencha em Configurações → Gerais.</p>}
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {st.id === store.id ? (
-                    <span className="inline-flex items-center rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]">Você está nesta loja</span>
-                  ) : (
-                    <button type="button" onClick={() => onSelectStore(st.id)} className="rounded-xl bg-[var(--accent)] px-4 py-2.5 font-display text-sm font-black text-[var(--on-accent)]">Abrir painel</button>
-                  )}
-                  <button type="button" onClick={() => onLoja(st.id)} className={btnGhost}>Ver cardápio</button>
-                </div>
-              </article>
-            ))}
-          </div>
-        </div>
-      ))}
-      <div className="rounded-2xl border-2 border-dashed border-[#d8d8d2] bg-white p-4">
-        <p className="font-display font-black">Outra loja sua, em outra cidade?</p>
-        <p className="mt-1 text-sm text-[#5c6b62]">Crie com o mesmo e-mail, CPF/CNPJ e a mesma senha — ela nasce aprovada, com link próprio, e entra nesta lista para você trocar entre todas.</p>
-        {!creating ? (
-          <button type="button" onClick={() => setCreating(true)} className={`${btnPrimary} mt-3`}><Plus size={18} /> Criar outra loja</button>
-        ) : (
-          <div className="mt-4 max-w-xl">
-            <CreateStoreForm
-              compact
-              initial={{ name: store.name, email: store.email, taxId: store.taxId, whatsapp: store.whatsapp, segment: store.segment }}
-              onCreated={(id) => { setCreating(false); onSelectStore(id); }}
-            />
-            <button type="button" onClick={() => setCreating(false)} className="mt-3 text-sm font-semibold text-[#5c6b62] underline underline-offset-2">Cancelar</button>
-          </div>
-        )}
-      </div>
-      </>)}
-    </section>
-  );
-}
-
-/* ------------------------- Equipe e permissões ------------------------- */
-
-function StaffLoginView({ onEnter }: { onEnter: (staff: StaffAccess, token: string) => void }) {
-  const [identifier, setIdentifier] = useState("");
-  const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [choices, setChoices] = useState<StaffAccess[]>([]);
-  const login = async (staffId?: number) => {
-    setError("");
-    if (identifier.trim().length < 3) { setError("Digite o seu e-mail ou telefone cadastrado pelo dono."); return; }
-    if (!password) { setError("Digite a sua senha."); return; }
-    setBusy(true);
-    try {
-      const r = await api.loginStaff({ identifier: identifier.trim(), password, staffId: staffId ?? null });
-      if (r.access && r.token) { onEnter(r.access, r.token); return; }
-      setChoices(r.choices);
-      if (r.choices.length === 0) setError("Não foi possível entrar agora. Tente de novo.");
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Não foi possível entrar agora. Tente de novo.");
-    } finally { setBusy(false); }
-  };
-  return (
-    <section className="mx-auto mt-6 max-w-xl rounded-3xl border border-[var(--border)] bg-[var(--surface)] p-5 sm:p-6">
-      <h1 className="flex items-center gap-2 font-display text-2xl font-black"><Users size={26} className="text-[var(--accent)]" /> Sou da equipe — entrar</h1>
-      <p className="mt-1 text-sm text-[var(--dim)]">Gerente ou funcionário: entre com o <strong>seu</strong> e-mail ou telefone e a <strong>sua</strong> senha, cadastrados pelo dono em Equipe e permissões. Você cai só na sua loja e só abre o que o dono liberou — financeiro, relatórios, mensalidade e Pix ficam só com o dono — não tem como liberar para a equipe.</p>
       <label className="mt-4 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
         <span className="text-sm"><strong>Mostrar o nome do motoboy para o cliente</strong><span className="block text-[var(--dim)]">Quando o pedido sai para entrega, o acompanhamento do cliente mostra “Seu pedido saiu para entrega” com o nome do motoboy.</span></span>
         <input type="checkbox" aria-label="Mostrar o nome do motoboy para o cliente" checked={showName} onChange={(e) => { setShowName(e.target.checked); toggleShowName.mutate(e.target.checked); }} className="h-6 w-6 shrink-0 accent-[var(--accent)]" />
