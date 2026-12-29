@@ -5679,7 +5679,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <button type="button" aria-label="Imprimir" onClick={() => printOrder(order)} className="rounded-lg border border-[var(--border)] py-2 text-lg">🖨</button>
           <button type="button" aria-label="WhatsApp" onClick={() => waCustValid && openWaSheet(order)} className="rounded-lg border border-[var(--border)] py-2 text-lg">◉</button>
           <span className="rounded-lg border border-[var(--border)] py-2 text-center text-xs text-[var(--dim)]">Estimativa</span>
-          <span className="rounded-lg border border-[var(--border)] py-2 text-center text-xs font-bold">Motoboy</span>
+          <button type="button" onClick={(e)=>{const d=e.currentTarget.closest("article")?.querySelectorAll("details")[1] as HTMLDetailsElement|undefined; if(d){d.open=true; d.scrollIntoView({behavior:"smooth",block:"center"});}}} className="rounded-lg border border-[var(--border)] py-2 text-center text-xs font-bold">Motoboy</button>
           <button type="button" aria-label="Excluir" onClick={() => order.status !== "entregue" && setStatus.mutate({ orderId: order.id, status: "cancelado" })} className="rounded-lg border border-[var(--border)] py-2 text-lg">🗑</button>
         </div>
         <details className="float-right -mt-8 text-xs [&_h3]:text-sm [&_p]:text-xs [&_li]:text-xs"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold"aria-label="Ver pedido inteiro">🔍</summary>
