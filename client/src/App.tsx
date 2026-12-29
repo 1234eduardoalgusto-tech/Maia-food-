@@ -8518,7 +8518,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
       return api.saveCourier({ id: editingId, storeId: store.id, name: name.trim(), phone: phone.trim(), email: email.trim(), feeCents: fee.trim() ? (parseBRL(fee) ?? 0) : 0, password: password.trim(), active: current?.active ?? true });
     },
     onSuccess: () => { setOkMsg(editingId ? "Motoboy atualizado!" : "Motoboy cadastrado! Ele já pode entrar na conta dele com o e-mail e a senha."); setErr(""); resetForm(); inv(); },
-    onError: (e) => { setOkMsg(""); setErr(e instanceof Error ? e.message : "Não foi possível salvar o motoboy."); },
+    onError: (e) => { setOkMsg(""); const m=e instanceof Error ? e.message : "Não foi possível salvar o motoboy."; setErr(m); alert(m); },
   });
   const toggle = useMutation({
     mutationFn: async (c: { id: number; name: string; phone: string; email: string; feeCents: number; active: boolean }) => api.saveCourier({ id: c.id, storeId: store.id, name: c.name, phone: c.phone, email: c.email, feeCents: c.feeCents, password: "", active: !c.active }),
