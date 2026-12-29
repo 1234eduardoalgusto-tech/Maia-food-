@@ -8510,7 +8510,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
   const [okMsg, setOkMsg] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
   const [showName, setShowName] = useState(store.showCourierName);
-  const inv = () => qc.invalidateQueries({ queryKey: ["couriers", store.id] });
+  const inv = () => qc.refetchQueries({ queryKey: ["couriers", store.id] });
   const resetForm = () => { setEditingId(null); setName(""); setPhone(""); setEmail(""); setFee(""); setPassword(""); };
   const save = useMutation({
     mutationFn: async () => {
