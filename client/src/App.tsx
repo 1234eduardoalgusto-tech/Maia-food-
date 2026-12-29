@@ -8549,6 +8549,8 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
           <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
           <div><label htmlFor="courier-fee" className={labelCls}>Taxa de entrega dele (R$)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
         </div>
+        <div><label htmlFor="courier-email-field" className={labelCls}>E-mail dele</label><input id="courier-email-field" type="email" className={inputCls} value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Ex.: carlos@email.com.br" autoComplete="off" /></div>
+        <div><label htmlFor="courier-password-field" className={labelCls}>Senha dele</label><input id="courier-password-field" type="password" className={inputCls} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Pelo menos 4 caracteres" autoComplete="new-password" /></div>
         <div className="flex flex-wrap gap-2">
           <button type="button" disabled={save.isPending} onClick={()=>{if(!name.trim()){alert("Digite o nome do motoboy.");return;} if(phone.replace(/\D/g,"").length<10){alert("Digite o telefone/WhatsApp do motoboy com DDD.");return;} save.mutate();}} className={btnPrimary}>{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar motoboy"}</button>
           {editingId && <button type="button" onClick={resetForm} className={btnGhost}>Cancelar edição</button>}
