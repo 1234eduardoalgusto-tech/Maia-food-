@@ -5682,7 +5682,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <span className="rounded-lg border border-[var(--border)] py-2 text-center text-xs font-bold">Motoboy</span>
           <button type="button" aria-label="Excluir" onClick={() => order.status !== "entregue" && setStatus.mutate({ orderId: order.id, status: "cancelado" })} className="rounded-lg border border-[var(--border)] py-2 text-lg">🗑</button>
         </div>
-        <details className="mt-2"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold">Ver comanda completa</summary>
+        <details className="mt-2 text-xs [&_h3]:text-sm [&_p]:text-xs [&_li]:text-xs"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold">Ver comanda completa</summary>
         <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-lg font-black">Pedido #{order.id}</h3>
           <span className="flex flex-wrap gap-1.5">
