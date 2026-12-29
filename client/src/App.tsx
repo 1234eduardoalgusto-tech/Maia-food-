@@ -5779,9 +5779,6 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               {activeCouriers.length === 0 && <span className="text-xs font-semibold text-amber-700">Sem motoboy cadastrado? Toque em “Saiu para entrega (sem motoboy)” — ou cadastre em Configurações &gt; Motoboys para despachar para ele.</span>}
             </>
           )}
-          {order.status !== "cancelado" && order.status !== "recusado" && order.status !== "entregue" && (
-            <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: "cancelado" })} className={btnGhost}>Excluir / Cancelar</button>
-          )}
           {order.status === "novo" && (
             <>
               <input aria-label={`Motivo da recusa do pedido ${order.id}`} {...FIELDS.updateOrderStatus.refusalReason} className={inputCls + " max-w-52"} placeholder="Motivo da recusa" value={refusalDraft[order.id] ?? ""} onChange={(e) => setRefusalDraft((prev) => ({ ...prev, [order.id]: e.target.value }))} />
