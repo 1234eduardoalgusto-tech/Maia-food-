@@ -8544,9 +8544,9 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
       {okMsg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{okMsg}</p>}
       {showForm && <form className="mt-4 grid gap-3 border-t border-[var(--border)] pt-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setOkMsg(""); if (!name.trim()) { setErr("Digite o nome do motoboy."); alert("Digite o nome do motoboy."); return; } if (phone.replace(/\D/g, "").length < 10) { setErr("Digite o telefone/WhatsApp do motoboy com DDD."); alert("Digite o telefone/WhatsApp do motoboy com DDD."); return; }   save.mutate(); }}>
         <p className="font-display font-black">{editingId ? "Editar motoboy" : "Cadastrar motoboy"}</p>
-        <div><label htmlFor="courier-name" className={labelCls}>Nome do motoboy *</label><input id="courier-name" {...FIELDS.saveCourier.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carlos Entregas" /></div>
+        <div><label htmlFor="courier-name" className={labelCls}>Nome do motoboy *</label><input id="courier-name" className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carlos Entregas" /></div>
         <div className="grid gap-3 sm:grid-cols-2">
-          <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" {...FIELDS.saveCourier.phone} className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
+          <div><label htmlFor="courier-phone" className={labelCls}>Telefone / WhatsApp (com DDD) *</label><input id="courier-phone" className={inputCls} value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Ex.: 11999998888" inputMode="tel" /></div>
           <div><label htmlFor="courier-fee" className={labelCls}>Taxa de entrega dele (R$)</label><input id="courier-fee" className={inputCls} value={fee} onChange={(e) => setFee(e.target.value)} placeholder="Ex.: 5,00" inputMode="decimal" /></div>
         </div>
         <div className="flex flex-wrap gap-2">
