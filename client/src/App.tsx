@@ -5682,7 +5682,8 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <span className="rounded-lg border border-[var(--border)] py-2 text-center text-xs font-bold">Motoboy</span>
           <button type="button" aria-label="Excluir" onClick={() => order.status !== "entregue" && setStatus.mutate({ orderId: order.id, status: "cancelado" })} className="rounded-lg border border-[var(--border)] py-2 text-lg">🗑</button>
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <details className="mt-2"><summary className="cursor-pointer rounded-lg border border-[var(--border)] px-3 py-2 text-center font-display text-sm font-bold">Ver comanda completa</summary>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-display text-lg font-black">Pedido #{order.id}</h3>
           <span className="flex flex-wrap gap-1.5">
             <span className="rounded-full bg-[var(--accent)]/15 px-2.5 py-1 text-xs font-bold text-[var(--accent)]">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType === "express" ? "EXPRESS" : "MESA"}</span>
@@ -5726,6 +5727,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           {order.deliveryProblem && <><br /><span className="font-bold text-amber-700 dark:text-amber-300">Problema na entrega avisado pelo motoboy: {order.deliveryProblem}</span></>}
           {order.notes && <><br />Obs: {order.notes}</>}
         </p>
+        </details>
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {meta.next && order.status !== "pronto" && order.status !== "saiu" && (
             <button type="button" disabled={setStatus.isPending} onClick={() => setStatus.mutate({ orderId: order.id, status: meta.next! })} className={btnPrimary}>{meta.nextLabel}</button>
