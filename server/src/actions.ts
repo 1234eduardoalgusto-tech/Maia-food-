@@ -1389,7 +1389,7 @@ export type OptionalFeatures = {
   disableServiceFee10: boolean; cancelPasswordEnabled: boolean; cancelPasswordHash: string;
   discountPasswordEnabled: boolean; discountPasswordHash: string;
   prepTimer: boolean; notifyPdvOrder: boolean; notifyOrderReady: boolean;
-  tableServiceFeePercent: number; autoAcceptOrders: boolean; lateOrderAlert: boolean;
+  tableServiceFeePercent: number; autoAcceptOrders: boolean; scheduledOrdersEnabled: boolean; scheduleMandatory: boolean; schedulePickup: boolean; scheduleDelivery: boolean; scheduleWhenClosed: boolean; scheduleIntervalMin: number; scheduleMinFutureMin: number; scheduleMaxDays: number; lateOrderAlert: boolean;
   cashAutoOpen: "manual" | "automatica"; showDeliveryFee: boolean; hideCashbackTags: boolean;
   cepMode: "nao_exibir" | "obrigatorio" | "opcional"; courierLocationVisible: boolean;
   emailNotifications: boolean; nightSurchargeEnabled: boolean; nightSurchargeHour: number;
@@ -1403,7 +1403,7 @@ export const OPTIONAL_FEATURES_DEFAULT: OptionalFeatures = {
   disableServiceFee10: false, cancelPasswordEnabled: false, cancelPasswordHash: "",
   discountPasswordEnabled: false, discountPasswordHash: "",
   prepTimer: true, notifyPdvOrder: false, notifyOrderReady: false,
-  tableServiceFeePercent: 10, autoAcceptOrders: false, lateOrderAlert: true,
+  tableServiceFeePercent: 10, autoAcceptOrders: false, scheduledOrdersEnabled: true, scheduleMandatory: false, schedulePickup: false, scheduleDelivery: false, scheduleWhenClosed: false, scheduleIntervalMin: 20, scheduleMinFutureMin: 0, scheduleMaxDays: 30, lateOrderAlert: true,
   cashAutoOpen: "manual", showDeliveryFee: true, hideCashbackTags: false,
   cepMode: "nao_exibir", courierLocationVisible: false,
   emailNotifications: false, nightSurchargeEnabled: false, nightSurchargeHour: 22,
@@ -1428,7 +1428,7 @@ const optionalFeaturesShape = z.object({
   disableServiceFee10: z.boolean(), cancelPasswordEnabled: z.boolean(), hasCancelPassword: z.boolean(),
   discountPasswordEnabled: z.boolean(), hasDiscountPassword: z.boolean(),
   prepTimer: z.boolean(), notifyPdvOrder: z.boolean(), notifyOrderReady: z.boolean(),
-  tableServiceFeePercent: z.number(), autoAcceptOrders: z.boolean(), lateOrderAlert: z.boolean(),
+  tableServiceFeePercent: z.number(), autoAcceptOrders: z.boolean(), scheduledOrdersEnabled: z.boolean().default(true), scheduleMandatory: z.boolean().default(false), schedulePickup: z.boolean().default(false), scheduleDelivery: z.boolean().default(false), scheduleWhenClosed: z.boolean().default(false), scheduleIntervalMin: z.number().int().min(0).max(1440).default(20), scheduleMinFutureMin: z.number().int().min(0).max(10080).default(0), scheduleMaxDays: z.number().int().min(1).max(365).default(30), lateOrderAlert: z.boolean(),
   cashAutoOpen: z.enum(["manual", "automatica"]), showDeliveryFee: z.boolean(), hideCashbackTags: z.boolean(),
   cepMode: z.enum(["nao_exibir", "obrigatorio", "opcional"]), courierLocationVisible: z.boolean(),
   emailNotifications: z.boolean(), nightSurchargeEnabled: z.boolean(), nightSurchargeHour: z.number(),
@@ -1765,9 +1765,13 @@ export function isOrderVisibleInPanel(
     if (finishedAt.getTime() < cutoff) return false;
   }
   if (archiveSearch) return true;
-  if (!FINAL_ORDER_STATUSES.has(order.status) && (order.scheduledAt ?? "").trim()) return true;
-  // Virada das 6h: some o que já tinha 24h completas na última virada.
-  const cutoff = orderPanelDayStart(now).getTime() - 24 * 60 * 60 * 1000;
+  if (!FINAL_ORDER_STATUSES.has(order.status) && (order.scheduledAt ?? "").trim()) {
+    const when = Date.parse(order.scheduledAt ?? "");
+    if (Number.isFinite(when) && when > orderPanelDayStart(now).getTime() + 24 * 60 * 60 * 1000) return true;
+    if (!Number.isFinite(when)) return true;
+  }
+  // Virada das 6h: quadro limpa todo dia às 6h (Eduardo, 2026-12-29).
+  const cutoff = orderPanelDayStart(now).getTime();
   return order.createdAt.getTime() > cutoff;
 }
 
@@ -7458,7 +7462,7 @@ const ActionsInternal = {
       const total = subtotal - discount + (isFreeDeliveryCoupon ? 0 : deliveryFee) + serviceFee + surcharge;
       const [order] = await db.insert(schema.orders).values({
         storeId: args.storeId, customerName: args.customerName, customerPhone: args.customerPhone, address: args.address, notes: args.notes, paymentMethod: args.paymentMethod, changeForCents: null,
-        subtotalCents: subtotal, deliveryFeeCents: isFreeDeliveryCoupon ? 0 : deliveryFee, totalCents: Math.max(0, total), serviceFeeCents: serviceFee, surchargeCents: surcharge, pickupCode: feat.orderPassword3 ? String(Math.floor(100 + Math.random() * 900)) : "", status: feat.autoAcceptOrders && args.source === "online" ? "preparando" as const : "novo" as const, source: args.source, tableId: args.tableId, discountCents: discount, couponCode: args.couponCode.trim().toUpperCase(), orderType: args.orderType, scheduledAt: args.scheduledAt,
+        subtotalCents: subtotal, deliveryFeeCents: isFreeDeliveryCoupon ? 0 : deliveryFee, totalCents: Math.max(0, total), serviceFeeCents: serviceFee, surchargeCents: surcharge, pickupCode: feat.orderPassword3 ? String(Math.floor(100 + Math.random() * 900)) : "", status: feat.autoAcceptOrders && args.source === "online" ? "preparando" as const : "novo" as const, source: args.source, tableId: args.tableId, discountCents: discount, couponCode: args.couponCode.trim().toUpperCase(), orderType: args.orderType, scheduledAt: feat.scheduledOrdersEnabled ? args.scheduledAt : "",
       }).returning();
       if (!order) throw new Error("Não foi possível registrar o pedido.");
       for (const row of lineRows) await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
@@ -7537,7 +7541,7 @@ const ActionsInternal = {
         disableServiceFee10: z.boolean(), cancelPasswordEnabled: z.boolean(), cancelPassword: z.string().max(60).default(""),
         discountPasswordEnabled: z.boolean(), discountPassword: z.string().max(60).default(""),
         prepTimer: z.boolean(), notifyPdvOrder: z.boolean(), notifyOrderReady: z.boolean(),
-        tableServiceFeePercent: z.number().min(0).max(50), autoAcceptOrders: z.boolean(), lateOrderAlert: z.boolean(),
+        tableServiceFeePercent: z.number().min(0).max(50), autoAcceptOrders: z.boolean(), scheduledOrdersEnabled: z.boolean().default(true), scheduleMandatory: z.boolean().default(false), schedulePickup: z.boolean().default(false), scheduleDelivery: z.boolean().default(false), scheduleWhenClosed: z.boolean().default(false), scheduleIntervalMin: z.number().int().min(0).max(1440).default(20), scheduleMinFutureMin: z.number().int().min(0).max(10080).default(0), scheduleMaxDays: z.number().int().min(1).max(365).default(30), lateOrderAlert: z.boolean(),
         cashAutoOpen: z.enum(["manual", "automatica"]), showDeliveryFee: z.boolean(), hideCashbackTags: z.boolean(),
         cepMode: z.enum(["nao_exibir", "obrigatorio", "opcional"]), courierLocationVisible: z.boolean(),
         emailNotifications: z.boolean(), nightSurchargeEnabled: z.boolean(), nightSurchargeHour: z.number().int().min(0).max(23),
@@ -7564,7 +7568,7 @@ const ActionsInternal = {
         discountPasswordEnabled: f.discountPasswordEnabled,
         discountPasswordHash: f.discountPassword ? await hashPassword(f.discountPassword) : current.discountPasswordHash,
         prepTimer: f.prepTimer, notifyPdvOrder: f.notifyPdvOrder, notifyOrderReady: f.notifyOrderReady,
-        tableServiceFeePercent: f.tableServiceFeePercent, autoAcceptOrders: f.autoAcceptOrders, lateOrderAlert: f.lateOrderAlert,
+        tableServiceFeePercent: f.tableServiceFeePercent, autoAcceptOrders: f.autoAcceptOrders, scheduledOrdersEnabled: f.scheduledOrdersEnabled, scheduleMandatory: f.scheduleMandatory, schedulePickup: f.schedulePickup, scheduleDelivery: f.scheduleDelivery, scheduleWhenClosed: f.scheduleWhenClosed, scheduleIntervalMin: f.scheduleIntervalMin, scheduleMinFutureMin: f.scheduleMinFutureMin, scheduleMaxDays: f.scheduleMaxDays, lateOrderAlert: f.lateOrderAlert,
         cashAutoOpen: f.cashAutoOpen, showDeliveryFee: f.showDeliveryFee, hideCashbackTags: f.hideCashbackTags,
         cepMode: f.cepMode, courierLocationVisible: f.courierLocationVisible,
         emailNotifications: f.emailNotifications, nightSurchargeEnabled: f.nightSurchargeEnabled,
@@ -8523,6 +8527,23 @@ const ActionsInternal = {
       });
       ctx.invalidateQueries();
       return { ok: true, message: "Pedido cancelado no iFood. Volte na homologação e confira a etapa." };
+    },
+  }),
+
+  cleanIfoodTestOrders: defineAction({
+    description: "Limpa do painel os pedidos de teste do iFood (homologação) da loja, sem apagar pedidos reais.",
+    request: z.object({ storeId: z.number().int().positive() }),
+    response: z.object({ ok: z.boolean(), removed: z.number() }),
+    async handler(ctx, args) {
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select({ id: schema.orders.id }).from(schema.orders)
+        .where(and(eq(schema.orders.storeId, args.storeId), eq(schema.orders.externalProvider, "ifood")));
+      for (const r of rows) {
+        await db.delete(schema.orderItems).where(eq(schema.orderItems.orderId, r.id));
+        await db.delete(schema.orders).where(eq(schema.orders.id, r.id));
+      }
+      ctx.invalidateQueries();
+      return { ok: true, removed: rows.length };
     },
   }),
 
@@ -11130,7 +11151,7 @@ export const ACTION_POLICIES: Record<string, ActionPolicy> = {
   setAbandonedCartStatus: staff("marketing"), drawRaffle: staff("marketing"),
   saveIfoodConfig: own, getIfoodStatus: own, startIfoodConnect: own,
   completeIfoodConnect: own, chooseIfoodMerchant: own, connectIfoodTestStore: own, disconnectIfood: own,
-  syncIfoodNow: own, cancelIfoodOrderById: own, getOwnerOverview: plat,
+  syncIfoodNow: own, cancelIfoodOrderById: own, cleanIfoodTestOrders: own, getOwnerOverview: plat,
   setStoreChannels: staff("configuracoes", "pedidos"),
   saveStoreFlags: staff("configuracoes", "marketing"),
   searchCustomers: staff("pdv", "pedidos", "caixa"),

@@ -5720,6 +5720,11 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           {!order.paid && order.status !== "cancelado" && order.status !== "recusado" && (order.paymentMethod.toLowerCase().includes("fiado") || order.paymentMethod.toLowerCase().includes("a receber")
             ? <span className="inline-flex items-center rounded-xl bg-amber-100 px-4 py-2.5 font-display text-sm font-black text-amber-800">No Fiado — já está na lista do Fiado (só você vê)</span>
             : <button type="button" disabled={setFiado.isPending} onClick={() => { if (window.confirm(`Colocar o pedido #${order.id} (${fmt(order.totalCents)}) no Fiado?\n\nO valor entra sozinho na lista do Fiado com nome e telefone do cliente, para baixar depois em Relatórios gerais > Fiado / À Receber. O cliente não vê o fiado.`)) setFiado.mutate({ orderId: order.id }); }} className="inline-flex items-center justify-center rounded-xl bg-amber-500 px-4 py-2.5 font-display font-bold text-white disabled:opacity-50">Colocar no Fiado</button>)}
+          {waCustValid && <button type="button" onClick={() => window.open(`https://wa.me/${order.customerPhone.replace(/\D/g, "")}?text=${encodeURIComponent(`Oi! Como foi seu pedido na ${store.name}? Conta pra gente sua avaliação ⭐`)}`, "_blank")} className="rounded-xl bg-emerald-600 px-4 py-2.5 font-display font-bold text-white">Solicitar Avaliação</button>}
+          {waCustValid && <button type="button" onClick={() => window.open(`https://wa.me/${order.customerPhone.replace(/\D/g, "")}?text=${encodeURIComponent(`Oi! Você ganhou pontos na ${store.name}. Marca a gente no Instagram 📸`)}`, "_blank")} className="rounded-xl bg-blue-500 px-4 py-2.5 font-display font-bold text-white">Pontos Instagram</button>}
+          <button type="button" onClick={() => window.alert("Dar Pontos: use Fidelidade/Cashback nas Configurações para creditar o cliente.")} className={btnGhost}>☆ Dar Pontos</button>
+          {order.externalProvider === "ifood" && <button type="button" className="rounded-xl bg-red-600 px-4 py-2.5 font-display font-bold text-white">🎁 Brinde iFood</button>}
+          <button type="button" onClick={() => window.alert("Emitir NF: configure a Nota Fiscal em Configurações > Emissão de Nota Fiscal.")} className={btnGhost}>Emitir NF</button>
           <button type="button" aria-label={`Ver comanda completa do pedido ${order.id}`} onClick={() => printOrder(order)} className={btnGhost}>Ver comanda completa</button>
           <button type="button" aria-label={`Imprimir comanda do pedido ${order.id}`} onClick={() => printOrder(order)} className={btnGhost}><Printer size={16} /> Imprimir</button>
           {waCustValid ? (
@@ -8614,7 +8619,7 @@ function OptionalFeaturesSettings({ store }: { store: Store }) {
         disableServiceFee10: f.disableServiceFee10, cancelPasswordEnabled: f.cancelPasswordEnabled, cancelPassword,
         discountPasswordEnabled: f.discountPasswordEnabled, discountPassword,
         prepTimer: f.prepTimer, notifyPdvOrder: f.notifyPdvOrder, notifyOrderReady: f.notifyOrderReady,
-        tableServiceFeePercent: Number(f.tableServiceFeePercent) || 0, autoAcceptOrders: f.autoAcceptOrders, lateOrderAlert: f.lateOrderAlert,
+        tableServiceFeePercent: Number(f.tableServiceFeePercent) || 0, autoAcceptOrders: f.autoAcceptOrders, scheduledOrdersEnabled: f.scheduledOrdersEnabled, scheduleMandatory: f.scheduleMandatory ?? false, schedulePickup: f.schedulePickup ?? false, scheduleDelivery: f.scheduleDelivery ?? false, scheduleWhenClosed: f.scheduleWhenClosed ?? false, scheduleIntervalMin: Number(f.scheduleIntervalMin) || 20, scheduleMinFutureMin: Number(f.scheduleMinFutureMin) || 0, scheduleMaxDays: Number(f.scheduleMaxDays) || 30, lateOrderAlert: f.lateOrderAlert,
         cashAutoOpen: f.cashAutoOpen, showDeliveryFee: f.showDeliveryFee, hideCashbackTags: f.hideCashbackTags,
         cepMode: f.cepMode, courierLocationVisible: f.courierLocationVisible,
         emailNotifications: f.emailNotifications, nightSurchargeEnabled: f.nightSurchargeEnabled,
@@ -8672,6 +8677,14 @@ function OptionalFeaturesSettings({ store }: { store: Store }) {
       </div>}
       {group("Painel e operação")}
       <OrderSoundSettings />
+      {group("Agendamento e Estimativas")}
+      {row("Agendamento obrigatório", "O agendamento deve ser obrigatório.", f.scheduleMandatory ?? false, (v) => set("scheduleMandatory", v))}
+      {row("Agendar Retirada no Balcão", "Permitir que cliente agende pedido retirada balcão.", f.schedulePickup ?? false, (v) => set("schedulePickup", v))}
+      {row("Agendar Delivery", "Permitir que cliente agende pedido Delivery.", f.scheduleDelivery ?? false, (v) => set("scheduleDelivery", v))}
+      {row("Agendamento com negócio fechado", "Permitir agendamento de pedido com o negócio fechado.", f.scheduleWhenClosed ?? false, (v) => set("scheduleWhenClosed", v))}
+      <div><label htmlFor="opt-sched-interval" className={labelCls}>Intervalo entre agendamentos (minutos)</label><input id="opt-sched-interval" type="number" min={0} className={inputCls} value={f.scheduleIntervalMin ?? 20} onChange={(e) => set("scheduleIntervalMin", Number(e.target.value))} /></div>
+      <div><label htmlFor="opt-sched-min" className={labelCls}>Agendar para no mínimo quantos minutos no futuro</label><input id="opt-sched-min" type="number" min={0} className={inputCls} value={f.scheduleMinFutureMin ?? 0} onChange={(e) => set("scheduleMinFutureMin", Number(e.target.value))} /></div>
+      <div><label htmlFor="opt-sched-max" className={labelCls}>Máximo de dias para frente do agendamento</label><input id="opt-sched-max" type="number" min={1} className={inputCls} value={f.scheduleMaxDays ?? 30} onChange={(e) => set("scheduleMaxDays", Number(e.target.value))} /></div>
       {row("Aceitar novos pedidos automaticamente", "Pedido novo já cai em preparação, sem precisar aceitar.", f.autoAcceptOrders, (v) => set("autoAcceptOrders", v))}
       {row("Aceitar automaticamente pedidos iFood", "Vale quando a integração iFood estiver conectada (preferência salva).", autoAcceptIfood, setAutoAcceptIfood)}
       {row("Tempo de preparo (cronômetro)", "Mostra o tempo correndo nos pedidos em preparação.", f.prepTimer, (v) => set("prepTimer", v))}
@@ -9232,8 +9245,7 @@ function SettingsTab({ store, onNavigate, sub, setSub, access = OWNER_ACCESS }: 
         </div>)}
         {sub === "automacao" && <WhatsAppAutomationSettings store={store} onNavigate={onNavigate} />}
         {sub === "nota" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
-          <p><strong>Emissão de nota fiscal ainda não configurada.</strong> Ela depende de um emissor fiscal contratado pela loja (certificado digital e credenciais do emissor).</p>
-          <p className="mt-2 text-[var(--dim)]">Quando o emissor estiver contratado, esta tela guarda as credenciais dele. Nenhuma nota é emitida automaticamente por enquanto.</p>
+          <p><strong>Como Funciona</strong></p><p className="mt-2">Nota fiscal é opcional e paga pelo lojista, fora da mensalidade MaiaFood.</p><p className="mt-2">R$ 29,90/mês até 100 notas/mês<br/>R$ 49,90/mês acima de 100, ilimitado</p><p className="mt-2">Requisitos: CNPJ ativo, Certificado Digital A1 e código CSC (solicitar ao contador).</p><p className="mt-3"><strong>Passo 1:</strong> cadastro com o parceiro fiscal.</p><p className="mt-2"><strong>Passo 2:</strong> configurar NCM padrão.</p><p className="mt-2">NCM Hamburgueria/Lanchonete: 19059090 · Pizzaria/Marmitas: 21069090 · Açaí: 20079921 · Refrigerantes: 22021000 · Sucos: 20091900</p><p className="mt-2"><strong>Passo 3:</strong> autorizar integração.</p><p className="mt-2"><strong>Passo 4:</strong> IDs iFood no Código PDV.</p><p className="mt-2"><strong>Passo 5 (opcional):</strong> pedido teste.</p><p className="mt-2 text-[var(--dim)]">Parceiro fiscal ainda não fechado — nenhuma nota é emitida por enquanto.</p>
         </div>)}
         {sub === "bloquear" && <BlockedCustomersSettings store={store} />}
         {sub === "mapamesas" && (<div className="rounded-2xl border border-[var(--border)] bg-white p-4 text-sm leading-relaxed">
@@ -10501,6 +10513,11 @@ function IntegracoesTab({ store }: { store: Store }) {
     onSuccess: (r) => { setMsg(r.message); setErr(""); setCancelId(""); refresh(); },
     onError: fail,
   });
+  const cleanTest = useMutation({
+    mutationFn: () => api.cleanIfoodTestOrders({ storeId: store.id }),
+    onSuccess: (r) => { setMsg(`Painel limpo: ${r.removed} pedido(s) de teste apagado(s).`); setErr(""); refresh(); },
+    onError: fail,
+  });
   const savePrefs = useMutation({
     mutationFn: () => api.saveIfoodConfig({ storeId: store.id, merchantId: store.ifoodMerchantId, autoAccept: true, syncMenu, status: store.ifoodStatus }),
     onSuccess: () => { setMsg("Preferências salvas."); setErr(""); refresh(); },
@@ -10586,6 +10603,9 @@ function IntegracoesTab({ store }: { store: Store }) {
               {cancelById.isPending ? "Cancelando…" : "Cancelar este pedido no iFood"}
             </button>
           </div>
+          <button type="button" disabled={cleanTest.isPending} onClick={() => { if (window.confirm("Apagar os pedidos de teste do iFood do painel? Pedidos reais não são apagados.")) cleanTest.mutate(); }} className="w-full rounded-xl border border-[var(--border)] px-4 py-3 font-bold">
+            {cleanTest.isPending ? "Limpando…" : "Limpar pedidos de teste do painel"}
+          </button>
           <button type="button" disabled={disconnect.isPending} onClick={() => { if (window.confirm("Desconectar o iFood desta loja? Pedidos novos do iFood param de chegar no painel.")) disconnect.mutate(); }} className="w-full rounded-xl border border-red-300 px-4 py-3 font-bold text-red-700">
             Desconectar iFood
           </button>
