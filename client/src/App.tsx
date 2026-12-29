@@ -5664,7 +5664,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
           <span className="rounded-full bg-emerald-500 px-2.5 py-0.5 text-xs font-bold text-white">{meta.label}</span>
           {order.dispatchedAt && <span className="rounded-full bg-amber-500 px-2.5 py-0.5 text-xs font-bold text-white">Saiu {new Date(order.dispatchedAt).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</span>}
           {order.paid && <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-bold text-white">Pago</span>}
-          {prevOrders <= 1 && <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-xs font-bold text-white">Primeiro Pedido</span>}
+          <span className="rounded-full bg-emerald-700 px-2.5 py-0.5 text-xs font-bold text-white">{order.paymentMethod}{order.paid?" PAGO":""}</span>{prevOrders <= 1 && <span className="rounded-full bg-slate-700 px-2.5 py-0.5 text-xs font-bold text-white">Primeiro Pedido</span>}
         </div>
         <p className="mt-2 font-bold">{order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType.toUpperCase()} {waCustValid && <span className="text-emerald-600">💬</span>}</p>
         <div className="flex items-start justify-between gap-2">
