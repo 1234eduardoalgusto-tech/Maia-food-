@@ -8538,7 +8538,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
   const couriers = q.data?.couriers ?? [];
   return (
     <div className="rounded-2xl border border-[var(--border)] bg-white p-4">
-      {access.kind === "dono" ? <DeliveryFeeCard store={store} /> : <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">🔒 Taxa de entrega é só do dono — gerente/funcionário não muda a taxa.</p>}
+      
       <p className="font-display text-xl font-black">Motoboys</p><div className="mt-3 rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display font-black">Motoboy Padrão</p><p className="text-sm">Definir um Motoboy para ser associado automaticamente à cada novo pedido entrega</p><select aria-label="Motoboy Padrão" value={defaultCourier} onChange={(e)=>{setDefaultCourier(e.target.value); localStorage.setItem(`maia-motoboy-padrao-${store.id}`,e.target.value);}} className="mt-2 w-full rounded-lg bg-teal-700 px-3 py-2 font-bold text-white"><option value="">Nenhum</option>{couriers.filter(c=>c.active).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></div><button type="button" onClick={()=>setShowForm(!showForm)} className="mt-3 w-full rounded-xl bg-blue-500 px-4 py-3 font-display font-bold text-white">Adicionar Motoboy</button>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       {okMsg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{okMsg}</p>}
