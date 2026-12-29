@@ -7462,7 +7462,7 @@ const ActionsInternal = {
       const total = subtotal - discount + (isFreeDeliveryCoupon ? 0 : deliveryFee) + serviceFee + surcharge;
       const [order] = await db.insert(schema.orders).values({
         storeId: args.storeId, customerName: args.customerName, customerPhone: args.customerPhone, address: args.address, notes: args.notes, paymentMethod: args.paymentMethod, changeForCents: null,
-        subtotalCents: subtotal, deliveryFeeCents: isFreeDeliveryCoupon ? 0 : deliveryFee, totalCents: Math.max(0, total), serviceFeeCents: serviceFee, surchargeCents: surcharge, pickupCode: feat.orderPassword3 ? String(Math.floor(100 + Math.random() * 900)) : "", status: feat.autoAcceptOrders && args.source === "online" ? "preparando" as const : "novo" as const, source: args.source, tableId: args.tableId, discountCents: discount, couponCode: args.couponCode.trim().toUpperCase(), orderType: args.orderType, scheduledAt: feat.scheduledOrdersEnabled ? args.scheduledAt : "",
+        subtotalCents: subtotal, deliveryFeeCents: isFreeDeliveryCoupon ? 0 : deliveryFee, totalCents: Math.max(0, total), serviceFeeCents: serviceFee, surchargeCents: surcharge, pickupCode: feat.orderPassword3 ? String(Math.floor(100 + Math.random() * 900)) : "", status: args.source !== "online" ? "preparando" as const : "novo" as const, source: args.source, tableId: args.tableId, discountCents: discount, couponCode: args.couponCode.trim().toUpperCase(), orderType: args.orderType, scheduledAt: feat.scheduledOrdersEnabled ? args.scheduledAt : "",
       }).returning();
       if (!order) throw new Error("Não foi possível registrar o pedido.");
       for (const row of lineRows) await db.insert(schema.orderItems).values({ ...row, orderId: order.id });
