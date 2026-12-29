@@ -8509,7 +8509,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
   const [err, setErr] = useState("");
   const [okMsg, setOkMsg] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
-  const [showName, setShowName] = useState(store.showCourierName);
+  const [showName, setShowName] = useState(store.showCourierName); const [defaultCourier, setDefaultCourier] = useState(()=>localStorage.getItem(`maia-motoboy-padrao-${store.id}`) ?? ""); const [showForm, setShowForm] = useState(false);
   const inv = () => qc.refetchQueries({ queryKey: ["couriers", store.id] });
   const resetForm = () => { setEditingId(null); setName(""); setPhone(""); setEmail(""); setFee(""); setPassword(""); };
   const save = useMutation({
@@ -8517,7 +8517,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
       const current = editingId ? q.data?.couriers.find((c) => c.id === editingId) : undefined;
       return api.saveCourier({ id: editingId, storeId: store.id, name: name.trim(), phone: phone.trim(), email: email.trim(), feeCents: fee.trim() ? (parseBRL(fee) ?? 0) : 0, password: password.trim(), active: current?.active ?? true });
     },
-    onSuccess: () => { alert("Motoboy cadastrado!"); setOkMsg(editingId ? "Motoboy atualizado!" : "Motoboy cadastrado! Ele já pode entrar na conta dele com o e-mail e a senha."); setErr(""); resetForm(); inv(); },
+    onSuccess: () => { alert("Motoboy cadastrado!"); setOkMsg(editingId ? "Motoboy atualizado!" : "Motoboy cadastrado! Ele já pode entrar na conta dele com o e-mail e a senha."); setErr(""); resetForm(); setShowForm(false); inv(); },
     onError: (e) => { setOkMsg(""); const m=e instanceof Error ? e.message : "Não foi possível salvar o motoboy."; setErr(m); alert(m); },
   });
   const toggle = useMutation({
@@ -8539,10 +8539,10 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
   return (
     <div className="rounded-2xl border border-[var(--border)] bg-white p-4">
       {access.kind === "dono" ? <DeliveryFeeCard store={store} /> : <p className="mb-3 rounded-xl bg-amber-50 px-3 py-2 text-sm font-semibold text-amber-900">🔒 Taxa de entrega é só do dono — gerente/funcionário não muda a taxa.</p>}
-      <p className="font-display text-lg font-black">Motoboys cadastrados ({couriers.length})</p><p className="text-sm leading-relaxed">Cadastre os motoboys da sua loja aqui, com nome, telefone, <strong>e-mail e senha dele</strong>. Cada um entra na <strong>conta dele</strong> pelo botão <strong>“Sou motoboy — entrar”</strong> na tela inicial do MaiaFood, com o e-mail e a senha dele — e cai direto no painel dele, onde só vê as entregas despachadas para ele, nada do painel da loja. O telefone fica para você ligar ou chamar ele no WhatsApp. Para despachar, abra <strong>Pedidos</strong>, escolha o motoboy no pedido e toque em Despachar.</p>
+      <p className="font-display text-xl font-black">Motoboys</p><div className="mt-3 rounded-xl bg-[var(--surface-alt)] p-3"><p className="font-display font-black">Motoboy Padrão</p><p className="text-sm">Definir um Motoboy para ser associado automaticamente à cada novo pedido entrega</p><select aria-label="Motoboy Padrão" value={defaultCourier} onChange={(e)=>{setDefaultCourier(e.target.value); localStorage.setItem(`maia-motoboy-padrao-${store.id}`,e.target.value);}} className="mt-2 w-full rounded-lg bg-teal-700 px-3 py-2 font-bold text-white"><option value="">Nenhum</option>{couriers.filter(c=>c.active).map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select></div><button type="button" onClick={()=>setShowForm(!showForm)} className="mt-3 w-full rounded-xl bg-blue-500 px-4 py-3 font-display font-bold text-white">Adicionar Motoboy</button>
       {err && <p role="alert" className="mt-2 text-sm font-semibold text-red-600">{err}</p>}
       {okMsg && <p role="status" className="mt-2 text-sm font-semibold text-emerald-600">{okMsg}</p>}
-      <form className="mt-4 grid gap-3 border-t border-[var(--border)] pt-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setOkMsg(""); if (!name.trim()) { setErr("Digite o nome do motoboy."); alert("Digite o nome do motoboy."); return; } if (phone.replace(/\D/g, "").length < 10) { setErr("Digite o telefone/WhatsApp do motoboy com DDD."); alert("Digite o telefone/WhatsApp do motoboy com DDD."); return; } if (!email.trim() || !email.includes("@")) { setErr("Digite o e-mail do motoboy."); alert("Digite o e-mail do motoboy."); return; } if (!editingId && password.trim().length < 4) { setErr("Defina uma senha de pelo menos 4 caracteres."); alert("Defina uma senha de pelo menos 4 caracteres."); return; } save.mutate(); }}>
+      {showForm && <form className="mt-4 grid gap-3 border-t border-[var(--border)] pt-4" onSubmit={(e) => { e.preventDefault(); setErr(""); setOkMsg(""); if (!name.trim()) { setErr("Digite o nome do motoboy."); alert("Digite o nome do motoboy."); return; } if (phone.replace(/\D/g, "").length < 10) { setErr("Digite o telefone/WhatsApp do motoboy com DDD."); alert("Digite o telefone/WhatsApp do motoboy com DDD."); return; } if (!email.trim() || !email.includes("@")) { setErr("Digite o e-mail do motoboy."); alert("Digite o e-mail do motoboy."); return; } if (!editingId && password.trim().length < 4) { setErr("Defina uma senha de pelo menos 4 caracteres."); alert("Defina uma senha de pelo menos 4 caracteres."); return; } save.mutate(); }}>
         <p className="font-display font-black">{editingId ? "Editar motoboy" : "Cadastrar motoboy"}</p>
         <div><label htmlFor="courier-name" className={labelCls}>Nome do motoboy *</label><input id="courier-name" {...FIELDS.saveCourier.name} className={inputCls} value={name} onChange={(e) => setName(e.target.value)} placeholder="Ex.: Carlos Entregas" /></div>
         <div className="grid gap-3 sm:grid-cols-2">
@@ -8555,14 +8555,14 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
           <button type="submit" disabled={save.isPending} className={btnPrimary}>{save.isPending ? "Salvando…" : editingId ? "Salvar alterações" : "Cadastrar motoboy"}</button>
           {editingId && <button type="button" onClick={resetForm} className={btnGhost}>Cancelar edição</button>}
         </div>
-      </form>
-      <ul className="mt-3 space-y-2">
+      </form>}
+      <p className="mt-5 text-center font-display text-xl font-black">Motoboys cadastrados</p><ul className="mt-3 space-y-2">
         {couriers.map((c) => (
           <li key={c.id} className="rounded-xl bg-[var(--surface-alt)] px-3 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-display font-black">{c.name}</span>
+              <span className="font-display font-black">Nome do Entregador: {c.name}</span>
               <span className={`rounded-full px-2.5 py-0.5 text-xs font-black ${c.active ? "bg-emerald-100 text-emerald-800" : "bg-red-100 text-red-800"}`}>{c.active ? "Ativo" : "Desativado"}</span>
-              <span className="text-sm text-[var(--dim)]">{c.phone}{c.email ? ` · ${c.email}` : " · sem e-mail (cadastro antigo)"} · taxa por entrega: {c.feeCents > 0 ? fmt(c.feeCents) : "não definida"}{c.hasAccess ? "" : " · sem senha definida"}</span>
+              <span className="text-sm text-[var(--dim)]">Telefone WhatsApp: {c.phone}{c.email ? ` · ${c.email}` : " · sem e-mail (cadastro antigo)"} · taxa por entrega: {c.feeCents > 0 ? fmt(c.feeCents) : "não definida"}{c.hasAccess ? "" : " · sem senha definida"}</span>
             </div>
             <div className="mt-2 flex flex-wrap gap-2">
               <button type="button" onClick={() => { setEditingId(c.id); setName(c.name); setPhone(c.phone); setEmail(c.email); setFee(c.feeCents > 0 ? (c.feeCents / 100).toFixed(2).replace(".", ",") : ""); setPassword(""); setErr(""); setOkMsg(""); }} className="rounded-lg border border-[var(--border)] bg-white px-3 py-1.5 text-sm font-bold">Editar</button>
@@ -8573,7 +8573,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
             </div>
           </li>
         ))}
-        {couriers.length === 0 && !q.isPending && <li className="text-sm text-[var(--dim)]">Nenhum motoboy cadastrado ainda. Cadastre o primeiro no formulário abaixo.</li>}
+        {couriers.length === 0 && !q.isPending && <li className="text-sm text-[var(--dim)]">Nenhum motoboy cadastrado ainda. Toque em Adicionar Motoboy.</li>}
         {q.isPending && <li className="text-sm text-[var(--dim)]">Carregando motoboys…</li>}
       </ul>
       <label className="mt-4 flex cursor-pointer items-center justify-between gap-3 border-t border-[var(--border)] pt-4">
