@@ -8509,7 +8509,7 @@ function MotoboysSettings({ store, access = OWNER_ACCESS }: { store: Store; acce
   const [err, setErr] = useState("");
   const [okMsg, setOkMsg] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
-  const [showName, setShowName] = useState(store.showCourierName); const [defaultCourier, setDefaultCourier] = useState(()=>localStorage.getItem(`maia-motoboy-padrao-${store.id}`) ?? ""); const [showForm, setShowForm] = useState(false);
+  const [showName, setShowName] = useState(store.showCourierName); const [defaultCourier, setDefaultCourier] = useState(()=>localStorage.getItem(`maia-motoboy-padrao-${store.id}`) ?? ""); const [showForm, setShowForm] = useState(true);
   const inv = () => qc.refetchQueries({ queryKey: ["couriers", store.id] });
   const resetForm = () => { setEditingId(null); setName(""); setPhone(""); setEmail(""); setFee(""); setPassword(""); };
   const save = useMutation({
