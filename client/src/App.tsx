@@ -5064,7 +5064,7 @@ function ImpressorasTab({ store }: { store: Store }) {
             <p className="font-display text-lg font-black">Maquininha antiga neste celular</p>
             <p className="mt-0.5">{appOutdated
               ? <>Você já está no aplicativo, mas ele está desatualizado. Toque no botão verde aqui embaixo para baixar o aplicativo novo e instale por cima do que já está aí. Depois abra o aplicativo, entre na sua loja e volte aqui nesta tela: a parte de escolher a maquininha aparece sozinha.</>
-              : <>Para conectar, abra a MaiaFood pelo <strong>aplicativo MaiaFood</strong>. Toque no botão verde aqui embaixo para baixar e instalar o aplicativo. Depois abra o aplicativo, entre na sua loja e volte aqui nesta tela: a parte de escolher a maquininha aparece sozinha.</>}
+              : <>Para conectar, abra a MaiaFood pelo <strong>aplicativo MaiaFood</strong>. Toque no botão verde aqui embaixo para baixar e instalar o aplicativo. Depois abra o aplicativo, entre na sua loja e volte aqui nesta tela: a parte de escolher a maquininha aparece sozinha.</>}</p>
             <a href="/maiafood.apk" download="maiafood.apk" className="mt-2 inline-block rounded-xl bg-[#0f766e] px-4 py-2.5 font-display font-bold text-white">Baixar o aplicativo MaiaFood (Android)</a>
             <p className="mt-2 text-xs font-semibold">No PC, quem imprime na maquininha antiga é o <strong>Agente no PC</strong>, aqui embaixo nesta tela. Se a sua impressora também aparecer no Bluetooth nova, dá para usar a opção <strong>Bluetooth nova (BLE)</strong> aqui em cima, sem aplicativo.</p>
           </div>
