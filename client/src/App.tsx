@@ -5033,7 +5033,8 @@ function ImpressorasTab({ store }: { store: Store }) {
           <div role="alert" className="mt-3 rounded-2xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">
             <p>Impressora Bluetooth antiga (clássico/SPP) só pareia nas configurações do celular — o navegador não tem acesso a esse Bluetooth, então a MaiaFood aberta no navegador não consegue mandar a comanda direto para ela. Nada aqui finge que conectou.</p>
             <p className="mt-1.5">No celular, quem conecta nela é o <strong>aplicativo MaiaFood</strong>: instale o aplicativo, abra a MaiaFood por ele e escolha a maquininha aqui nesta tela. No PC, quem imprime nela é o <strong>Agente no PC</strong>, aqui embaixo. Também dá para testar se ela aparece no <strong>Bluetooth nova (BLE)</strong> — alguns modelos têm os dois.</p>
-            <button type="button" onClick={() => update({ connection: "ble" })} className="mt-2 rounded-xl border border-amber-700 px-3 py-2 font-display font-bold text-amber-900">Testar se ela aparece no Bluetooth nova (BLE)</button>
+            <a href="/maiafood.apk" download="maiafood.apk" className="mt-2 inline-block rounded-xl bg-[#0f766e] px-4 py-2.5 font-display font-bold text-white">Baixar o aplicativo MaiaFood (Android)</a>
+            <button type="button" onClick={() => update({ connection: "ble" })} className="ml-2 mt-2 rounded-xl border border-amber-700 px-3 py-2 font-display font-bold text-amber-900">Testar se ela aparece no Bluetooth nova (BLE)</button>
           </div>
         )}
 

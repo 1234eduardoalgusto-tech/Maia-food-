@@ -639,6 +639,7 @@ const MIME: Record<string, string> = {
   ".svg": "image/svg+xml",
   ".ico": "image/x-icon",
   ".woff2": "font/woff2",
+  ".apk": "application/vnd.android.package-archive",
 };
 
 async function serveFile(path: string, headers: Record<string, string> = {}) {

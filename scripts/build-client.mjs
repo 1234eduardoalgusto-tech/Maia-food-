@@ -61,4 +61,13 @@ for (const output of result.outputs) {
   if (changed) await Bun.write(output.path, text);
 }
 
+// Arquivos públicos fixos (ex.: maiafood.apk, o aplicativo Android que
+// conecta na maquininha Bluetooth antiga) vão para a raiz do dist,
+// servidos em maiafood.com.br/maiafood.apk.
+import { cp } from "node:fs/promises";
+import { existsSync } from "node:fs";
+if (existsSync("./client/public")) {
+  await cp("./client/public", OUTDIR, { recursive: true });
+}
+
 console.log(`client built -> ${OUTDIR}`);
