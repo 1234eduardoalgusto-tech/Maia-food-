@@ -911,13 +911,20 @@ const server = Bun.serve({
 
     if (req.method === "GET") {
       // Static client (SPA): arquivo real, senão index.html.
+      // index.html nunca fica em cache: é ele que aponta para a versão
+      // nova do sistema — com cache, o celular do lojista continua na
+      // versão antiga depois de publicar. Arquivo com nome versionado
+      // (assets/index-XXXX.js) pode ficar em cache por um ano.
       const clean = path === "/" ? "/index.html" : path;
       const candidate = join(DIST, clean);
       if (!candidate.startsWith(DIST)) return new Response("Not found", { status: 404 });
-      const file = await serveFile(candidate);
+      const cache = clean.startsWith("/assets/")
+        ? "public, max-age=31536000, immutable"
+        : "no-cache";
+      const file = await serveFile(candidate, { "cache-control": cache });
       if (file) return file;
       if (!extname(clean)) {
-        const index = await serveFile(join(DIST, "index.html"));
+        const index = await serveFile(join(DIST, "index.html"), { "cache-control": "no-cache" });
         if (index) return index;
       }
       return new Response("Not found", { status: 404 });
