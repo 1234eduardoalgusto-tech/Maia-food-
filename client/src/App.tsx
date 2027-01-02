@@ -1326,6 +1326,10 @@ function maiaFoodApp(): MaiaFoodAppBridge | null {
   try {
     const native = (window as unknown as { MaiaFoodApp?: MaiaFoodAppNative }).MaiaFoodApp;
     if (!native || !native.isMaiaFoodApp()) return null;
+    // Versões antigas do aplicativo não têm listPairedPrintersJson:
+    // sem ele, a tela trata como navegador e pede para baixar o
+    // aplicativo novo, em vez de quebrar no botão.
+    if (typeof native.listPairedPrintersJson !== "function") return null;
     // A ponte nativa é síncrona e devolve JSON; aqui vira Promise.
     // A chamada roda fora do toque para a tela não travar esperando
     // a maquininha responder.
@@ -4976,6 +4980,7 @@ function ImpressorasTab({ store }: { store: Store }) {
   ];
 
   const inApp = maiaFoodApp() !== null;
+  const appOutdated = !inApp && /MaiaFoodApp\//.test(navigator.userAgent);
   const [sppPrinters, setSppPrinters] = useState<{ name: string; address: string }[] | null>(null);
   const [sppBusy, setSppBusy] = useState(false);
   const listSpp = async () => {
@@ -5057,7 +5062,9 @@ function ImpressorasTab({ store }: { store: Store }) {
         {settings.connection === "spp" && !inApp && (
           <div role="alert" className="mt-3 rounded-2xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">
             <p className="font-display text-lg font-black">Maquininha antiga neste celular</p>
-            <p className="mt-0.5">Para conectar, abra a MaiaFood pelo <strong>aplicativo MaiaFood</strong>. Toque no botão verde aqui embaixo para baixar e instalar o aplicativo. Depois abra o aplicativo, entre na sua loja e volte aqui nesta tela: a parte de escolher a maquininha aparece sozinha.</p>
+            <p className="mt-0.5">{appOutdated
+              ? <>Você já está no aplicativo, mas ele está desatualizado. Toque no botão verde aqui embaixo para baixar o aplicativo novo e instale por cima do que já está aí. Depois abra o aplicativo, entre na sua loja e volte aqui nesta tela: a parte de escolher a maquininha aparece sozinha.</>
+              : <>Para conectar, abra a MaiaFood pelo <strong>aplicativo MaiaFood</strong>. Toque no botão verde aqui embaixo para baixar e instalar o aplicativo. Depois abra o aplicativo, entre na sua loja e volte aqui nesta tela: a parte de escolher a maquininha aparece sozinha.</>}
             <a href="/maiafood.apk" download="maiafood.apk" className="mt-2 inline-block rounded-xl bg-[#0f766e] px-4 py-2.5 font-display font-bold text-white">Baixar o aplicativo MaiaFood (Android)</a>
             <p className="mt-2 text-xs font-semibold">No PC, quem imprime na maquininha antiga é o <strong>Agente no PC</strong>, aqui embaixo nesta tela. Se a sua impressora também aparecer no Bluetooth nova, dá para usar a opção <strong>Bluetooth nova (BLE)</strong> aqui em cima, sem aplicativo.</p>
           </div>
