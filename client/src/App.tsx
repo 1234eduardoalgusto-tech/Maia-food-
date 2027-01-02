@@ -954,7 +954,7 @@ const PRINTER_CONNECTION_LABEL: Record<PrinterConnection, string> = {
 };
 const PRINTER_CONNECTION_DESC: Record<PrinterConnection, string> = {
   ble: "Impressoras Bluetooth mais novas. Pareia e imprime direto pelo Chrome (Android/PC).",
-  spp: "Impressoras Bluetooth antigas, do tipo que pareia nas configurações do celular/PC. O navegador não fala esse Bluetooth — quem imprime nela é o Agente no PC, logo abaixo.",
+  spp: "Maquininhas Bluetooth antigas, do tipo que pareia nas configurações do celular/PC. No celular, conecta pelo aplicativo MaiaFood; no PC, quem imprime nela é o Agente no PC, logo abaixo.",
   usb: "Impressora ligada por cabo USB neste aparelho/PC. Imprime direto pelo Chrome quando ele suporta WebUSB.",
   rede: "Impressora com IP na rede da loja (porta 9100). O navegador e o servidor na nuvem não alcançam esse IP — veja os caminhos reais abaixo.",
   janela: "A impressora já instalada no aparelho/PC (USB, rede ou Bluetooth do sistema). Você escolhe na janela que abre.",
@@ -1305,17 +1305,55 @@ async function printTextUsb(text: string, s: PrinterSettings): Promise<void> {
   }
 }
 
+/* --- Aplicativo MaiaFood no celular (ponte nativa) ---
+ * Bluetooth clássico (SPP/RFCOMM) — a maquininha antiga — o navegador
+ * não alcança: Web Bluetooth só fala BLE. Quem fala SPP é o aplicativo
+ * MaiaFood instalado no celular Android: ele abre esta mesma MaiaFood
+ * numa WebView e injeta `window.MaiaFoodApp`, a ponte que lista as
+ * impressoras já pareadas no Bluetooth do celular e manda os bytes
+ * ESC/POS para ela. Sem o aplicativo (navegador comum), a ponte não
+ * existe e a tela diz isso sem fingir conexão. */
+type MaiaFoodAppBridge = {
+  isMaiaFoodApp: () => boolean;
+  listPairedPrinters: () => Promise<{ name: string; address: string }[]>;
+  printSpp: (address: string, base64: string) => Promise<{ ok: boolean; error?: string }>;
+};
+function maiaFoodApp(): MaiaFoodAppBridge | null {
+  try {
+    const bridge = (window as unknown as { MaiaFoodApp?: MaiaFoodAppBridge }).MaiaFoodApp;
+    return bridge && bridge.isMaiaFoodApp() ? bridge : null;
+  } catch { return null; }
+}
+function bytesToBase64(bytes: Uint8Array): string {
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+async function printTextSppApp(text: string, s: PrinterSettings): Promise<void> {
+  const app = maiaFoodApp();
+  if (!app) {
+    throw new Error("Impressora Bluetooth antiga (clássico/SPP) não imprime direto pelo navegador — ele só fala Bluetooth novo (BLE). No celular, abra a MaiaFood pelo aplicativo MaiaFood para conectar a maquininha antiga; no PC, quem imprime nela é o agente. Também dá para usar a janela de impressão com ela instalada no aparelho ou baixar o arquivo da comanda (.prn).");
+  }
+  if (!s.btId) {
+    throw new Error("Nenhuma maquininha antiga escolhida neste celular. Vá em Impressoras → Bluetooth antiga e escolha a impressora pareada.");
+  }
+  const bytes = escPosBytes(text, s);
+  for (let copy = 0; copy < s.copies; copy++) {
+    const result = await app.printSpp(s.btId, bytesToBase64(bytes));
+    if (!result.ok) throw new Error(result.error || "A maquininha não respondeu. Confira se ela está ligada, com papel e perto do celular.");
+  }
+}
+
 /**
- * Imprime direto na impressora escolhida (BLE ou USB). SPP, rede/IP e
- * janela não imprimem direto do navegador — quem chama trata o aviso
- * honesto e oferece janela de impressão / arquivo .prn.
+ * Imprime direto na impressora escolhida (BLE, USB ou SPP pelo
+ * aplicativo no celular). Rede/IP e janela não imprimem direto do
+ * navegador — quem chama trata o aviso honesto e oferece janela de
+ * impressão / arquivo .prn.
  */
 async function printReceiptDirect(text: string, s: PrinterSettings): Promise<void> {
   if (s.connection === "ble") return printTextBluetooth(text, s);
   if (s.connection === "usb") return printTextUsb(text, s);
-  if (s.connection === "spp") {
-    throw new Error("Impressora Bluetooth antiga (clássico/SPP) não imprime direto pelo navegador — ele só fala Bluetooth novo (BLE). Use a janela de impressão com ela instalada no aparelho, baixe o arquivo da comanda (.prn) ou aguarde o aplicativo MaiaFood, que vai falar com ela direto.");
-  }
+  if (s.connection === "spp") return printTextSppApp(text, s);
   if (s.connection === "rede") {
     throw new Error(`Impressora de rede (${s.networkHost || "IP não informado"}:${s.networkPort}) não imprime direto pelo navegador nem pelo servidor na nuvem, que não alcançam a rede da loja. Use a janela de impressão com ela instalada no aparelho ou baixe o arquivo da comanda (.prn) para o programa/agente local dela.`);
   }
@@ -1336,6 +1374,7 @@ function downloadEscPosFile(text: string, s: PrinterSettings, filename: string) 
 }
 function printerDirectLabel(s: PrinterSettings): string {
   if (s.connection === "ble") return s.btName ? `Imprimir na Bluetooth (${s.btName})` : "Imprimir na Bluetooth";
+  if (s.connection === "spp") return s.btName ? `Imprimir na maquininha (${s.btName})` : "Imprimir na maquininha antiga";
   if (s.connection === "usb") return s.usbName ? `Imprimir na USB (${s.usbName})` : "Imprimir na USB";
   return "";
 }
@@ -4466,9 +4505,11 @@ function PainelView({
     for (const o of orders) seenOrderIdsRef.current.add(o.id);
     if (fresh.length === 0 || !store.autoPrint) return;
     const settings = loadPrinterSettings(storeId);
-    // Bluetooth antiga/rede/agente: quem imprime é o programa no PC da loja,
-    // pela fila do servidor — o navegador não tenta (e não duplica).
-    if (settings.connection === "agente" || settings.connection === "spp" || settings.connection === "rede") {
+    // Rede/agente: quem imprime é o programa no PC da loja, pela fila do
+    // servidor — o navegador não tenta (e não duplica). Bluetooth antiga
+    // (SPP) imprime direto neste celular quando a MaiaFood está aberta
+    // pelo aplicativo; no navegador comum, cai na fila do agente do PC.
+    if (settings.connection === "agente" || settings.connection === "rede" || (settings.connection === "spp" && !maiaFoodApp())) {
       setAutoPrintNotice(`Pedido #${fresh[fresh.length - 1]!.id} chegou — comanda na fila do agente de impressão do PC.`);
       return;
     }
@@ -4859,11 +4900,11 @@ function ImpressorasTab({ store }: { store: Store }) {
   };
   const printTest = async () => {
     setError(""); setNotice("");
-    if (settings.connection === "ble" || settings.connection === "usb") {
+    if (settings.connection === "ble" || settings.connection === "usb" || (settings.connection === "spp" && maiaFoodApp())) {
       try {
         await printReceiptDirect(buildReceiptText(store, testOrder, settings), settings);
         setConnected(btPrinterConnected());
-        setNotice(`Comanda de teste enviada para a impressora ${settings.connection === "usb" ? "USB" : "Bluetooth"}. Se saiu cortada ou com acento trocado, ajuste papel/perfil acima e teste de novo.`);
+        setNotice(`Comanda de teste enviada para a impressora ${settings.connection === "usb" ? "USB" : settings.connection === "spp" ? "antiga (maquininha)" : "Bluetooth"}. Se saiu cortada ou com acento trocado, ajuste papel/perfil acima e teste de novo.`);
       } catch (e) {
         setError(e instanceof Error ? e.message : "A impressora não respondeu.");
       }
@@ -4909,8 +4950,25 @@ function ImpressorasTab({ store }: { store: Store }) {
     { key: "observacoes", label: "Observações do pedido" },
   ];
 
+  const inApp = maiaFoodApp() !== null;
+  const [sppPrinters, setSppPrinters] = useState<{ name: string; address: string }[] | null>(null);
+  const [sppBusy, setSppBusy] = useState(false);
+  const listSpp = async () => {
+    const app = maiaFoodApp();
+    if (!app) return;
+    setError(""); setNotice(""); setSppBusy(true);
+    try {
+      const list = await app.listPairedPrinters();
+      setSppPrinters(list);
+      if (list.length === 0) setNotice("Nenhuma impressora pareada no Bluetooth deste celular. Pareie a maquininha nas configurações Bluetooth do celular e toque em Procurar de novo.");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Não foi possível listar as impressoras pareadas.");
+    } finally { setSppBusy(false); }
+  };
+
   const connectionBadge = (c: PrinterConnection): string =>
     c === "ble" ? (btSupported ? "Imprime direto aqui" : "Sem Bluetooth neste navegador")
+    : c === "spp" ? (inApp ? "Imprime direto neste celular" : "No celular, pelo aplicativo MaiaFood")
     : c === "usb" ? (usbSupported ? "Imprime direto aqui" : "Sem USB direto neste navegador")
     : c === "janela" ? "Funciona em qualquer aparelho"
     : c === "agente" ? "Imprime sozinho pelo PC"
@@ -4935,10 +4993,46 @@ function ImpressorasTab({ store }: { store: Store }) {
           ))}
         </div>
 
-        {settings.connection === "spp" && (
+        {settings.connection === "spp" && inApp && (
+          <div className="mt-3 rounded-2xl bg-white px-4 py-3">
+            <p className="font-display text-lg font-black">Maquininha antiga neste celular</p>
+            <p className="mt-0.5 text-sm text-[#5c6b62]">Você está no aplicativo MaiaFood: ele conecta direto na impressora Bluetooth antiga. Primeiro pareie a maquininha nas configurações Bluetooth do celular, depois escolha ela aqui.</p>
+            {settings.btName && (
+              <div className="mt-3 flex items-center gap-3 rounded-2xl border-2 border-emerald-500 bg-white px-4 py-3">
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-display text-lg font-black">{settings.btName}</p>
+                  <p className="text-sm text-[#5c6b62]">Maquininha escolhida neste celular</p>
+                </div>
+                <span className="shrink-0 font-display font-black text-emerald-600">ESCOLHIDA</span>
+              </div>
+            )}
+            <button type="button" disabled={sppBusy} onClick={() => void listSpp()} className="mt-3 rounded-xl bg-[#0f766e] px-4 py-2.5 font-display font-bold text-white disabled:opacity-40">
+              {sppBusy ? "Procurando…" : "Procurar impressoras pareadas"}
+            </button>
+            {sppPrinters !== null && sppPrinters.length > 0 && (
+              <div className="mt-3 space-y-2">
+                {sppPrinters.map((p) => (
+                  <button key={p.address} type="button"
+                    onClick={() => { update({ btName: p.name, btId: p.address, compat: "antiga", paper: "58", cutter: false }); setPrinterName(p.name); setNotice(`Maquininha ${p.name} escolhida. Toque em "Imprimir comanda de teste" aqui embaixo para conferir.`); }}
+                    className={`w-full rounded-2xl border-2 px-4 py-3 text-left ${settings.btId === p.address ? "border-emerald-500 bg-emerald-50" : "border-[#e7e7e0] bg-white"}`}>
+                    <span className="font-display font-black">{p.name}</span>
+                    <span className="block text-xs font-semibold text-[#5c6b62]">{p.address}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {settings.btName && (
+              <button type="button" onClick={() => { update({ btName: "", btId: "" }); setNotice("Maquininha removida deste celular."); }}
+                className="mt-3 text-sm font-bold text-red-600 underline underline-offset-2">
+                Remover maquininha
+              </button>
+            )}
+          </div>
+        )}
+        {settings.connection === "spp" && !inApp && (
           <div role="alert" className="mt-3 rounded-2xl bg-amber-100 px-4 py-3 text-sm font-semibold text-amber-900">
-            <p>Impressora Bluetooth antiga (clássico/SPP) só pareia nas configurações do celular — o navegador não tem acesso a esse Bluetooth, então o MaiaFood na web não consegue mandar a comanda direto para ela. Nada aqui finge que conectou.</p>
-            <p className="mt-1.5">Quem imprime nela é o <strong>Agente no PC</strong>: programa simples instalado no computador da loja que fala com a impressora pela porta COM e imprime sozinho. Pareie a impressora no Bluetooth do Windows, instale o agente e gere o código aqui embaixo. Também dá para testar se ela aparece no <strong>Bluetooth nova (BLE)</strong> — alguns modelos têm os dois.</p>
+            <p>Impressora Bluetooth antiga (clássico/SPP) só pareia nas configurações do celular — o navegador não tem acesso a esse Bluetooth, então a MaiaFood aberta no navegador não consegue mandar a comanda direto para ela. Nada aqui finge que conectou.</p>
+            <p className="mt-1.5">No celular, quem conecta nela é o <strong>aplicativo MaiaFood</strong>: instale o aplicativo, abra a MaiaFood por ele e escolha a maquininha aqui nesta tela. No PC, quem imprime nela é o <strong>Agente no PC</strong>, aqui embaixo. Também dá para testar se ela aparece no <strong>Bluetooth nova (BLE)</strong> — alguns modelos têm os dois.</p>
             <button type="button" onClick={() => update({ connection: "ble" })} className="mt-2 rounded-xl border border-amber-700 px-3 py-2 font-display font-bold text-amber-900">Testar se ela aparece no Bluetooth nova (BLE)</button>
           </div>
         )}
@@ -5133,7 +5227,7 @@ function ImpressorasTab({ store }: { store: Store }) {
             </div>
           </div>
         )}
-        {toggleRow("Impressão Automática", settings.connection === "ble" || settings.connection === "usb" ? "Imprime sozinha ao receber pedido novo, na impressora deste aparelho." : settings.connection === "agente" || settings.connection === "spp" ? "Pedido novo entra na fila e o agente do PC imprime sozinho (precisa do agente pareado e rodando)." : "Neste tipo de impressora ela não imprime sozinha pelo navegador — o painel avisa e você imprime em Pedidos → Imprimir.", autoPrint, (v) => { setAutoPrint(v); setSaved(false); })}
+        {toggleRow("Impressão Automática", settings.connection === "ble" || settings.connection === "usb" || (settings.connection === "spp" && inApp) ? "Imprime sozinha ao receber pedido novo, na impressora deste aparelho." : settings.connection === "agente" || settings.connection === "spp" ? "Pedido novo entra na fila e o agente do PC imprime sozinho (precisa do agente pareado e rodando). No celular, a maquininha antiga imprime sozinha pelo aplicativo MaiaFood." : "Neste tipo de impressora ela não imprime sozinha pelo navegador — o painel avisa e você imprime em Pedidos → Imprimir.", autoPrint, (v) => { setAutoPrint(v); setSaved(false); })}
 
         <div className="border-b border-[#e7e7e0] py-4">
           <p className="font-display text-lg font-black">Modo de impressão</p>
@@ -5228,7 +5322,7 @@ function ImpressorasTab({ store }: { store: Store }) {
           <pre className="whitespace-pre-wrap font-mono leading-snug" style={{ fontSize: PRINTER_FONT_PX[settings.font] }}>{buildReceiptText(store, testOrder, settings)}</pre>
         </div>
         <button type="button" onClick={() => void printTest()} className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-[#1a1a1a] px-3 py-3 font-display font-bold text-white">
-          <Printer size={18} /> {settings.connection === "ble" || settings.connection === "usb" ? "Imprimir comanda de teste" : settings.connection === "agente" || settings.connection === "spp" ? "Mandar teste para o agente do PC" : "Testar pela janela de impressão"}
+          <Printer size={18} /> {settings.connection === "ble" || settings.connection === "usb" || (settings.connection === "spp" && inApp) ? "Imprimir comanda de teste" : settings.connection === "agente" || settings.connection === "spp" ? "Mandar teste para o agente do PC" : "Testar pela janela de impressão"}
         </button>
         <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button type="button" onClick={printTestWindow} className="rounded-xl border border-[#d8d8d2] bg-white px-3 py-2.5 font-display font-bold">
@@ -6064,9 +6158,9 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               </button>
             </div>
 
-            {(printerSettings.connection === "ble" && printerSettings.btName) || (printerSettings.connection === "usb" && printerSettings.usbName) ? (
+            {(printerSettings.connection === "ble" && printerSettings.btName) || (printerSettings.connection === "spp" && printerSettings.btName && maiaFoodApp()) || (printerSettings.connection === "usb" && printerSettings.usbName) ? (
               <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">
-                {printerSettings.connection === "usb" ? "Impressora USB" : "Impressora Bluetooth"} deste aparelho: <strong>{printerSettings.connection === "usb" ? printerSettings.usbName : printerSettings.btName}</strong>
+                {printerSettings.connection === "usb" ? "Impressora USB" : printerSettings.connection === "spp" ? "Maquininha antiga" : "Impressora Bluetooth"} deste aparelho: <strong>{printerSettings.connection === "usb" ? printerSettings.usbName : printerSettings.btName}</strong>
                 {printerSettings.connection === "ble" ? (btPrinterConnected() ? " · emparelhada agora" : " · pareada, reconecta ao imprimir") : ""}
                 {store.autoPrint ? " · impressão automática ligada" : ""}. Papel {printerSettings.paper} mm, modo {PRINTER_MODE_LABEL[printerSettings.mode].toLowerCase()}, fonte {PRINTER_FONT_LABEL[printerSettings.font].toLowerCase()} — muda em Impressoras.
               </p>
@@ -6074,7 +6168,9 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
               <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">
                 {printerSettings.connection === "rede"
                   ? `Impressora de rede ${printerSettings.networkHost || "(IP não informado)"}:${printerSettings.networkPort}: o navegador não imprime direto nela. Envie para o agente do PC, imprima pela janela do aparelho ou baixe o arquivo da comanda (.prn) abaixo.`
-                  : "Impressora Bluetooth antiga (clássico/SPP): quem imprime é o agente MaiaFood Impressora no PC da loja. Toque em Enviar para o agente do PC."}
+                  : printerSettings.connection === "spp" && maiaFoodApp()
+                    ? "Maquininha antiga: nenhuma escolhida neste celular ainda. Vá em Impressoras → Bluetooth antiga e escolha a impressora pareada."
+                    : "Impressora Bluetooth antiga (clássico/SPP): no celular, ela conecta pelo aplicativo MaiaFood; aqui no navegador, quem imprime é o agente MaiaFood Impressora no PC da loja. Toque em Enviar para o agente do PC."}
               </p>
             ) : store.printerName ? (
               <p className="mt-2 rounded-xl bg-[#f3ede2] px-3 py-2 text-sm">Impressora configurada nesta loja: <strong>{store.printerName}</strong>{store.autoPrint ? " · impressão automática ligada nas configurações" : ""}. A comanda está aqui embaixo — quem envia para a impressora é a janela de impressão do seu aparelho ou navegador.</p>
@@ -6087,7 +6183,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
             </div>
 
             <div className="mt-4 flex flex-col gap-2">
-              {(printerSettings.connection === "ble" || printerSettings.connection === "usb") && (
+              {(printerSettings.connection === "ble" || printerSettings.connection === "usb" || (printerSettings.connection === "spp" && maiaFoodApp())) && (
                 <button type="button" disabled={printBtBusy} onClick={() => {
                   setPrintBtBusy(true); setPrintBtMsg("");
                   void printReceiptDirect(receiptText(printView), printerSettings)
@@ -6098,7 +6194,7 @@ function OrdersTab({ store, onGo }: { store: Store; onGo: (s: PanelScreen) => vo
                   <Printer size={18} /> {printBtBusy ? "Imprimindo…" : printerDirectLabel(printerSettings)}
                 </button>
               )}
-              {(printerSettings.connection === "agente" || printerSettings.connection === "spp" || printerSettings.connection === "rede") && (
+              {(printerSettings.connection === "agente" || printerSettings.connection === "rede" || (printerSettings.connection === "spp" && !maiaFoodApp())) && (
                 <button type="button" disabled={printBtBusy} onClick={() => {
                   setPrintBtBusy(true); setPrintBtMsg("");
                   void api.enqueuePrintJob({ storeId: store.id, orderId: printView.id })
