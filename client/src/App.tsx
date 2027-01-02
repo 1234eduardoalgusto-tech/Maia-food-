@@ -1313,15 +1313,40 @@ async function printTextUsb(text: string, s: PrinterSettings): Promise<void> {
  * impressoras já pareadas no Bluetooth do celular e manda os bytes
  * ESC/POS para ela. Sem o aplicativo (navegador comum), a ponte não
  * existe e a tela diz isso sem fingir conexão. */
-type MaiaFoodAppBridge = {
+type MaiaFoodAppNative = {
   isMaiaFoodApp: () => boolean;
+  listPairedPrintersJson: () => string;
+  printSppJson: (address: string, base64: string) => string;
+};
+type MaiaFoodAppBridge = {
   listPairedPrinters: () => Promise<{ name: string; address: string }[]>;
   printSpp: (address: string, base64: string) => Promise<{ ok: boolean; error?: string }>;
 };
 function maiaFoodApp(): MaiaFoodAppBridge | null {
   try {
-    const bridge = (window as unknown as { MaiaFoodApp?: MaiaFoodAppBridge }).MaiaFoodApp;
-    return bridge && bridge.isMaiaFoodApp() ? bridge : null;
+    const native = (window as unknown as { MaiaFoodApp?: MaiaFoodAppNative }).MaiaFoodApp;
+    if (!native || !native.isMaiaFoodApp()) return null;
+    // A ponte nativa é síncrona e devolve JSON; aqui vira Promise.
+    // A chamada roda fora do toque para a tela não travar esperando
+    // a maquininha responder.
+    const call = <T,>(fn: () => string): Promise<T> =>
+      new Promise((resolve, reject) => {
+        setTimeout(() => {
+          try { resolve(JSON.parse(fn()) as T); }
+          catch { reject(new Error("Aplicativo MaiaFood não respondeu. Feche e abra o aplicativo e tente de novo.")); }
+        }, 30);
+      });
+    return {
+      listPairedPrinters: async () => {
+        const r = await call<{ ok: boolean; error?: string; printers?: { name: string; address: string }[] }>(
+          () => native.listPairedPrintersJson(),
+        );
+        if (!r.ok) throw new Error(r.error || "Não foi possível listar as impressoras pareadas.");
+        return r.printers ?? [];
+      },
+      printSpp: (address, base64) =>
+        call<{ ok: boolean; error?: string }>(() => native.printSppJson(address, base64)),
+    };
   } catch { return null; }
 }
 function bytesToBase64(bytes: Uint8Array): string {
