@@ -2045,39 +2045,53 @@ export function buildReceiptTextServer(
   lines: (typeof schema.orderItems.$inferSelect)[],
 ): string {
   const out: string[] = [];
-  out.push(store.name.toUpperCase());
+  const isIfood = order.source === "ifood";
+  out.push(isIfood ? `${store.name} - MaiaFood (iFood)` : `${store.name} - MaiaFood`);
   const feat = optionalFeaturesOf(store);
-  if (feat.printPhoneTaxId && (store.whatsapp || store.taxId)) {
-    out.push([store.whatsapp ? `Tel: ${fmtPhoneServer(store.whatsapp)}` : "", store.taxId ? `CNPJ/CPF: ${store.taxId}` : ""].filter(Boolean).join(" · "));
-  }
+  if (feat.printPhoneTaxId && store.whatsapp) out.push(`Tel: ${fmtPhoneServer(store.whatsapp)}`);
+  if (feat.printPhoneTaxId && store.taxId) out.push(`CNPJ/CPF: ${store.taxId}`);
+  out.push("");
+  out.push(`ID PEDIDO: ${order.id}`);
+  if (isIfood && order.externalDisplayId) out.push(`iFood: ${order.externalDisplayId}`);
+  out.push(`Horario: ${order.createdAt.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "")}`);
+  out.push(`Tipo: ${order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType === "express" ? "EXPRESS" : "MESA"}`);
   if (order.pickupCode) out.push(`Senha do pedido: ${order.pickupCode}`);
-  out.push(`PEDIDO #${order.id} — ${ORDER_STATUS_LABEL_SERVER[order.status] ?? order.status}`);
-  if (order.source === "ifood") out.push(`iFood${order.externalDisplayId ? ` #${order.externalDisplayId}` : ""} — pedido ja aceito`);
-  out.push(order.createdAt.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }));
-  out.push(`Tipo: ${order.orderType === "delivery" ? "Delivery" : order.orderType === "retirada" ? "Retirada" : order.orderType === "express" ? "Express" : "Mesa"}`);
-  out.push(`Cliente: ${order.customerName}`);
-  if (order.customerPhone) out.push(`Telefone: ${fmtPhoneServer(order.customerPhone)}`);
-  if (order.address) out.push(`Endereço: ${order.address}`);
-  if (order.customerCpf) out.push(`CPF: ${order.customerCpf}`);
+  if (order.scheduledAt) out.push(`Agendado para: ${order.scheduledAt}`);
+  out.push("");
   out.push("--------------------------------");
+  out.push(`NOME: ${order.customerName.toUpperCase()}`);
+  if (order.customerPhone) out.push(`Fone: ${order.customerPhone.replace(/\D/g, "")}`);
+  if (order.address) out.push(`Endereco: ${order.address}`);
+  if (order.deliveryCity) out.push(`Cidade: ${order.deliveryCity}`);
+  if (order.customerCpf) out.push(`CPF: ${order.customerCpf}`);
+  if (order.notes) {
+    out.push("");
+    out.push(`OBS: ${order.notes}`);
+  }
+  out.push("");
+  const totalQty = lines.reduce((sum, l) => sum + l.qty, 0);
+  out.push(`ITENS (${totalQty})`);
   for (const l of lines) {
-    out.push(`${l.qty}x ${l.itemName} — ${fmtBRLServer(l.qty * l.unitPriceCents)}`);
+    out.push("--------------------------------");
+    out.push(`# ${l.qty}x ${l.itemName} ${fmtBRLServer(l.qty * l.unitPriceCents)}`);
     if (l.optionsText) out.push(`   ${l.optionsText}`);
     if (l.note) out.push(`   Obs: ${l.note}`);
   }
   out.push("--------------------------------");
-  out.push(`Subtotal: ${fmtBRLServer(order.subtotalCents)}`);
-  out.push(order.deliveryFeeCents > 0 ? `Entrega: ${fmtBRLServer(order.deliveryFeeCents)}` : "Entrega: Grátis");
-  if (order.discountCents > 0) out.push(`Desconto: -${fmtBRLServer(order.discountCents)}`);
-  if (order.serviceFeeCents > 0) out.push(`Taxa de serviço: ${fmtBRLServer(order.serviceFeeCents)}`);
-  if (order.surchargeCents > 0) out.push(`Adicional noturno: ${fmtBRLServer(order.surchargeCents)}`);
+  out.push("");
+  out.push(`Itens (${totalQty}): ${fmtBRLServer(order.subtotalCents)}`);
+  if (order.discountCents > 0) out.push(`Desconto: ${fmtBRLServer(order.discountCents)}`);
+  out.push(order.deliveryFeeCents > 0 ? `Entrega: ${fmtBRLServer(order.deliveryFeeCents)}` : "Entrega: Gratis");
+  if (order.serviceFeeCents > 0) out.push(`Taxa de servico: ${fmtBRLServer(order.serviceFeeCents)}`);
+  if (order.surchargeCents > 0) out.push(`Acrescimo: ${fmtBRLServer(order.surchargeCents)}`);
   out.push(`TOTAL: ${fmtBRLServer(order.totalCents)}`);
-  out.push(`Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`);
+  out.push("--------------------------------");
+  out.push(`Pagamento: ${order.paymentMethod}${order.paid ? " - Pago" : " - A receber"}`);
   if (order.changeForCents != null && order.changeForCents > 0) out.push(`Troco para: ${fmtBRLServer(order.changeForCents)}`);
   if (order.courier) out.push(`Motoboy: ${order.courier}`);
   if (order.couponCode) out.push(`Cupom: ${order.couponCode}`);
-  if (order.notes) out.push(`Observações: ${order.notes}`);
-  if (order.scheduledAt) out.push(`Agendado para: ${order.scheduledAt}`);
+  out.push("");
+  out.push("MaiaFood");
   return out.join("\n");
 }
 

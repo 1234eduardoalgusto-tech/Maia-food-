@@ -1003,52 +1003,68 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
   saiu: "Saiu para entrega", entregue: "Entregue", cancelado: "Cancelado", recusado: "Recusado",
 };
 
-/** Texto puro da comanda respeitando modo/campos — serve para copiar, Bluetooth e teste. */
+/**
+ * Texto puro da comanda respeitando modo/campos — serve para copiar,
+ * Bluetooth e teste. Ordem igual à comanda que o lojista já conhece:
+ * loja, pedido, cliente, observações, itens separados, contas, pagamento.
+ */
 function buildReceiptText(store: Store, order: Order, s: PrinterSettings): string {
   const b = receiptBlocks(s);
   const lines: string[] = [];
+  const isIfood = order.source === "ifood";
   if (b.loja) {
-    lines.push(store.name.toUpperCase());
-    if (store.optionalFeatures.printPhoneTaxId && (store.whatsapp || store.taxId)) {
-      lines.push([store.whatsapp ? `Tel: ${fmtPhoneBR(store.whatsapp)}` : "", store.taxId ? `CNPJ/CPF: ${store.taxId}` : ""].filter(Boolean).join(" · "));
-    }
+    lines.push(isIfood ? `${store.name} - MaiaFood (iFood)` : `${store.name} - MaiaFood`);
+    if (store.optionalFeatures.printPhoneTaxId && store.whatsapp) lines.push(`Tel: ${fmtPhoneBR(store.whatsapp)}`);
+    if (store.optionalFeatures.printPhoneTaxId && store.taxId) lines.push(`CNPJ/CPF: ${store.taxId}`);
+    lines.push("");
   }
+  lines.push(`ID PEDIDO: ${order.id}`);
+  if (isIfood && order.externalDisplayId) lines.push(`iFood: ${order.externalDisplayId}`);
+  lines.push(`Horario: ${new Date(order.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }).replace(",", "")}`);
+  lines.push(`Tipo: ${order.orderType === "delivery" ? "DELIVERY" : order.orderType === "retirada" ? "RETIRADA" : order.orderType === "express" ? "EXPRESS" : "MESA"}`);
   if (order.pickupCode) lines.push(`Senha do pedido: ${order.pickupCode}`);
-  lines.push(`PEDIDO #${order.id} — ${ORDER_STATUS_LABEL[order.status] ?? order.status}`);
-  lines.push(new Date(order.createdAt).toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" }));
-  lines.push(`Tipo: ${order.orderType === "delivery" ? "Delivery" : order.orderType === "retirada" ? "Retirada" : order.orderType === "express" ? "Express" : "Mesa"}`);
-  if (b.cliente) lines.push(`Cliente: ${order.customerName}`);
-  if (b.telefone && order.customerPhone) lines.push(`Telefone: ${fmtPhoneBR(order.customerPhone)}`);
-  if (b.endereco && order.address) lines.push(`Endereço: ${order.address}`);
+  lines.push("");
+  lines.push("--------------------------------");
+  if (b.cliente) lines.push(`NOME: ${order.customerName.toUpperCase()}`);
+  if (b.telefone && order.customerPhone) lines.push(`Fone: ${order.customerPhone.replace(/\D/g, "")}`);
+  if (b.endereco && order.address) lines.push(`Endereco: ${order.address}`);
   if (b.endereco && order.deliveryCity) lines.push(`Cidade: ${order.deliveryCity}`);
   if (order.customerCpf) lines.push(`CPF: ${order.customerCpf}`);
-  lines.push("--------------------------------");
+  if (b.observacoes && order.notes) {
+    lines.push("");
+    lines.push(`OBS: ${order.notes}`);
+  }
+  lines.push("");
+  const totalQty = order.lines.reduce((sum, l) => sum + l.qty, 0);
+  lines.push(`ITENS (${totalQty})`);
   for (const l of order.lines) {
-    lines.push(b.precos ? `${l.qty}x ${l.itemName} — ${fmt(l.qty * l.unitPriceCents)}` : `${l.qty}x ${l.itemName}`);
+    lines.push("--------------------------------");
+    lines.push(b.precos ? `# ${l.qty}x ${l.itemName} ${fmt(l.qty * l.unitPriceCents)}` : `# ${l.qty}x ${l.itemName}`);
     if (l.optionsText) lines.push(`   ${l.optionsText}`);
     if (b.observacoes && l.note) lines.push(`   Obs: ${l.note}`);
   }
   lines.push("--------------------------------");
+  lines.push("");
   if (b.total) {
     if (b.precos) {
-      lines.push(`Subtotal: ${fmt(order.subtotalCents)}`);
-      lines.push(order.deliveryFeeCents > 0 ? `Entrega: ${fmt(order.deliveryFeeCents)}` : "Entrega: Grátis");
-      if (order.discountCents > 0) lines.push(`Desconto: -${fmt(order.discountCents)}`);
-      if (order.serviceFeeCents > 0) lines.push(`Taxa de serviço: ${fmt(order.serviceFeeCents)}`);
-      if (order.surchargeCents > 0) lines.push(`Adicional noturno: ${fmt(order.surchargeCents)}`);
+      lines.push(`Itens (${totalQty}): ${fmt(order.subtotalCents)}`);
+      if (order.discountCents > 0) lines.push(`Desconto: ${fmt(order.discountCents)}`);
+      lines.push(order.deliveryFeeCents > 0 ? `Entrega: ${fmt(order.deliveryFeeCents)}` : "Entrega: Gratis");
+      if (order.serviceFeeCents > 0) lines.push(`Taxa de servico: ${fmt(order.serviceFeeCents)}`);
+      if (order.surchargeCents > 0) lines.push(`Acrescimo: ${fmt(order.surchargeCents)}`);
     }
     lines.push(`TOTAL: ${fmt(order.totalCents)}`);
+    lines.push("--------------------------------");
   }
   if (b.pagamento) {
-    lines.push(`Pagamento: ${order.paymentMethod}${order.paid ? " (já pago)" : " (a receber)"}`);
+    lines.push(`Pagamento: ${order.paymentMethod}${order.paid ? " - Pago" : " - A receber"}`);
     if (order.changeForCents != null && order.changeForCents > 0) lines.push(`Troco para: ${fmt(order.changeForCents)}`);
   }
   if (order.courier) lines.push(`Motoboy: ${order.courier}`);
-  if (order.dispatchedAt) lines.push(`Saiu para entrega: ${new Date(order.dispatchedAt).toLocaleString("pt-BR")}`);
-  if (order.deliveredAt) lines.push(`Entregue: ${new Date(order.deliveredAt).toLocaleString("pt-BR")}`);
   if (order.couponCode) lines.push(`Cupom: ${order.couponCode}`);
-  if (b.observacoes && order.notes) lines.push(`Observações: ${order.notes}`);
   if (order.refusalReason) lines.push(`Motivo do cancelamento/recusa: ${order.refusalReason}`);
+  lines.push("");
+  lines.push("MaiaFood");
   return lines.join("\n");
 }
 
@@ -1160,8 +1176,19 @@ function escPosBytes(text: string, s: PrinterSettings): Uint8Array {
   const width = s.font === "grande" ? Math.floor(base / 2) : s.font === "pequena" ? (s.paper === "58" ? 42 : 64) : base;
   const wrapped: string[] = [];
   for (const raw of text.split("\n")) {
-    let line = raw;
-    while (line.length > width) { wrapped.push(line.slice(0, width)); line = `  ${line.slice(width)}`; }
+    // Quebra por palavra: a palavra inteira desce para a linha de
+    // baixo, sem cortar no meio. Só palavra maior que a linha inteira
+    // (link, número longo) é cortada.
+    const indent = raw.startsWith("   ") ? "   " : "";
+    let line = "";
+    for (const word of raw.trim().split(/\s+/).filter(Boolean)) {
+      const candidate = line ? `${line} ${word}` : `${indent}${word}`;
+      if (candidate.length <= width) { line = candidate; continue; }
+      if (line) wrapped.push(line);
+      let rest = word;
+      while (rest.length > width) { wrapped.push(rest.slice(0, width)); rest = rest.slice(width); }
+      line = `${indent}${rest}`;
+    }
     wrapped.push(line);
   }
   const body = escPosEncode(wrapped.join("\n") + "\n\n\n");
